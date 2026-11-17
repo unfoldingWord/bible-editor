@@ -129,6 +129,20 @@ const noLabels = { prs: { 1402: { labels: [], closes: [1396] }, 1384: { labels: 
   assert(r.deployedLine.endsWith("data-loss fixes undeployed: UNKNOWN (label lookup failed)"), "a failed label lookup says unknown, not none");
 }
 
+// Lookup partly failed (a number that resolves to nothing nulls its node and
+// gh exits 1 with partial data): a PR absent from the lookup is unknown, not none.
+{
+  const partial = { prs: { 1402: { labels: [], closes: [1396] } }, issues: {} };
+  const r = undeployedReport({ deployed, main, relation: { kind: "ancestor" }, commits, lookup: partial, now: NOW });
+  assert(
+    r.deployedLine.endsWith("data-loss fixes undeployed: UNKNOWN for #1384, #1381 (label lookup incomplete)"),
+    `PRs missing from a partial lookup are named as unknown (got: ${r.deployedLine})`,
+  );
+  const flaggedPartial = { prs: { 1402: { labels: ["data-loss"], closes: [] } }, issues: {} };
+  const r2 = undeployedReport({ deployed, main, relation: { kind: "ancestor" }, commits, lookup: flaggedPartial, now: NOW });
+  assert(r2.deployedLine.endsWith("data-loss fixes undeployed: #1402; UNKNOWN for #1384, #1381 (label lookup incomplete)"), "flagged and unknown are both named");
+}
+
 // Up to date.
 {
   const r = undeployedReport({ deployed: { commit: "f3b9b75", builtAt: "2026-11-17T18:00:00Z" }, main, relation: { kind: "same" }, commits: [], lookup: null, now: NOW });
@@ -147,6 +161,9 @@ const noLabels = { prs: { 1402: { labels: [], closes: [1396] }, 1384: { labels: 
     now: NOW,
   });
   assert(r.count === 2, "a branch deploy counts main's merges since the two split");
+  const labelled = { ...noLabels, issues: { 1347: { labels: ["data-loss"] } } };
+  const r2 = undeployedReport({ deployed: { commit: "abc1234", builtAt: "2026-11-15T10:00:00Z" }, main, relation: { kind: "not-ancestor", mergeBase: "6afe232b1c2d", deployOnly: 2 }, commits: commits.slice(0, 2), lookup: labelled, now: NOW });
+  assert(r2.headline.endsWith("Prod runs abc1234, a branch build: check it carries the fix, else deploy.**"), `branch-deploy headline hedges (got: ${r2.headline})`);
   assert(
     r.deployedLine ===
       "- Deployed: abc1234 (built 2026-11-15 10:00 UTC) is NOT on origin/main f3b9b75 (2026-11-17 17:15 UTC): deployed from a branch carrying 2 commit(s) main lacks. Main has 2 merge(s) since they split at 6afe232, oldest merged 2026-11-13 22:55 UTC (3d 23h ago); they are undeployed unless that branch also carried them; data-loss fixes undeployed: none",

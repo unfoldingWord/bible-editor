@@ -123,11 +123,13 @@ export function undeployedReport({ deployed, main, relation, commits, lookup, no
     }
   }
   const oldest = rows.length ? Math.min(...rows.map((r) => r.at)) : null;
+  // A PR the lookup did not return (a partly failed query) is unknown, not clean.
+  const missing = lookup ? rows.filter((r) => r.pr != null && !lookup.prs[r.pr]).map((r) => `#${r.pr}`) : [];
   const dataLoss = !lookup
     ? "UNKNOWN (label lookup failed)"
-    : flagged.length
-      ? flagged.map((f) => `#${f.pr}`).join(", ")
-      : "none";
+    : [flagged.length ? flagged.map((f) => `#${f.pr}`).join(", ") : missing.length ? "" : "none", missing.length ? `UNKNOWN for ${missing.join(", ")} (label lookup incomplete)` : ""]
+        .filter(Boolean)
+        .join("; ");
   const ahead = rows.length
     ? `${rows.length} merge(s) ahead, oldest undeployed merged ${utc(oldest)} (${age(oldest, now)} ago)`
     : "0 merge(s) ahead";
@@ -141,7 +143,11 @@ export function undeployedReport({ deployed, main, relation, commits, lookup, no
   const headline = flagged.length
     ? `**UNDEPLOYED ${label.toUpperCase()} FIX: ${flagged
         .map((f) => `#${f.pr} (via ${f.via}), merged ${utc(Date.parse(f.mergedAt))} (${age(Date.parse(f.mergedAt), now)} ago)`)
-        .join("; ")}. Prod still runs ${deployed.commit}: deploy.**`
+        .join("; ")}. ${
+        relation.kind === "not-ancestor"
+          ? `Prod runs ${deployed.commit}, a branch build: check it carries the fix, else deploy.`
+          : `Prod still runs ${deployed.commit}: deploy.`
+      }**`
     : null;
   const lines = rows.map(
     (r) => `- ${r.pr != null ? `#${r.pr}` : short(r.sha)} merged ${utc(r.at)}: ${r.subject}${r.flagged ? ` **[${label}]**` : ""}`,
