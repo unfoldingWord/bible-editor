@@ -11,6 +11,10 @@
 // (`source ~/.config/door43.env`) for read-only Door43 GETs; without it that
 // check is recorded as a failed step.
 //
+// The undeployed-merges check (#1405) compares /version.json with this
+// checkout's origin/main (so fetch first) and reads PR/issue labels with
+// `gh api graphql`; without gh it still reports the count, labels UNKNOWN.
+//
 // Writes <outDir>/bundle.json (everything below) and <outDir>/summary.md.
 // It changes nothing. The one repair it knows how to prove — resolving review
 // rows whose flagged version has no visible difference from D1 now (the
@@ -23,6 +27,7 @@ import { fileURLToPath } from "node:url";
 
 import { classifyVisibleAdoptionChange } from "../../api/src/visibleAdoptionChange.ts";
 import { TSV_KINDS, classifyTsvReviewFlags, sinceEpoch, tsvReviewFlagsLine, tsvReviewFlagsSql } from "./tsvReviewFlags.mjs";
+import { gatherUndeployed, undeployedReport } from "./undeployed.mjs";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const OUT = process.argv[2];
@@ -66,6 +71,11 @@ function step(name, fn) {
 bundle.deployed = step("deployed version", () =>
   JSON.parse(execFileSync("curl", ["-s", "-m", "20", "https://bible-editor-api.unfoldingword.workers.dev/version.json"], { encoding: "utf8" })),
 );
+
+// #1405: merges on origin/main the deploy lacks, and any labelled data-loss.
+// Local git reads plus one read-only `gh api graphql`; compares against this
+// checkout's origin/main as fetched (the report prints which one).
+bundle.undeployed = step("undeployed merges", () => gatherUndeployed({ repoDir: REPO, deployed: bundle.deployed }));
 
 bundle.syncRun = step("sync_run_log", () => ({
   byStatus: q(`SELECT event_type, status, count(*) n FROM sync_run_log
@@ -327,9 +337,12 @@ function runCompletedLine(rows) {
   return `- Run completed: ${loud}${row.status}; ${sync}`;
 }
 
+const undeployed = bundle.undeployed ? undeployedReport({ ...bundle.undeployed, deployed: bundle.deployed, now: Date.now() }) : null;
+
 const summary = [
   `# Sync watchdog ${day}`,
   ``,
+  ...(undeployed?.headline ? [undeployed.headline, ``] : []),
   complete
     ? `**Collector: complete.**`
     : `**Collector: INCOMPLETE — do not read the counts below as clean.** ` +
@@ -340,7 +353,7 @@ const summary = [
         byStatus != null && !runRecorded ? `no run_started/run_completed rows for nightly-${day} (did the sync run, or is the date wrong?)` : "",
       ].filter(Boolean).join("; "),
   ``,
-  `- Deployed: ${bundle.deployed?.commit ?? "unknown"}`,
+  undeployed?.deployedLine ?? `- Deployed: ${bundle.deployed?.commit ?? "unknown"}; undeployed merges: unknown (check failed, see errors)`,
   `- Nightly run rows (nightly-${day}): ${byStatus == null ? "unknown" : byStatus.map((r) => `${r.event_type}/${r.status}=${r.n}`).join(", ") || "none"}`,
   `- Item rows not success/skip: ${n(bundle.syncRun?.notable?.length)}`,
   runCompletedLine(bundle.syncRun?.completed),
@@ -351,6 +364,15 @@ const summary = [
     : `- Open review rows: unknown (query failed)`,
   tsvReviewFlagsLine(bundle.openReviews.tsv, { failed: tsvFailed }),
   `- Proposed resolve: ${proven.length} row(s), ${qualifying.length} editor alert(s)${proven.length ? " — see proposed-resolve.sql" : ""}`,
+  ``,
+  `## Undeployed merges`,
+  ``,
+  ...(undeployed == null || undeployed.count == null
+    ? [`- Unknown (see the Deployed line).`]
+    : undeployed.lines.length
+      ? undeployed.lines
+      : [`- None.`]),
+  ...(bundle.undeployed?.lookupError ? [`- Label lookup error: ${bundle.undeployed.lookupError.split("\n")[0].slice(0, 300)}`] : []),
   ``,
   `## export_revert alerts`,
   ``,
