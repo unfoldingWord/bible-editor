@@ -6,7 +6,7 @@
 // Not a test framework; a failed assert exits non-zero.
 
 import assert from "node:assert/strict";
-import { redactSecretColumns, REDACTED } from "./redactSecrets.mjs";
+import { redactSecretColumns, redactWranglerJson, REDACTED } from "./redactSecrets.mjs";
 
 const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJlLXBhcnQ";
 
@@ -41,6 +41,12 @@ for (const key of ["row_key", "book_key", "condition_key", "event_key", "session
   assert.equal(row[key], "visible", key);
 }
 
+// Unaliased expressions keep the secret column name in the key.
+for (const key of ["upper(dcs_access_token)", "dcs_access_token || ''", "substr(csrf_token, 1, 4)"]) {
+  const [{ results: [row] }] = redactSecretColumns([{ results: [{ [key]: "x" }] }]);
+  assert.equal(row[key], REDACTED, key);
+}
+
 // Defense in depth: a JWT-shaped string under an innocent (e.g. aliased) name.
 {
   const [{ results: [row] }] = redactSecretColumns([{ results: [{ t: jwt, note: "eyJ not a jwt" }] }]);
@@ -60,5 +66,12 @@ for (const key of ["row_key", "book_key", "condition_key", "event_key", "session
   const [{ results: [row] }] = redactSecretColumns([{ results: [{ dcs_access_token: "secretvalue", dcs_username: "bob", row_key: "k1" }] }]);
   assert.deepEqual(row, { dcs_access_token: REDACTED, dcs_username: "bob", row_key: "k1" });
 }
+
+// Text wrapper: non-JSON throws (the caller prints nothing), a wrangler error
+// object stays readable, rows are redacted.
+assert.throws(() => redactWranglerJson("not json dcs_access_token=abc"));
+assert.throws(() => redactWranglerJson(""));
+assert.deepEqual(JSON.parse(redactWranglerJson('{"error":{"text":"no such table: x"}}')), { error: { text: "no such table: x" } });
+assert.deepEqual(JSON.parse(redactWranglerJson('[{"results":[{"dcs_access_token":"s","a":1}]}]')), [{ results: [{ dcs_access_token: REDACTED, a: 1 }] }]);
 
 console.log("redactSecrets: ok");
