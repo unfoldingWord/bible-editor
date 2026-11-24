@@ -13,6 +13,10 @@
 //   node scripts/d1-select.mjs "SELECT book, COUNT(*) n FROM verses GROUP BY book"
 //   node scripts/d1-select.mjs --out scripts/out/947/JER-UST.json "SELECT ... WHERE book='JER'"
 //
+// Secret-named columns (dcs_access_token, *_token, *_secret, ...) are replaced
+// with "[redacted]" before printing or writing, by scripts/lib/redactSecrets.mjs
+// (#1470); an aliased column gets past that filter, see that file.
+//
 // Prints wrangler's --json output (or writes it to --out). Keep queries
 // narrow: a heavy ad-hoc query can hit D1's CPU limit and reset the prod DB
 // (STATE.md, code 7429).
@@ -22,6 +26,7 @@ import { existsSync, mkdirSync, realpathSync, renameSync, writeFileSync } from "
 import { dirname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readOnlySqlProblem } from "./lib/readOnlySql.mjs";
+import { redactSecretColumns } from "./lib/redactSecrets.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
@@ -87,6 +92,14 @@ try {
 } catch (e) {
   // wrangler --json reports query errors on stdout; show them, not a Node stack.
   process.stderr.write(e.stdout || String(e.message) + "\n");
+  process.exit(1);
+}
+// Redact before BOTH outputs. Output that is not JSON cannot be filtered, so
+// none of it is shown.
+try {
+  result = JSON.stringify(redactSecretColumns(JSON.parse(result)), null, 2) + "\n";
+} catch {
+  console.error("refused: wrangler output was not JSON, so it cannot be checked for secrets; nothing printed");
   process.exit(1);
 }
 if (out) {
