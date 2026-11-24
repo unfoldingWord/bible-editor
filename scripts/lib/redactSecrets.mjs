@@ -3,24 +3,33 @@
 // A plain `SELECT * FROM users` otherwise puts users.dcs_access_token (a
 // Door43 OAuth token) into an agent transcript.
 //
-// It filters the result keys, not the SQL. Known limit, by design: a column
-// renamed with an alias (`SELECT dcs_access_token AS t`), or any expression
-// whose text does not end the secret word at an identifier boundary, has an
-// innocent key and gets past the name filter (`upper(dcs_access_token)` is
-// caught); the JWT-shaped value check below catches only values that look
-// like a JWT. Likewise sessions.id (the refresh-cookie
-// value) is a bearer secret whose key, `id`, cannot be told apart from every
-// other table's id, so it is NOT redacted.
+// It filters the result keys, not the SQL. A key is normalized first
+// (camelCase split at a lower-to-upper boundary, then lowercased, so
+// `accessToken` reads as access_token), then redacted when it names a secret
+// word (token, secret, password, passwd, credential, jwt, api_key,
+// private_key, optionally plural), optionally followed by a secret suffix
+// (_hash, _value, _enc, _encrypted, _v2 ...), at an identifier boundary. So
+// password_hash, access_token_enc, `upper(dcs_access_token)` and
+// `json_extract(p,'$.accessToken')` are caught, while token_count, tokenizer,
+// row_key, session_key and pushed_r2_key stay visible. A null value under a
+// secret key stays null, so whether a user has a token at all stays visible.
+// Any string value shaped like a JWT is redacted whatever its key.
+//
+// Known limit, by design: a column renamed with an alias
+// (`SELECT dcs_access_token AS t`), or an expression whose text does not keep
+// the secret name at a boundary, has an innocent key and gets past the name
+// filter; only the JWT-shaped value check can still catch it. Likewise
+// sessions.id (the refresh-cookie value) is a bearer secret whose key, `id`,
+// cannot be told apart from every other table's id, so it is NOT redacted.
 
 export const REDACTED = "[redacted]";
 
-// Secret-named columns. Schema has dcs_access_token (users) and csrf_token
-// (sessions); the rest covers columns a later migration may add. Matches the
-// secret word when it ends the key or is followed by a non-identifier
-// character (so the key of `upper(dcs_access_token)` is caught too), while
-// row_key, session_key, token_count and tokenizer stay visible.
-const SECRET_KEY = /(^|[^a-z0-9])(token|secret|password|passwd|credential|jwt|api_key|private_key)s?($|[^a-z0-9_])/i;
+// Schema has dcs_access_token (users) and csrf_token (sessions); the rest
+// covers columns a later migration may add. Tested against normalizeKey(k).
+const SECRET_KEY = /(^|[^a-z0-9])(token|secret|password|passwd|credential|jwt|api_key|private_key)s?(_(hash|value|enc|encrypted|v\d+))*($|[^a-z0-9_])/;
 const JWT_VALUE = /^eyJ[\w-]+\.[\w-]+\.[\w-]+$/;
+
+const normalizeKey = (k) => k.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
 
 // Returns a redacted deep copy; the input is not modified. Walks the whole
 // value, so rows are found wherever wrangler puts them (each element is
@@ -31,7 +40,9 @@ export function redactSecretColumns(value) {
   if (typeof value === "string") return JWT_VALUE.test(value) ? REDACTED : value;
   if (value === null || typeof value !== "object") return value;
   const out = {};
-  for (const [k, v] of Object.entries(value)) out[k] = SECRET_KEY.test(k) ? REDACTED : redactSecretColumns(v);
+  for (const [k, v] of Object.entries(value)) {
+    out[k] = v != null && SECRET_KEY.test(normalizeKey(k)) ? REDACTED : redactSecretColumns(v);
+  }
   return out;
 }
 

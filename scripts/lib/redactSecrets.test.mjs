@@ -23,20 +23,30 @@ const wranglerOut = [
 ];
 const r = redactSecretColumns(wranglerOut);
 assert.equal(r[0].results[0].dcs_access_token, REDACTED);
-assert.equal(r[0].results[1].dcs_access_token, REDACTED, "null is redacted too: whether a value exists is not the point");
+assert.equal(r[0].results[1].dcs_access_token, null, "null stays null, so whether a user has a token stays visible");
+{
+  const [{ results: [row] }] = redactSecretColumns([{ results: [{ token_hash: undefined, csrf_token: "" }] }]);
+  assert.equal(row.token_hash, undefined);
+  assert.equal(row.csrf_token, REDACTED, "empty string is still a value");
+}
 assert.deepEqual(r[0].results[0], { id: 7, dcs_username: "bob", dcs_access_token: REDACTED, created_at: 1 });
 assert.deepEqual(r[0].meta, wranglerOut[0].meta, "meta untouched");
 assert.equal(r[0].success, true);
 assert.equal(wranglerOut[0].results[0].dcs_access_token, "tok-abc", "input not mutated");
 
 // Secret-named columns from the real schema and common shapes are redacted.
-for (const key of ["dcs_access_token", "csrf_token", "token", "TOKEN", "refresh_tokens", "client_secret", "secret", "password", "user_password", "jwt", "api_key", "private_key", "credentials"]) {
+for (const key of ["dcs_access_token", "csrf_token", "token", "TOKEN", "refresh_tokens", "client_secret", "secret", "password", "user_password", "jwt", "api_key", "private_key", "credentials",
+  // camelCase, e.g. from json_extract(payload, '$.accessToken')
+  "accessToken", "apiKey", "clientSecret", "json_extract(payload,'$.accessToken')",
+  // common secret suffixes
+  "password_hash", "token_hash", "secret_value", "access_token_enc", "api_key_v2"]) {
   const [{ results: [row] }] = redactSecretColumns([{ results: [{ [key]: "x" }] }]);
   assert.equal(row[key], REDACTED, key);
 }
 
 // Ordinary columns that merely contain key/token-ish fragments stay visible.
-for (const key of ["row_key", "book_key", "condition_key", "event_key", "session_key", "key", "token_count", "tokenizer", "dcs_username", "author", "id", "content_json"]) {
+for (const key of ["row_key", "book_key", "condition_key", "event_key", "session_key", "key", "token_count", "tokenizer", "dcs_username", "author", "id", "content_json",
+  "pushed_r2_key", "tokenCount", "rowKey", "sessionKey"]) {
   const [{ results: [row] }] = redactSecretColumns([{ results: [{ [key]: "visible" }] }]);
   assert.equal(row[key], "visible", key);
 }
