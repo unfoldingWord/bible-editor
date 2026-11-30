@@ -334,6 +334,60 @@ const sourceWord = (text) => ({ type: "word", tag: "w", text });
   const ustAll = sourceQuoteForBridgedTarget(ust, "many things", sources, all);
   assert(nfc(ustAll) === nfc("אֶת־כָּל"), `UST bridge, unscoped: "many things" → 9:12's אֶת־כָּל (got ${JSON.stringify(ustAll)})`);
   assert(nfc(ustAll) === nfc(ustScoped), `UST bridge: unscoped matches the scoped 9:12 lookup (${JSON.stringify(ustScoped)})`);
+
+  // The occurrence it saves is the quote picker's (#1483): per source verse,
+  // from the first verse the quote draws on (buildQuoteFromSegments).
+  console.log("\n[translate] bridged rows: occurrence matches the quote picker (#1483)");
+  const segments = (src) => span.map((v) => ({ verse: v, uhb: src[String(v)].verseObjects, ult: null, ust: null }));
+  // 9:12's אֶת is the span's second אֶת (9:11 has the first); per verse it is
+  // the first, so the occurrence is 9:12's own, not 2 as a span count says.
+  const want12Occ = sourceQuoteForTargetText(ultVerses()["12"].verseObjects, q12, uhb["12"].verseObjects)?.occurrence;
+  assert(want12Occ === 1, `9:12 oracle occurrence is 1 (got ${want12Occ})`);
+  for (const [label, row] of [["x-ref", xrefBridge()], ["span-numbered", spanBridge()]]) {
+    const got = sourceQuoteForBridgedTarget(row, q12, sources, all);
+    assert(got?.occurrence === want12Occ, `${label} bridge: 9:12's quote carries 9:12's own occurrence ${want12Occ} (got ${JSON.stringify(got)})`);
+  }
+
+  // A word the verse holds twice, English matching only its second copy. The
+  // sample has no such word, so 9:12 gets a second שְׁבָא, aligned to "Sheba"
+  // followed by an unaligned "again" that only the second copy has.
+  const findWord = (nodes, pred) => {
+    for (const n of nodes ?? []) {
+      if (pred(n)) return n;
+      const hit = findWord(n.children, pred);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const isSheba = (n) => matchNorm(n.text ?? n.content ?? "") === matchNorm("שְׁבָ֗א");
+  const uhbRep = usfm.toJSON(readFileSync(resolve(samples, "hbo_uhb_14-2CH-9_10-12.usfm"), "utf8")).chapters["9"];
+  const shebaW = findWord(uhbRep["12"].verseObjects, (n) => n.tag === "w" && isSheba(n));
+  uhbRep["12"].verseObjects.push({ type: "text", text: " " }, structuredClone(shebaW));
+  const repSources = span.map((v) => ({ verse: v, ref: `9:${v}`, uhb: uhbRep[String(v)].verseObjects }));
+  const repeatVerses = (ref) => {
+    const vs = ultVerses();
+    const vo12 = vs["12"].verseObjects;
+    const ms = findWord(vo12, (n) => n.type === "milestone" && isSheba(n));
+    ms.occurrences = "2";
+    const copy = structuredClone(ms);
+    copy.occurrence = "2";
+    vo12.push({ type: "text", text: " " }, copy, { type: "text", text: " " }, { type: "word", tag: "w", text: "again", occurrence: "1", occurrences: "1" });
+    return span.flatMap((v) => {
+      const vo = vs[String(v)].verseObjects;
+      if (ref) eachMilestone(vo, (m) => { m.ref = `9:${v}`; });
+      return vo;
+    });
+  };
+  const wantRep = buildQuoteFromSegments(segments(uhbRep), new Set([verseScopedKey(12, tokenKey(shebaW.text, 2))]));
+  assert(wantRep?.occurrence === 2, `picker oracle: the second שְׁבָא is occurrence 2 (got ${JSON.stringify(wantRep)})`);
+  // With x-ref, and span-numbered (שְׁבָא is only in 9:12, so 2/2 either way).
+  for (const [label, row] of [["x-ref", repeatVerses(true)], ["span-numbered", repeatVerses(false)]]) {
+    const got = sourceQuoteForBridgedTarget(row, "Sheba again", repSources, all);
+    assert(
+      nfc(got?.quote ?? "") === nfc(wantRep.quote) && got?.occurrence === wantRep.occurrence,
+      `${label} bridge: "Sheba again" → the second שְׁבָא, as the picker saves it (got ${JSON.stringify(got)})`,
+    );
+  }
 }
 
 if (failed > 0) {
