@@ -67,6 +67,14 @@ export interface BuiltQuote {
   occurrence: number;
 }
 
+// The Quote field's translate button result. `occurrence` is absent when the
+// quote came from the English-order fallback lookup, which doesn't know which
+// instance it is; the row then keeps its own occurrence.
+export interface TranslatedQuote {
+  quote: string;
+  occurrence?: number;
+}
+
 // Reverse of buildQuoteFromSelection: resolve a stored quote + occurrence
 // against the UHB/UGNT verse and return the picker selection keys (tokenKey
 // format) for the matched source words. Used to PRE-SEED the picker when
@@ -505,21 +513,23 @@ function longestEnglishRun(norms: string[], wanted: string[]): [number, number] 
 // Hebrew ("Yahweh was angry" for קָצַף יְהוָה) the result failed the lint
 // "Quote words are not in source order".
 //
-// Returns "" when nothing matches, or when the matched alignment can't be
-// mapped onto `sourceVerseObjects` word for word (a source key with no source
-// token); the caller then falls back to the old lookup rather than silently
-// dropping a word. A bridged target row goes through
-// sourceQuoteForBridgedTarget below instead: built against one source verse,
-// its other verses' English would land on this verse's same-spelled words.
+// Returns the quote with its occurrence in the source verse (so a phrase the
+// verse holds twice points at the instance the English is aligned to), or
+// null when nothing matches, or when the matched alignment can't be mapped
+// onto `sourceVerseObjects` word for word (a source key with no source token);
+// the caller then falls back to the old lookup rather than silently dropping a
+// word. A bridged target row goes through sourceQuoteForBridgedTarget below
+// instead: built against one source verse, its other verses' English would
+// land on this verse's same-spelled words.
 export function sourceQuoteForTargetText(
   verseObjects: unknown[] | undefined | null,
   englishText: string,
   sourceVerseObjects: unknown[] | undefined | null,
   sourceRef?: string,
-): string {
-  if (!Array.isArray(verseObjects) || !Array.isArray(sourceVerseObjects)) return "";
+): BuiltQuote | null {
+  if (!Array.isArray(verseObjects) || !Array.isArray(sourceVerseObjects)) return null;
   const wanted = englishWords(englishText);
-  if (wanted.length === 0) return "";
+  if (wanted.length === 0) return null;
   // Punctuation-only tokens are not words; another verse's word keeps its slot
   // with a norm no wanted word can equal, so it breaks a run (#1426).
   const targets = collectTargetTokens(verseObjects, sourceVerseObjects, sourceRef)
@@ -527,16 +537,16 @@ export function sourceQuoteForTargetText(
     .map((t) => ({ norm: t.otherVerse ? "" : englishNorm(t.text), sources: t.sources }));
 
   const [bestStart, bestLen] = longestEnglishRun(targets.map((t) => t.norm), wanted);
-  if (bestStart < 0) return "";
+  if (bestStart < 0) return null;
 
   const keys = new Set<HighlightKey>();
   for (let i = bestStart; i < bestStart + bestLen; i++) {
     for (const s of targets[i].sources) keys.add(s.key);
   }
-  if (keys.size === 0) return "";
+  if (keys.size === 0) return null;
   const present = new Set(uhbWords(sourceVerseObjects).map((w) => w.key));
-  for (const key of keys) if (!present.has(key)) return "";
-  return buildQuoteFromSelection(sourceVerseObjects, keys)?.quote ?? "";
+  for (const key of keys) if (!present.has(key)) return null;
+  return buildQuoteFromSelection(sourceVerseObjects, keys);
 }
 
 // One source verse of a bridged target row, for sourceQuoteForBridgedTarget.

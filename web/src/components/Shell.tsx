@@ -81,6 +81,7 @@ import {
   sourceQuoteForTargetText,
   sourceQuoteForBridgedTarget,
   type QuoteBuildSegment,
+  type TranslatedQuote,
 } from "../lib/quoteBuilder";
 import { regroupTwlSuggestionsByXref, resolveSpanToSource } from "../lib/twlResolve";
 import { canonicalTwlOrder, manualTwlOrder } from "../lib/twlCanonicalOrder";
@@ -215,16 +216,18 @@ function ultSourceRef(
 
 // The Quote field's translate button: ULT English → source quote. Built in
 // SOURCE order with " & " at gaps (sourceQuoteForTargetText), so it passes the
-// lint's source-order check. Falls back to the plain alignment lookup (English
-// order) only when there is no source verse or the alignment doesn't map onto
-// it word for word. `coveredVerses` are the verses the note may quote.
+// lint's source-order check, with the occurrence of that quote in the source
+// verse (#1475). Falls back to the plain alignment lookup (English order, no
+// occurrence: the row keeps its own) only when there is no source verse or the
+// alignment doesn't map onto it word for word. `coveredVerses` are the verses
+// the note may quote.
 function translateQuoteToSource(
   verseIndexByVersion: Record<string, Record<number, VerseDto>>,
   ultVerseObjects: unknown[],
   english: string,
   verse: number,
   coveredVerses: number[],
-): string | null {
+): TranslatedQuote | null {
   const ult = verseIndexByVersion["ULT"]?.[verse];
   const sourceIndex = verseIndexByVersion["UHB"] ?? verseIndexByVersion["UGNT"];
   const sourceVo = (v: number) =>
@@ -232,21 +235,27 @@ function translateQuoteToSource(
   // A single-verse note on a bridge is scoped to its verse for the old lookup,
   // so x-ref'd English of the bridge's other verses stays out (#1426).
   const sourceRef = coveredVerses.length > 1 ? undefined : ultSourceRef(verseIndexByVersion, verse);
-  let built = "";
   if (ult && isRangeRow(ult)) {
     // A bridged ULT row: each English word is built against its own source
-    // verse of the span (#1477).
+    // verse of the span (#1477). Its quote can join several verses, so it
+    // carries no occurrence and the row keeps its own.
     const [start, end] = verseSpan(ult);
     const sources = [];
     for (let v = start; v <= end; v++) sources.push({ verse: v, ref: `${ult.chapter}:${v}`, uhb: sourceVo(v) });
-    built = sourceQuoteForBridgedTarget(ultVerseObjects, english, sources, coveredVerses);
+    const bridged = sourceQuoteForBridgedTarget(ultVerseObjects, english, sources, coveredVerses);
+    if (bridged) return { quote: bridged };
     // A bridge numbered per verse without x-ref cannot place a word repeated
     // across the span; a single-verse note still gets #1478's own-verse build.
-    if (!built && sourceRef) built = sourceQuoteForTargetText(ultVerseObjects, english, sourceVo(verse), sourceRef);
+    if (sourceRef) {
+      const own = sourceQuoteForTargetText(ultVerseObjects, english, sourceVo(verse), sourceRef);
+      if (own?.quote) return own;
+    }
   } else {
-    built = sourceQuoteForTargetText(ultVerseObjects, english, sourceVo(verse));
+    const built = sourceQuoteForTargetText(ultVerseObjects, english, sourceVo(verse));
+    if (built?.quote) return built;
   }
-  return built || findSourceForTargetText(ultVerseObjects, english, sourceRef) || null;
+  const fallback = findSourceForTargetText(ultVerseObjects, english, sourceRef);
+  return fallback ? { quote: fallback } : null;
 }
 
 // Word-token count of one source verse row — text/punctuation nodes excluded,

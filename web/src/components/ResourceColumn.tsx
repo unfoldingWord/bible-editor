@@ -5,6 +5,7 @@ import DoneAllIcon from "@mui/icons-material/DoneAll";
 import type { TnRow, TqRow, TwlRow, VerseDto, TwlSuggestion, TwlVerseSuggestions, TwlOrderLock, CommentRowKind } from "../sync/api";
 import { alignmentPanelRowKey } from "../sync/alignmentDraftSaveState";
 import type { CommentCounts } from "../lib/commentsIndex";
+import type { TranslatedQuote } from "../lib/quoteBuilder";
 import { NoteCard, type DropPosition } from "./NoteCard";
 import { WordsTable, type WordDropPosition } from "./WordsTable";
 import { TwlSuggestions } from "./TwlSuggestions";
@@ -211,9 +212,9 @@ interface Props {
   onSetNoteHint?: (id: string, value: boolean) => void;
   // Translate English in a note's quote field to source-language text using
   // ULT alignment. Returns null when no alignment match is found.
-  onNoteTranslateQuote?: (row: TnRow, english: string) => string | null;
+  onNoteTranslateQuote?: (row: TnRow, english: string) => TranslatedQuote | null;
   // Same translate flow but for the TWL quote (orig_words) column.
-  onWordTranslateQuote?: (row: TwlRow, english: string) => string | null;
+  onWordTranslateQuote?: (row: TwlRow, english: string) => TranslatedQuote | null;
   // Read-only English (ULT) gloss for a TWL row's saved orig_words (alignment-
   // derived). Shell owns the verse objects, so it computes the gloss.
   onWordGloss?: (row: TwlRow) => string;

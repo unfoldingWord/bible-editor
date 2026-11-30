@@ -198,7 +198,7 @@ export function buildTnQuickRequest(
     // does any English whose alignment doesn't map onto the source verse.
     const unscopedBridge = !!ultVerse && isRangeRow(ultVerse) && ultSourceRef === undefined;
     const derivedHebrew =
-      (unscopedBridge ? "" : sourceQuoteForTargetText(ultVo, rawQuote, sourceVo, ultSourceRef)) ||
+      (unscopedBridge ? "" : sourceQuoteForTargetText(ultVo, rawQuote, sourceVo, ultSourceRef)?.quote) ||
       findSourceForTargetText(ultVo, rawQuote, ultSourceRef);
     if (!derivedHebrew) {
       return { ok: false, error: { reason: "hebrew_not_found" } };
