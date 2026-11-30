@@ -29,6 +29,7 @@ import {
   type SourceWord,
 } from "./alignment.ts";
 import { nfc } from "./hebrew.ts";
+import { nodeIsPsalmTitle } from "./highlight.ts";
 import { topLevelRefs } from "./bridgeSource.ts";
 import type { HoverHighlight, HighlightTone } from "./highlightTypes.ts";
 import type { VerseDto } from "../sync/api.ts";
@@ -202,11 +203,12 @@ export function buildSourceIndexMap(sourceVerse: VerseDto | null): Map<string, n
         idx++;
       } else if (
         o["type"] === "milestone" ||
-        // \d (Psalm superscription) is type:"section" but its content IS
-        // alignable verse body — descend so its \w tokens get walk positions
-        // matching SourceVerseTokens / collectAlignerSourceWords. Mirrors
-        // collectMilestoneRuns in highlight.ts.
-        (o["type"] === "section" && o["tag"] === "d")
+        // \d (Psalm superscription) content IS alignable verse body —
+        // descend so its \w tokens get walk positions matching
+        // SourceVerseTokens / collectAlignerSourceWords. Tag-only
+        // nodeIsPsalmTitle, not `type:"section"`: usfm-js 3.5.0 emits a real
+        // `\d` with no `type` field (#1487).
+        nodeIsPsalmTitle(o)
       ) {
         walk((o["children"] as unknown[] | undefined) ?? []);
       }

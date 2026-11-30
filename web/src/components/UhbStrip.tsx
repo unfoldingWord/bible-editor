@@ -6,6 +6,7 @@ import type { SourceWord } from "../lib/alignment";
 import type { TwlRow, VerseDto } from "../sync/api";
 import type { LexiconEntry } from "../hooks/useLexicon";
 import { type HighlightCtx, hoverShadow } from "../lib/highlightTypes";
+import { nodeIsPsalmTitle } from "../lib/highlight";
 import { nfc } from "../lib/hebrew";
 import { directionForVersion } from "../lib/direction";
 import { SourceTooltipBody } from "./SourceTooltipBody";
@@ -175,11 +176,12 @@ function SourceVerseTokens({
         wordPos++;
       } else if (
         o["type"] === "milestone" ||
-        // \d (Psalm superscription) is type:"section" but its content IS
-        // alignable verse body — descend so its \w tokens render and count
-        // toward wordPos exactly as buildSourceIndexMap counts them. Mirrors
-        // collectMilestoneRuns in highlight.ts.
-        (o["type"] === "section" && o["tag"] === "d")
+        // \d (Psalm superscription) content IS alignable verse body —
+        // descend so its \w tokens render and count toward wordPos exactly
+        // as buildSourceIndexMap counts them. Tag-only nodeIsPsalmTitle, not
+        // `type:"section"`: usfm-js 3.5.0 emits a real `\d` with no `type`
+        // field (#1487).
+        nodeIsPsalmTitle(o)
       ) {
         walk((o["children"] as unknown[] | undefined) ?? []);
       }
