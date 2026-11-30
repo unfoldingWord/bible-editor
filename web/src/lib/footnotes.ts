@@ -24,7 +24,11 @@ function walkBodyNotes(nodes: unknown[], visit: Visit, nested = false): void {
     const o = n as Record<string, unknown> | null;
     if (!o || typeof o !== "object" || isHeaderLabelNode(o)) return;
     if (isNoteNode(o)) {
-      visit(o, nodes, i, nested);
+      // usfm-js's toJSON breaks a note met inside `\zaln-s` into pieces: an
+      // opener `{tag:"f", content:"+ ", nesting:1}`, then `\ft …` and `f*`
+      // nodes. Deleting the opener alone would leave the rest as body text, so
+      // such a piece is not offered (none in prod D1 on 2026-11-30).
+      if (o["nesting"] === undefined) visit(o, nodes, i, nested);
       return;
     }
     if (Array.isArray(o["children"])) walkBodyNotes(o["children"] as unknown[], visit, true);

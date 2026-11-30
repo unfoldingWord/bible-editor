@@ -98,6 +98,16 @@ function render(verseObjects, nextVerse) {
   assert(!out.includes("\\f"), "nested: export has no footnote");
 }
 
+// ─── A note usfm-js split into pieces inside a milestone is not offered ─────
+{
+  const vo = verse(
+    '\\v 1 \\zaln-s |x-strong="H1" x-lemma="a" x-morph="He,Ncmsa" x-occurrence="1" x-occurrences="1" x-content="א"\\*' +
+      '\\w Diblah|x-occurrence="1" x-occurrences="1"\\w*\\f + \\ft note\\f*\n\\w town|x-occurrence="1" x-occurrences="1"\\w*\\zaln-e\\*,\n',
+  );
+  assert(listBodyFootnotes(vo).length === 0, "split note: not listed");
+  assert(deleteBodyFootnote(vo, 0) === null, "split note: nothing deleted");
+}
+
 // ─── Several notes: the index names the right one ──────────────────────────
 {
   const vo = verse("\\v 1 One\\f + \\ft first\\f* two\\f + \\ft second\\f* three.\n");

@@ -1,4 +1,4 @@
-import { deleteBodyFootnote, type VerseBandEdit } from "../lib/footnotes";
+import { deleteBodyFootnote, listBodyFootnotes, type VerseBandEdit } from "../lib/footnotes";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Box,
@@ -4668,7 +4668,7 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
     change: VerseBandEdit,
     base: VerseDto,
   ) => {
-    const verseObjects = (base.content as { verseObjects?: unknown[] } | null)?.verseObjects;
+    let verseObjects = (base.content as { verseObjects?: unknown[] } | null)?.verseObjects;
     if (!Array.isArray(verseObjects)) return;
     let next: unknown[];
     if ("deleteFootnote" in change) {
@@ -4680,6 +4680,22 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
         setBridgeToast("Save your edits to this verse before deleting a footnote.");
         return;
       }
+      // The verse may have moved on while the dialog was open or the draft
+      // check ran (an earlier delete, a teammate's save): build on the latest
+      // copy, or this op, re-sent verbatim, would bring back what that change
+      // removed. Refuse when the note at this index is no longer the one the
+      // translator confirmed.
+      const shown = listBodyFootnotes(verseObjects)[change.deleteFootnote];
+      const latest = versesForChapterMap(chapterNum)?.[bibleVersion]?.[verseNum] ?? base;
+      const latestObjects = (latest.content as { verseObjects?: unknown[] } | null)?.verseObjects;
+      if (!shown || !Array.isArray(latestObjects)) return;
+      const now = listBodyFootnotes(latestObjects)[change.deleteFootnote];
+      if (!now || now.tag !== shown.tag || now.text !== shown.text) {
+        setBridgeToast("This verse's footnotes changed while you were deleting one. Try again.");
+        return;
+      }
+      base = latest;
+      verseObjects = latestObjects;
       const deleted = deleteBodyFootnote(verseObjects, change.deleteFootnote);
       if (!deleted) return;
       next = deleted;
