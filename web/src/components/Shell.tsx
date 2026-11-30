@@ -217,7 +217,8 @@ function ultSourceRef(
 // The Quote field's translate button: ULT English → source quote. Built in
 // SOURCE order with " & " at gaps (sourceQuoteForTargetText), so it passes the
 // lint's source-order check, with the occurrence of that quote in the source
-// verse (#1475). Falls back to the plain alignment lookup (English order, no
+// verse (#1475); on a bridged ULT row, the occurrence the quote picker saves
+// (#1483). Falls back to the plain alignment lookup (English order, no
 // occurrence: the row keeps its own) only when there is no source verse or the
 // alignment doesn't map onto it word for word. `coveredVerses` are the verses
 // the note may quote.
@@ -237,13 +238,13 @@ function translateQuoteToSource(
   const sourceRef = coveredVerses.length > 1 ? undefined : ultSourceRef(verseIndexByVersion, verse);
   if (ult && isRangeRow(ult)) {
     // A bridged ULT row: each English word is built against its own source
-    // verse of the span (#1477). Its quote can join several verses, so it
-    // carries no occurrence and the row keeps its own.
+    // verse of the span (#1477). Its occurrence is the quote picker's: counted
+    // within the first source verse the quote draws on (#1483).
     const [start, end] = verseSpan(ult);
     const sources = [];
     for (let v = start; v <= end; v++) sources.push({ verse: v, ref: `${ult.chapter}:${v}`, uhb: sourceVo(v) });
     const bridged = sourceQuoteForBridgedTarget(ultVerseObjects, english, sources, coveredVerses);
-    if (bridged) return { quote: bridged };
+    if (bridged?.quote) return bridged;
     // A bridge numbered per verse without x-ref cannot place a word repeated
     // across the span; a single-verse note still gets #1478's own-verse build.
     if (sourceRef) {
