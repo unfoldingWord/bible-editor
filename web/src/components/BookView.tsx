@@ -1,3 +1,5 @@
+import { FootnoteBand } from "./FootnoteBand";
+import { listBodyFootnotes, type VerseBandEdit } from "../lib/footnotes";
 // BookView — whole-book scroll, multi-version columns aligned per verse.
 // Lazy-loads chapters via IntersectionObserver: a placeholder row for each
 // unloaded chapter, and when it scrolls within ~one viewport of view we ask
@@ -152,7 +154,7 @@ interface Props {
     chapter: number,
     verse: number,
     bibleVersion: string,
-    change: { index: number; tag: string | null; text: string },
+    change: VerseBandEdit,
     base: VerseDto,
   ) => void;
   onMergeBridge?: (chapter: number, verse: number, bibleVersion: string) => void;
@@ -319,7 +321,7 @@ export function BookView({
         ch: number,
         v: number,
         bv: string,
-        change: { index: number; tag: string | null; text: string },
+        change: VerseBandEdit,
         base: VerseDto,
       ) => cur().onEditSection?.(ch, v, bv, change, base),
       mergeBridge: (ch: number, v: number, bv: string) => cur().onMergeBridge?.(ch, v, bv),
@@ -792,7 +794,7 @@ const ChapterBlock = memo(function ChapterBlock({
     chapter: number,
     verse: number,
     bibleVersion: string,
-    change: { index: number; tag: string | null; text: string },
+    change: VerseBandEdit,
     base: VerseDto,
   ) => void;
   onMergeBridge?: (chapter: number, verse: number, bibleVersion: string) => void;
@@ -1122,7 +1124,7 @@ const VerseRow = memo(function VerseRow({
     chapter: number,
     verse: number,
     bibleVersion: string,
-    change: { index: number; tag: string | null; text: string },
+    change: VerseBandEdit,
     base: VerseDto,
   ) => void;
   onMergeBridge?: (chapter: number, verse: number, bibleVersion: string) => void;
@@ -1308,7 +1310,7 @@ const VerseCell = memo(function VerseCell({
     chapter: number,
     verse: number,
     bibleVersion: string,
-    change: { index: number; tag: string | null; text: string },
+    change: VerseBandEdit,
     base: VerseDto,
   ) => void;
   onMergeBridge?: (chapter: number, verse: number, bibleVersion: string) => void;
@@ -1889,6 +1891,17 @@ const VerseCell = memo(function VerseCell({
         }}
         className="be-verse-span"
       />
+      )}
+      {/* The active verse's footnotes (#1490), before its trailing headings. */}
+      {isActive && !rtl && dto && (
+        <FootnoteBand
+          notes={listBodyFootnotes((dto.content as { verseObjects?: unknown[] } | null)?.verseObjects)}
+          onDelete={
+            !readOnly && onEditSection
+              ? (i) => onEditSection(chapter, verseNum, bibleVersion, { deleteFootnote: i }, dto)
+              : undefined
+          }
+        />
       )}
       {/* `\s*` headings live in this verse's trailing verseObjects but
           introduce the NEXT verse — render the band AFTER the verse body

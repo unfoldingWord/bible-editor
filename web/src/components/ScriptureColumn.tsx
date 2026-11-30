@@ -1,3 +1,5 @@
+import { FootnoteBand } from "./FootnoteBand";
+import { listBodyFootnotes, type VerseBandEdit } from "../lib/footnotes";
 import { lazy, Suspense, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Box, Stack, Typography, Paper, IconButton, Tooltip, ToggleButton, ToggleButtonGroup, Button, Chip, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle } from "@mui/material";
 import HistoryIcon from "@mui/icons-material/History";
@@ -167,7 +169,7 @@ interface Props {
   onEditSection?: (
     verseNum: number,
     bibleVersion: string,
-    change: { index: number; tag: string | null; text: string },
+    change: VerseBandEdit,
     base: VerseDto,
   ) => void;
   // Book-mode variant — chapter is variable because BookView spans the
@@ -176,7 +178,7 @@ interface Props {
     chapter: number,
     verseNum: number,
     bibleVersion: string,
-    change: { index: number; tag: string | null; text: string },
+    change: VerseBandEdit,
     base: VerseDto,
   ) => void;
   // Chapter is mid-flight for an AI pipeline. Renders all editable bibles
@@ -968,7 +970,7 @@ function StackedBody({
   onEditSection?: (
     verseNum: number,
     bibleVersion: string,
-    change: { index: number; tag: string | null; text: string },
+    change: VerseBandEdit,
     base: VerseDto,
   ) => void;
   // Verse-bridge create/break for the active card's UST line. Chapter is fixed
@@ -1719,7 +1721,7 @@ function ActiveLine({
   // splitSectionHeaders(verseObjects).sections at render time. tag === null
   // means delete the section header at that index. Shell mutates the
   // verseObjects tree directly and re-saves.
-  onEditSection?: (change: { index: number; tag: string | null; text: string }) => void;
+  onEditSection?: (change: VerseBandEdit) => void;
   // The verse row's monotonic version — drives the `v{N}` history chip
   // (editable ULT/UST only). Absent ⇒ no chip.
   version?: number;
@@ -2196,6 +2198,13 @@ function ActiveLine({
                   boxShadow: "0 0 0 2px rgba(49,173,227,0.2)",
                 },
           })}
+        />
+      )}
+      {/* This verse's footnotes (#1490), before its trailing headings. */}
+      {!rtl && (
+        <FootnoteBand
+          notes={listBodyFootnotes((content as { verseObjects?: unknown[] } | null)?.verseObjects)}
+          onDelete={editable && !readOnly && onEditSection ? (i) => onEditSection({ deleteFootnote: i }) : undefined}
         />
       )}
       {sections.length > 0 && (

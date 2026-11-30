@@ -262,8 +262,28 @@ const NOTE_TAGS: ReadonlySet<string> = new Set(["f", "fe", "x", "ef", "ex"]);
 export function noteHasTrailingSpace(node: unknown): boolean {
   const o = node as Record<string, unknown> | null;
   if (!o || typeof o["nextChar"] !== "string" || !/^\s+$/.test(o["nextChar"])) return false;
+  return isNoteNode(o);
+}
+
+// A footnote or cross reference node: usfm-js types `\f` "footnote"; the other
+// note markers (`\x`, `\fe`, …) come through typeless with their tag.
+export function isNoteNode(node: unknown): boolean {
+  const o = node as Record<string, unknown> | null;
+  if (!o) return false;
   const tag = o["tag"];
   return o["type"] === "footnote" || (o["type"] === undefined && typeof tag === "string" && NOTE_TAGS.has(tag));
+}
+
+// A note's readable text: its `content` (`+ \ft Instead of \fqa Diblah\fqa*, …`)
+// without the caller and the inner markers. A closing marker goes without a
+// trailing gap, so `\fqa Diblah\fqa*,` reads "Diblah," not "Diblah ,".
+export function noteDisplayText(content: string): string {
+  return content
+    .replace(/^\s*[^\s\\]\s+/, "")
+    .replace(/\\\+?[a-z]+\d*\*/g, "")
+    .replace(/\\\+?[a-z]+\d*/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 export function labelNoteTexts(node: unknown): string[] {
   if (!isWordLabelNode(node)) return [];
@@ -272,14 +292,8 @@ export function labelNoteTexts(node: unknown): string[] {
     for (const n of nodes) {
       const c = n as Record<string, unknown> | null;
       if (!c) continue;
-      const tag = c["tag"];
-      const isNote = c["type"] === "footnote" || (c["type"] === undefined && typeof tag === "string" && NOTE_TAGS.has(tag));
-      if (isNote && typeof c["content"] === "string") {
-        const text = c["content"]
-          .replace(/^\s*[^\s\\]\s+/, "")
-          .replace(/\\\+?[a-z]+\d*\*?/g, " ")
-          .replace(/\s+/g, " ")
-          .trim();
+      if (isNoteNode(c) && typeof c["content"] === "string") {
+        const text = noteDisplayText(c["content"] as string);
         if (text) out.push(text);
         continue;
       }
