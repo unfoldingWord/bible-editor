@@ -19,6 +19,7 @@ import {
   surfaceTotalsFromTokens,
   pinSourceOccurrences,
   milestonesCountWhole,
+  nodeIsPsalmTitle,
 } from "./highlight.ts";
 import { isCharacterWrapper } from "./usfm.ts";
 
@@ -394,11 +395,12 @@ export function collectTargetTokens(
         // without x-content would otherwise insert empty selection keys. It
         // still gets a record, so pin indices continue to line up.
         walk((o["children"] as unknown[] | undefined) ?? [], content ? [...stack, record] : stack, otherVerse || other);
-      } else if (o["type"] === "section" && o["tag"] === "d") {
-        // \d (Psalm superscription) is type:"section" but its content IS
-        // alignable verse body — descend, carrying the current ancestor
-        // stack unchanged (it contributes no source of its own). Mirrors
-        // collectMilestoneRuns / collectSourceWords.
+      } else if (nodeIsPsalmTitle(o)) {
+        // \d (Psalm superscription) content IS alignable verse body —
+        // descend, carrying the current ancestor stack unchanged (it
+        // contributes no source of its own). Tag-only test, as in
+        // highlight.ts: usfm-js 3.5.0 emits `\d` with NO `type` (#1479).
+        // Mirrors collectMilestoneRuns / collectSourceWords.
         walk((o["children"] as unknown[] | undefined) ?? [], stack, otherVerse);
       } else if (isCharacterWrapper(o)) {
         // \qs (Selah) is a character-style wrapper — usfm-js gives it
