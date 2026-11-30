@@ -29,6 +29,7 @@ import {
   findSourceForTargetText,
   nodeIsWord,
 } from "./highlight.ts";
+import { sourceQuoteForTargetText } from "./quoteBuilder.ts";
 import { shortSupport } from "./supportReference.ts";
 import { extractPlainText } from "./usfm.ts";
 import { bridgeNoteAnchor, buildVerseIndex, isRangeRow, noteCoveredVerses } from "./verseRange.ts";
@@ -187,7 +188,18 @@ export function buildTnQuickRequest(
     // A note spanning several verses may quote any of them, so only a
     // one-verse note scopes the English lookup to its verse.
     const oneVerse = noteCoveredVerses(row).length <= 1;
-    const derivedHebrew = findSourceForTargetText(ultVo, rawQuote, oneVerse ? sourceRefFor(ultVerse) : undefined);
+    const ultSourceRef = oneVerse ? sourceRefFor(ultVerse) : undefined;
+    // Build the Hebrew in SOURCE order with " & " at gaps, as the Quote
+    // field's translate button does (#1476): findSourceForTargetText returns
+    // it in English order and drops a repeated word's second copy, so a bot
+    // that echoed the guess back saved a quote the lint flags. A bridged ULT
+    // row not scoped to one verse could match another verse's English, which
+    // this one source verse would misplace, so it keeps the old lookup, as
+    // does any English whose alignment doesn't map onto the source verse.
+    const unscopedBridge = !!ultVerse && isRangeRow(ultVerse) && ultSourceRef === undefined;
+    const derivedHebrew =
+      (unscopedBridge ? "" : sourceQuoteForTargetText(ultVo, rawQuote, sourceVo, ultSourceRef)?.quote) ||
+      findSourceForTargetText(ultVo, rawQuote, ultSourceRef);
     if (!derivedHebrew) {
       return { ok: false, error: { reason: "hebrew_not_found" } };
     }
