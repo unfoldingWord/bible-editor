@@ -566,6 +566,33 @@ function ctxFor(st, { bibleVersion = "ult", posOffset = 0, hoverLink = true } = 
   );
 }
 
+// ─── #1487: typeless \d (Psalm superscription) gets walk positions ─────────
+// usfm-js 3.5.0 parses a real `\d` as `{tag:"d", ...}` with NO `type` field.
+// buildSourceIndexMap must descend it like its partner walkers
+// (collectSourceWords / collectAlignerSourceWords, which gate on the tag
+// alone), or every word inside the superscription is missing from the map.
+{
+  const W = (text, strong) => ({ type: "word", tag: "w", text, strong });
+  const psalmVerse = {
+    content: {
+      verseObjects: [
+        {
+          tag: "d",
+          children: [
+            W("מִזְמ֥וֹר", "H4210"),
+            { type: "milestone", tag: "zaln", children: [W("לְ⁠דָוִ֑ד", "H1732")] },
+          ],
+        },
+        W("יְהוָה", "H3068"),
+      ],
+    },
+  };
+  const m = buildSourceIndexMap(psalmVerse);
+  assert(m.get("s:H4210|1") === 0, "#1487: \\d > w word gets walk position 0");
+  assert(m.get("s:H1732|1") === 1, "#1487: \\d > zaln > w word gets walk position 1");
+  assert(m.get("s:H3068|1") === 2, "#1487: word after a typeless \\d keeps position 2");
+}
+
 if (failed > 0) {
   console.error(`\n${failed} assertion(s) failed.`);
   process.exit(1);
