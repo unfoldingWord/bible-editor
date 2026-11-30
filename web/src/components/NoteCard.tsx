@@ -714,7 +714,12 @@ function NoteCardInner({
   // Occurrence the translate button picked for its quote (#1475), not yet
   // saved; null means "no edit, keep the row's own". Only the translate button
   // sets it — the quote builder and history restore save occurrence themselves.
-  const [occurrenceEdit, setOccurrenceEdit] = useState<number | null>(null);
+  // It is tied to the quote it was computed for: once the Quote box holds
+  // anything else (a hand edit, a cleared box, a fallback translate with no
+  // occurrence), the pick no longer applies and the row keeps its own.
+  const [occurrenceEdit, setOccurrenceEdit] = useState<{ quote: string; occurrence: number } | null>(null);
+  const pickedOccurrence =
+    occurrenceEdit !== null && occurrenceEdit.quote === quote ? occurrenceEdit.occurrence : null;
   // "See how" link targets in the body, one per distinct verse. Clicking the
   // card to read it switches the body to the editor, where the links (and
   // their hover preview) are gone; the footer's look-back icon keeps the
@@ -786,7 +791,7 @@ function NoteCardInner({
   // later occurrence change from elsewhere (quote builder, another user) isn't
   // read as this card's unsaved edit and reverted on the next save.
   useEffect(() => {
-    if (occurrenceEdit !== null && (savedRef.current.occurrence ?? 1) === occurrenceEdit) {
+    if (occurrenceEdit !== null && (savedRef.current.occurrence ?? 1) === occurrenceEdit.occurrence) {
       setOccurrenceEdit(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -941,7 +946,10 @@ function NoteCardInner({
       if ("support_reference" in patch) {
         setSupportRef((patch.support_reference as string | null) ?? null);
       }
-      if (typeof patch.occurrence === "number") setOccurrenceEdit(patch.occurrence);
+      if (typeof patch.occurrence === "number") {
+        const pickQuote = typeof patch.quote === "string" ? patch.quote : savedRef.current.quote;
+        setOccurrenceEdit({ quote: tsvToDisplay(pickQuote), occurrence: patch.occurrence });
+      }
     }).catch(() => {
       // An IndexedDB read failure must still flip `hydrated` true — otherwise
       // the draft-write effect's clear branch never fires and a reverted draft
@@ -990,8 +998,8 @@ function NoteCardInner({
     if (localQuote !== savedQuote) patch.quote = localQuote;
     if (localNote !== savedNote) patch.note = localNote;
     if (supportRef !== savedRef.current.support_reference) patch.support_reference = supportRef;
-    if (occurrenceEdit !== null && occurrenceEdit !== (savedRef.current.occurrence ?? 1)) {
-      patch.occurrence = occurrenceEdit;
+    if (pickedOccurrence !== null && pickedOccurrence !== (savedRef.current.occurrence ?? 1)) {
+      patch.occurrence = pickedOccurrence;
     }
     pendingRef.current = {};
     if (Object.keys(patch).length === 0) return;
@@ -1288,10 +1296,13 @@ function NoteCardInner({
     if (result) {
       setQuote(result.quote);
       if (result.occurrence !== undefined) {
-        setOccurrenceEdit(result.occurrence);
+        setOccurrenceEdit({ quote: result.quote, occurrence: result.occurrence });
         stashEdit({ quote: result.quote, occurrence: result.occurrence });
       } else {
-        stashEdit({ quote: result.quote });
+        // No occurrence for this quote: the row keeps its saved one, so drop
+        // any earlier pick from the parent row's highlight too.
+        setOccurrenceEdit(null);
+        stashEdit({ quote: result.quote, occurrence: savedRef.current.occurrence });
       }
     }
   };
@@ -1419,8 +1430,8 @@ function NoteCardInner({
   if (quote !== rowQuoteDisplay) rowDiff.quote = quote;
   if (note !== rowNoteDisplay) rowDiff.note = note;
   if (supportRef !== savedRef.current.support_reference) rowDiff.support_reference = supportRef;
-  if (occurrenceEdit !== null && occurrenceEdit !== (savedRef.current.occurrence ?? 1)) {
-    rowDiff.occurrence = occurrenceEdit;
+  if (pickedOccurrence !== null && pickedOccurrence !== (savedRef.current.occurrence ?? 1)) {
+    rowDiff.occurrence = pickedOccurrence;
   }
   const hasRowDiff = Object.keys(rowDiff).length > 0;
   const draftKey = rowKey("tn", row.book, row.id);
@@ -1495,7 +1506,7 @@ function NoteCardInner({
     quote,
     note,
     supportRef,
-    occurrenceEdit,
+    pickedOccurrence,
     row.version,
     row.id,
     row.book,
