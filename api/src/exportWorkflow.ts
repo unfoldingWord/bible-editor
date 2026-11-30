@@ -4134,11 +4134,18 @@ export class ExportWorkflow extends WorkflowEntrypoint<Env, ExportParams> {
     masterTsv: string,
   ): Promise<string | null> {
     try {
-      const table = resource === "tn" ? "tn_rows" : "tq_rows";
+      // The rows the render holds: the same filter as buildResource's query.
+      // A trashed tn row is left out so its trash stamp (a user change) does
+      // not make its verse D1-owned: it ships nowhere, so it carries no order.
+      // tq_rows has no trashed_at.
+      const from =
+        resource === "tn"
+          ? "tn_rows WHERE book = ?1 AND deleted_at IS NULL AND trashed_at IS NULL"
+          : "tq_rows WHERE book = ?1 AND deleted_at IS NULL";
       const [liveRs, sync] = await Promise.all([
         this.env.DB.prepare(
           `SELECT id, chapter, verse, sort_order, last_change_action, last_change_source, updated_at
-             FROM ${table} WHERE book = ?1 AND deleted_at IS NULL`,
+             FROM ${from}`,
         )
           .bind(book)
           .all<LiveOrderRow>(),

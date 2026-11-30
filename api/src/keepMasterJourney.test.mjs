@@ -928,6 +928,17 @@ console.log("\n[17. a stale sort_order tie does not move notes on Door43; a pers
   const pushed = t.r2.get(`exports/export-night-2/${BOOK}/tn/${FILE}`).body;
   ok(pushed === d.branch, "the R2 copy at r2Key holds the bytes that shipped");
 
+  // A person trashes a note in 1:9 after night 2: the trash stamp is a user
+  // change, but a trashed row ships nowhere, so master still owns the order.
+  t.sqlite.prepare(`UPDATE tn_rows SET sort_order = 200 WHERE id = 'piuv'`).run();
+  const confirmed2 = t.sqlite.prepare(`SELECT master_confirmed_at c FROM book_resource_syncs WHERE book = ? AND resource = 'tn'`).get(BOOK).c;
+  t.sqlite
+    .prepare(`UPDATE tn_rows SET trashed_at = ?, last_change_action = 'trash', last_change_source = 'user', updated_at = ? WHERE id = 'b986'`)
+    .run((confirmed2 ?? 0) + 30, (confirmed2 ?? 0) + 30);
+  await t.exportOne("export-night-2b");
+  ok(idsIn(d.branch).join() === "y00g,igil,piuv,es6m", `a trashed note does not hand the verse's order to D1 (got ${idsIn(d.branch).join()})`);
+  t.sqlite.prepare(`UPDATE tn_rows SET trashed_at = NULL, last_change_source = NULL, last_change_action = NULL WHERE id = 'b986'`).run();
+
   // A person drags es6m to the top in-app after the last confirmed export.
   const confirmedAt = t.sqlite.prepare(`SELECT master_confirmed_at c FROM book_resource_syncs WHERE book = ? AND resource = 'tn'`).get(BOOK).c;
   t.sqlite
