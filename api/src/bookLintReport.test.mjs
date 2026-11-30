@@ -129,6 +129,9 @@ assert.equal(f0.flagCount, f0.issues.length);
 assert.deepEqual(f0.escalateByChapter, { 1: 1 }, "the unclosed footnote is an escalate count, not an issue");
 assert.equal(f0.escalateCount, 1);
 assert.equal(f0.total, f0.flagCount + f0.escalateCount);
+// The footnote list covers the whole book and is not an issue.
+assert.deepEqual(f0.footnotes.map((f) => `${f.resource} ${f.ref}`), ["ult 1:2"], "the book's one footnote is listed");
+assert.equal(f0.footnotes[0].text, "unclosed");
 // Every issue is tagged: a chapter for chapter-local checks, null for the two book-wide ones.
 for (const i of f0.issues) {
   const bookWide = i.check === "Quotation Mark" || i.check === "Paired punctuation";
@@ -163,6 +166,7 @@ assert.deepEqual(
 );
 assert.deepEqual(c2.escalateByChapter, {}, "chapter 2 has no escalate issues");
 assert.deepEqual((await chunk(1)).escalateByChapter, { 1: 1 });
+assert.deepEqual(c2.footnotes, f0.footnotes, "a chapter response carries the whole book's footnotes");
 
 // ── Merge equivalence: unchanged book, every chapter (incl. 0 and an empty one) ──
 for (const n of [0, 1, 2, 3, 4]) {
@@ -194,6 +198,15 @@ async function editThenMerge(label, n, edit) {
   });
   assert.ok(after.issues.some((i) => i.check === "Quotation Mark" && i.ref === "2:1"));
   assert.equal(after.escalateCount, 0, "footnote fixed: escalate count drops to 0");
+}
+// A footnote deleted in chapter 3 leaves the merged list (the merge equality
+// above covers it; this pins that the fixture really changed the list).
+{
+  putVerse("ULT", 3, 1, [text("Doubled  space here."), { tag: "f", type: "footnote", content: "+ \\ft gone soon", endTag: "f*" }]);
+  const { before, after } = await editThenMerge("footnote deleted", 3, () =>
+    putVerse("ULT", 3, 1, [text("Doubled  space here.")]));
+  assert.ok(before.footnotes.some((f) => f.ref === "3:1"));
+  assert.ok(!after.footnotes.some((f) => f.ref === "3:1"), "deleted footnote is gone from the list");
 }
 // Row edits in chapter 2: fix a quote, fill a question, soft-delete a twl row, add a blank tn row.
 await editThenMerge("tn/tq/twl edits", 2, () => {

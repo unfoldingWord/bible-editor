@@ -266,6 +266,19 @@ export interface BookLintReport {
   /** Escalate counts by chapter, so a chapter response can replace one. */
   escalateByChapter: Record<number, number>;
   issues: BookLintIssue[];
+  /** Every body footnote in the book's ULT and UST, in book order (whole book
+   *  in both shapes). Absent from servers before it. */
+  footnotes?: BookFootnoteEntry[];
+}
+
+// Mirror of api/src/footnotes.ts's BookFootnote.
+export interface BookFootnoteEntry {
+  resource: "ult" | "ust";
+  ref: string;
+  chapter: number;
+  verse: number;
+  tag: string;
+  text: string;
 }
 
 // Plain field declarations, not constructor parameter properties: Node's
