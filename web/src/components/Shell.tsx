@@ -224,10 +224,15 @@ function translateQuoteToSource(
   verse: number,
   sourceRef: string | undefined,
 ): string | null {
+  // A bridged ULT row not scoped to one verse (no x-ref, or a multi-verse
+  // note) can match another verse's English, whose words this one source
+  // verse would misplace: keep the old lookup there.
+  const ult = verseIndexByVersion["ULT"]?.[verse];
+  const unscopedBridge = !!ult && isRangeRow(ult) && sourceRef === undefined;
   const src = verseIndexByVersion["UHB"]?.[verse] ?? verseIndexByVersion["UGNT"]?.[verse];
   const srcVo = (src?.content as { verseObjects?: unknown[] } | null | undefined)?.verseObjects;
   return (
-    sourceQuoteForTargetText(ultVerseObjects, english, srcVo, sourceRef) ||
+    (unscopedBridge ? "" : sourceQuoteForTargetText(ultVerseObjects, english, srcVo, sourceRef)) ||
     findSourceForTargetText(ultVerseObjects, english, sourceRef) ||
     null
   );

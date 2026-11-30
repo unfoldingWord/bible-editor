@@ -469,8 +469,10 @@ export function collectTargetTokens(
 //
 // Returns "" when nothing matches, or when the matched alignment can't be
 // mapped onto `sourceVerseObjects` word for word (a source key with no source
-// token, e.g. a bridge without x-ref); the caller then falls back to the old
-// lookup rather than silently dropping a word.
+// token); the caller then falls back to the old lookup rather than silently
+// dropping a word. Callers must not pass a bridged target row unscoped (no
+// sourceRef): its other verses' English would be built against this one
+// source verse's same-spelled words.
 export function sourceQuoteForTargetText(
   verseObjects: unknown[] | undefined | null,
   englishText: string,
