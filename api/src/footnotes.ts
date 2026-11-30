@@ -65,8 +65,9 @@ export interface BookFootnote {
 
 // Only rows whose JSON names a note tag are parsed; the rest of the book is
 // skipped without a JSON.parse. content_json is JSON.stringify output, so a
-// note node always serializes as `"tag":"f"` (or fe, x, ef, ex).
-const MAY_HOLD_NOTE = /"tag":"(?:f|fe|x|ef|ex)"/;
+// note node serializes as `"tag":"f"` (or fe, x, ef, ex), or carries
+// `"type":"footnote"` (isNoteNode accepts that whatever the tag).
+const MAY_HOLD_NOTE = /"tag":"(?:f|fe|x|ef|ex)"|"type":"footnote"/;
 
 export function bookFootnotes(ult: VerseRow[], ust: VerseRow[]): BookFootnote[] {
   const out: BookFootnote[] = [];

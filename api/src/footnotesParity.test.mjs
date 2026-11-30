@@ -27,6 +27,7 @@ const cases = {
   "nested": [
     { tag: "zaln", type: "milestone", children: [{ type: "word", tag: "w", text: "word" }, { tag: "f", type: "footnote", content: "+ \\ft inside", endTag: "f*" }], endTag: "zaln-e\\*" },
   ],
+  "footnote type, odd tag": [{ type: "text", text: "a" }, { tag: "fe", type: "footnote", content: "+ \\ft endnote", endTag: "fe*" }, { tag: "zz", type: "footnote", content: "+ \\ft odd" }],
   "split piece": [{ tag: "f", type: "footnote", content: "+ ", nesting: 1 }, { tag: "ft", content: "x" }],
   "label note": [
     { tag: "sp", children: [{ type: "text", text: "Woman" }, { tag: "f", type: "footnote", content: "+ \\ft label", endTag: "f*" }], endTag: "" },
