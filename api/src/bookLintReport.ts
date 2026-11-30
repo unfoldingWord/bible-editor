@@ -19,6 +19,9 @@
 // speech across chapter breaks (see quoteIssues / lintPairedPunctuation in
 // lint.ts). tn/tq/twl rows and the source text are read for chapter N only.
 // Either way it is ONE db.batch: one read snapshot, a fixed six statements.
+//
+// Since both shapes read every ULT and UST verse, both carry the whole book's
+// footnote list (`footnotes`), and a merge takes the newer one as is.
 
 import {
   BOOK_WIDE_CHECKS,
@@ -30,6 +33,7 @@ import {
   sourceWordsByRef,
   type LintIssue,
 } from "./lint.ts";
+import { bookFootnotes, type BookFootnote } from "./footnotes.ts";
 import type { TnRow, TqRow, TwlRow, VerseRow } from "./types";
 
 export type LintResource = "tn" | "tq" | "twl" | "ult" | "ust";
@@ -81,6 +85,10 @@ export interface BookLintReport {
   escalateByChapter: Record<number, number>;
   /** Flag-bucket issues only. */
   issues: BookLintReportIssue[];
+  /** Every body footnote in the book's ULT and UST, in book order, for the
+   *  menu's footnote list. Whole book in both shapes. Not an issue: it does
+   *  not count toward any total. */
+  footnotes: BookFootnote[];
 }
 
 /** The `chapter` query param: null when absent, the chapter when valid,
@@ -202,6 +210,7 @@ export async function buildBookLintReport(
     escalateCount,
     escalateByChapter,
     issues,
+    footnotes: bookFootnotes(ult.results ?? [], ust.results ?? []),
   };
 }
 

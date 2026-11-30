@@ -9,7 +9,7 @@
 // fraction of the whole-book request.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type BookLintIssue, type BookLintReport } from "../sync/api";
+import { api, type BookFootnoteEntry, type BookLintIssue, type BookLintReport } from "../sync/api";
 import { fetchWithRetry } from "../sync/fetchWithRetry";
 import { createLintRefreshQueue } from "./lintRefreshQueue";
 import { mergeChapterReport } from "./mergeChapterReport";
@@ -20,6 +20,9 @@ export interface UseBookLintReturn {
   flagIssues: BookLintIssue[];
   flagCount: number;
   escalateCount: number;
+  // Every body footnote in the book's ULT and UST, for the menu's footnote
+  // list. Not an issue: it never adds to flagCount.
+  footnotes: BookFootnoteEntry[];
   // Returns completion of a fetch STARTED after this invalidation (resolves whether it lands,
   // fails, or is aborted) so a caller can await "the report I asked for has
   // now either landed or given up" — e.g. BookLintIndicator's dismiss flows
@@ -164,9 +167,12 @@ export function useBookLint(book: string, enabled: boolean): UseBookLintReturn {
     [report],
   );
 
+  const footnotes = useMemo(() => report?.footnotes ?? [], [report]);
+
   return {
     status,
     flagIssues,
+    footnotes,
     flagCount: report?.flagCount ?? flagIssues.length,
     escalateCount: report?.escalateCount ?? 0,
     refetch: load,

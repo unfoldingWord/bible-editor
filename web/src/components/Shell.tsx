@@ -3257,6 +3257,19 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
   // uses for TN (same-chapter focuses the row; cross-chapter stashes
   // pendingRowJump and navigates). ULT/UST findings have no row, so just
   // navigate to the verse through the dirty gate.
+  // Also the footnote list's click (BookLintIndicator).
+  const goToVerse = useCallback(
+    (ch: number, verse: number) => {
+      runWithDirtyGate(() => {
+        setActiveVerse(verse);
+        setActiveNoteId(null);
+        setActiveWordId(null);
+        setActiveQuestionId(null);
+        onNavigate?.(book, ch, verse);
+      });
+    },
+    [runWithDirtyGate, book, onNavigate],
+  );
   const goToLintIssue = useCallback(
     (issue: BookLintIssue) => {
       const [chStr, vStr] = issue.ref.split(":");
@@ -3280,15 +3293,9 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
           return;
         }
       }
-      runWithDirtyGate(() => {
-        setActiveVerse(verse);
-        setActiveNoteId(null);
-        setActiveWordId(null);
-        setActiveQuestionId(null);
-        onNavigate?.(book, ch, verse);
-      });
+      goToVerse(ch, verse);
     },
-    [focusNoteMatch, focusQuestionMatch, focusWordMatch, runWithDirtyGate, book, onNavigate],
+    [focusNoteMatch, focusQuestionMatch, focusWordMatch, goToVerse],
   );
 
   // App keys Shell on book only, so a cross-chapter navigation (URL /
@@ -4785,6 +4792,8 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
             escalateCount={bookLint.escalateCount}
             onGoToIssue={goToLintIssue}
             onDismissed={bookLint.refetch}
+            footnotes={bookLint.footnotes}
+            onGoToVerse={goToVerse}
           />
         }
         alignIndicator={
