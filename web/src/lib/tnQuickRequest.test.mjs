@@ -182,6 +182,89 @@ console.log("\n[Case] single verse unchanged (#968)");
   }
 }
 
+// --- English input builds a source-ordered hebrewGuess (#1476) --------------
+// findSourceForTargetText returned the Hebrew in ULT (English) order and
+// dropped a repeated word's second copy; a bot that echoed that guess back
+// saved a quote the lint flags "Quote words are not in source order". Real
+// ZEC fixtures.
+{
+  const samples = resolve(dirname(fileURLToPath(import.meta.url)), "../../../docs/samples");
+  const load = (f) => usfm.toJSON(readFileSync(resolve(samples, f), "utf8")).chapters;
+  const ultZ = load("en_ult_38-ZEC.usfm");
+  const ustZ = load("en_ust_38-ZEC.usfm");
+  const uhbZ = load("hbo_uhb_38-ZEC.usfm");
+  const plainOfVo = (vo) => {
+    const out = [];
+    const walk = (ns) => { for (const n of ns ?? []) { if (n?.type === "word") out.push(n.text); else if (n?.children) walk(n.children); } };
+    walk(vo);
+    return out.join(" ");
+  };
+  const zrow = (c, v, bv, chapters) => ({
+    book: "ZEC", chapter: c, verse: v, verse_end: null, bible_version: bv,
+    plain_text: plainOfVo(chapters[c][v].verseObjects), version: 1, updated_by: null, updated_at: 0,
+    content: { verseObjects: chapters[c][v].verseObjects },
+  });
+  const zdata = (c, v, withUhb = true) => ({
+    verses: {
+      ULT: { [v]: zrow(c, v, "ULT", ultZ) },
+      UST: { [v]: zrow(c, v, "UST", ustZ) },
+      ...(withUhb ? { UHB: { [v]: zrow(c, v, "UHB", uhbZ) } } : {}),
+    },
+  });
+  const znote = (c, v, quote) => ({
+    id: "t1", book: "ZEC", chapter: c, verse: v, ref_raw: `${c}:${v}`,
+    support_reference: "rc://*/ta/man/translate/figs-explicit", quote, occurrence: 1,
+  });
+  const show = (r, f) => (r.ok ? JSON.stringify(f(r.request)) : r.error.reason);
+
+  console.log("\n[Case] ZEC 1:2 'Yahweh was angry' → source-ordered hebrewGuess (#1476)");
+  {
+    const r = buildTnQuickRequest(znote(1, 2, "Yahweh was angry"), zdata(1, 2));
+    assert(
+      r.ok && nfc(r.request.hebrewGuess) === nfc("קָצַ֧ף יְהוָ֛ה"),
+      `hebrewGuess is קָצַף יְהוָה (got ${show(r, (q) => q.hebrewGuess)})`,
+    );
+    assert(
+      r.ok && r.request.ust.selection === "Yahweh was very angry",
+      `UST selection is "Yahweh was very angry" (got ${show(r, (q) => q.ust.selection)})`,
+    );
+    assert(r.ok && r.request.ult.selection === "Yahweh was angry", "ULT selection is the typed English");
+  }
+
+  console.log("\n[Case] ZEC 1:1 keeps a repeated word's second copy (#1476)");
+  {
+    const r = buildTnQuickRequest(znote(1, 1, "of Berechiah son of Iddo the"), zdata(1, 1));
+    assert(
+      r.ok && nfc(r.request.hebrewGuess) === nfc("בֶּן־בֶּ֣רֶכְיָ֔ה בֶּן־עִדּ֥וֹ הַ⁠נָּבִ֖יא"),
+      `hebrewGuess has both בֶּן (got ${show(r, (q) => q.hebrewGuess)})`,
+    );
+  }
+
+  console.log("\n[Case] a gapped guess (' & ') at occurrence 1 still finds the UST English (#1476)");
+  {
+    // ZEC 3:8 ULT "a sign for": מוֹפֵת, then (after הֵמָּה) the SECOND כִּי.
+    // The UST's "because" is the FIRST כִּי, so it must stay out.
+    const r = buildTnQuickRequest(znote(3, 8, "a sign for"), zdata(3, 8));
+    assert(
+      r.ok && nfc(r.request.hebrewGuess) === nfc("מוֹפֵ֖ת & כִּֽי"),
+      `hebrewGuess is מוֹפֵת & כִּי (got ${show(r, (q) => q.hebrewGuess)})`,
+    );
+    assert(
+      r.ok && r.request.ust.selection.startsWith("you are all living signs") && !r.request.ust.selection.includes("because"),
+      `UST selection is the second כִּי's English, not "because" (got ${show(r, (q) => q.ust.selection)})`,
+    );
+  }
+
+  console.log("\n[Case] no UHB verse → falls back to the old lookup (#1476)");
+  {
+    const r = buildTnQuickRequest(znote(1, 2, "Yahweh was angry"), zdata(1, 2, false));
+    assert(
+      r.ok && nfc(r.request.hebrewGuess) === nfc("יְהוָ֛ה קָצַ֧ף"),
+      `fallback keeps the English-order lookup (got ${show(r, (q) => q.hebrewGuess)})`,
+    );
+  }
+}
+
 if (failed) {
   console.error(`\n${failed} failure(s)`);
   process.exit(1);
