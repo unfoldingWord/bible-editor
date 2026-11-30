@@ -18,6 +18,7 @@ import {
   collectSourceWords,
   surfaceTotalsFromTokens,
   pinSourceOccurrences,
+  milestonesCountWhole,
 } from "./highlight.ts";
 import { isCharacterWrapper } from "./usfm.ts";
 
@@ -456,6 +457,43 @@ export function collectTargetTokens(
   }));
 }
 
+// The words of English pasted into the Quote field, lowercased. Same
+// normalisation as findSourceForTargetText: USFM markers pasted from the ULT,
+// then punctuation, are not words.
+function englishWords(text: string): string[] {
+  return text
+    .replace(/\\[a-z]+\d*\*?/gi, " ")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]+/gu, " ")
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+function englishNorm(text: string): string {
+  return text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+}
+
+// [start, length] of the longest run of `norms` equal to a run of `wanted`;
+// the first such run wins a tie, and [-1, 0] means no word matched. An empty
+// norm never equals a wanted word, so it breaks a run.
+function longestEnglishRun(norms: string[], wanted: string[]): [number, number] {
+  let bestStart = -1;
+  let bestLen = 0;
+  for (let ti = 0; ti < norms.length; ti++) {
+    for (let wi = 0; wi < wanted.length; wi++) {
+      let len = 0;
+      while (ti + len < norms.length && wi + len < wanted.length && norms[ti + len] === wanted[wi + len]) {
+        len++;
+      }
+      if (len > bestLen) {
+        bestLen = len;
+        bestStart = ti;
+      }
+    }
+  }
+  return [bestStart, bestLen];
+}
+
 // English → source quote for the Quote field's translate button. The user
 // pastes ULT English; we find the longest run of those words in the ULT verse
 // (same matching as findSourceForTargetText), collect the source words they
@@ -470,9 +508,9 @@ export function collectTargetTokens(
 // Returns "" when nothing matches, or when the matched alignment can't be
 // mapped onto `sourceVerseObjects` word for word (a source key with no source
 // token); the caller then falls back to the old lookup rather than silently
-// dropping a word. Callers must not pass a bridged target row unscoped (no
-// sourceRef): its other verses' English would be built against this one
-// source verse's same-spelled words.
+// dropping a word. A bridged target row goes through
+// sourceQuoteForBridgedTarget below instead: built against one source verse,
+// its other verses' English would land on this verse's same-spelled words.
 export function sourceQuoteForTargetText(
   verseObjects: unknown[] | undefined | null,
   englishText: string,
@@ -480,40 +518,15 @@ export function sourceQuoteForTargetText(
   sourceRef?: string,
 ): string {
   if (!Array.isArray(verseObjects) || !Array.isArray(sourceVerseObjects)) return "";
-  const wanted = englishText
-    // Same normalisation as findSourceForTargetText: USFM markers pasted
-    // from the ULT, then punctuation, are not words.
-    .replace(/\\[a-z]+\d*\*?/gi, " ")
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s]+/gu, " ")
-    .split(/\s+/)
-    .filter(Boolean);
+  const wanted = englishWords(englishText);
   if (wanted.length === 0) return "";
-  const norm = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
   // Punctuation-only tokens are not words; another verse's word keeps its slot
   // with a norm no wanted word can equal, so it breaks a run (#1426).
   const targets = collectTargetTokens(verseObjects, sourceVerseObjects, sourceRef)
-    .filter((t) => norm(t.text).length > 0)
-    .map((t) => ({ norm: t.otherVerse ? "" : norm(t.text), sources: t.sources }));
+    .filter((t) => englishNorm(t.text).length > 0)
+    .map((t) => ({ norm: t.otherVerse ? "" : englishNorm(t.text), sources: t.sources }));
 
-  let bestStart = -1;
-  let bestLen = 0;
-  for (let ti = 0; ti < targets.length; ti++) {
-    for (let wi = 0; wi < wanted.length; wi++) {
-      let len = 0;
-      while (
-        ti + len < targets.length &&
-        wi + len < wanted.length &&
-        targets[ti + len].norm === wanted[wi + len]
-      ) {
-        len++;
-      }
-      if (len > bestLen) {
-        bestLen = len;
-        bestStart = ti;
-      }
-    }
-  }
+  const [bestStart, bestLen] = longestEnglishRun(targets.map((t) => t.norm), wanted);
   if (bestStart < 0) return "";
 
   const keys = new Set<HighlightKey>();
@@ -524,6 +537,137 @@ export function sourceQuoteForTargetText(
   const present = new Set(uhbWords(sourceVerseObjects).map((w) => w.key));
   for (const key of keys) if (!present.has(key)) return "";
   return buildQuoteFromSelection(sourceVerseObjects, keys)?.quote ?? "";
+}
+
+// One source verse of a bridged target row, for sourceQuoteForBridgedTarget.
+export interface BridgeSourceVerse {
+  verse: number;
+  // "chapter:verse", as tCore spells a milestone's x-ref.
+  ref: string;
+  uhb: unknown[] | null | undefined;
+}
+
+// sourceQuoteForTargetText for a bridged ULT row (2CH 9:10-12), whose English
+// can come from any verse of the span (#1477). Each matched English word is
+// resolved to its OWN source verse, a sub-quote is built per verse in source
+// order, and the sub-quotes are joined with " & " in verse order, exactly as
+// buildQuoteFromSegments joins the quote picker's verse blocks.
+//
+// Passing the joined bridge source instead would be wrong for a tCore bridge:
+// it counts a word's occurrence per source verse and names the verse in
+// x-ref (#1401), so 9:12's אֶת|1 would land on 9:11's אֶת.
+//
+// How a milestone's source word finds its verse:
+// - x-ref: that verse, with the per-verse pin and collapse corrections of
+//   collectTargetTokens(…, that verse's source, its ref).
+// - no x-ref: the occurrence counts across the whole span (older bridges),
+//   so the k-th copy in the joined source names the verse. Trusted only when
+//   the word occurs once in the span, or every milestone for it claims the
+//   span-wide total (milestonesCountWhole, the bridgeNoteAnchor guard): a
+//   bridge numbered per verse without x-ref cannot say which copy is meant.
+//
+// `allowedVerses` are the verses the note may quote (its own, or all it
+// covers); a word resolving outside them breaks a run, as #1426 does for
+// x-ref. Returns "" (the caller falls back to the old lookup) when a source
+// verse is missing, nothing matches, or any matched word cannot be resolved.
+export function sourceQuoteForBridgedTarget(
+  verseObjects: unknown[] | undefined | null,
+  englishText: string,
+  sources: BridgeSourceVerse[],
+  allowedVerses: number[],
+): string {
+  if (!Array.isArray(verseObjects) || sources.length === 0) return "";
+  const verses: { verse: number; ref: string; uhb: unknown[] }[] = [];
+  for (const s of sources) {
+    if (!Array.isArray(s.uhb)) return "";
+    verses.push({ verse: s.verse, ref: s.ref, uhb: s.uhb });
+  }
+  const wanted = englishWords(englishText);
+  if (wanted.length === 0) return "";
+
+  // Token i is the same \w in every call: the walk emits every word.
+  const plain = collectTargetTokens(verseObjects);
+  const perVerse = verses.map((v) => collectTargetTokens(verseObjects, v.uhb, v.ref));
+  const counts = verses.map((v) => surfaceTotalsFromTokens(collectBareWords(v.uhb)));
+  const spanVo = verses.flatMap((v) => v.uhb);
+  const wholeOk = new Map<string, boolean>();
+  const spanCounted = (content: string, occurrence: number): { at: number; key: HighlightKey } | null => {
+    const norm = matchNorm(content);
+    const total = counts.reduce((n, c) => n + (c.get(norm) ?? 0), 0);
+    if (total === 0) return null;
+    let occ = 1;
+    if (total > 1) {
+      let ok = wholeOk.get(norm);
+      if (ok === undefined) {
+        ok = milestonesCountWhole(verseObjects, spanVo, [content]);
+        wholeOk.set(norm, ok);
+      }
+      if (!ok) return null;
+      occ = occurrence;
+    }
+    for (let at = 0; at < counts.length; at++) {
+      const here = counts[at].get(norm) ?? 0;
+      if (occ <= here) return { at, key: tokenKey(content, occ) };
+      occ -= here;
+    }
+    return null;
+  };
+
+  // Each word's source keys, verse-scoped, or null when one cannot be placed.
+  const resolved = plain.map((t, i): { keys: HighlightKey[]; outside: boolean } | null => {
+    const keys: HighlightKey[] = [];
+    let outside = false;
+    const seen = new Map<string, number>();
+    for (const s of t.sources) {
+      let at: number;
+      let key: HighlightKey;
+      if (s.ref !== undefined) {
+        at = verses.findIndex((v) => v.ref === s.ref);
+        if (at < 0) return null;
+        // The n-th milestone naming this ref here is the n-th in that verse's
+        // own walk, which kept only its ref'd and ref-less ancestors.
+        const n = seen.get(s.ref) ?? 0;
+        seen.set(s.ref, n + 1);
+        const own = perVerse[at][i].sources.filter((o) => o.ref === s.ref)[n];
+        if (!own) return null;
+        key = own.key;
+      } else {
+        const hit = spanCounted(s.content, s.occurrence);
+        if (!hit) return null;
+        ({ at, key } = hit);
+      }
+      if (!allowedVerses.includes(verses[at].verse)) outside = true;
+      keys.push(verseScopedKey(verses[at].verse, key));
+    }
+    return { keys, outside };
+  });
+
+  const words = plain
+    .map((t, i) => ({ norm: englishNorm(t.text), r: resolved[i] }))
+    .filter((w) => w.norm.length > 0);
+  // A word of a verse the note does not cover never matches, so it breaks a
+  // run; an unplaceable word still matches and sinks the lookup below.
+  const [start, len] = longestEnglishRun(
+    words.map((w) => (w.r?.outside ? "" : w.norm)),
+    wanted,
+  );
+  if (start < 0) return "";
+
+  const keys = new Set<HighlightKey>();
+  for (let i = start; i < start + len; i++) {
+    const r = words[i].r;
+    if (!r) return "";
+    for (const k of r.keys) keys.add(k);
+  }
+  if (keys.size === 0) return "";
+  const present = new Set(verses.flatMap((v) => uhbWords(v.uhb).map((w) => verseScopedKey(v.verse, w.key))));
+  for (const key of keys) if (!present.has(key)) return "";
+  return (
+    buildQuoteFromSegments(
+      verses.map((v) => ({ verse: v.verse, uhb: v.uhb, ult: null, ust: null })),
+      keys,
+    )?.quote ?? ""
+  );
 }
 
 function matchGroupsAt(

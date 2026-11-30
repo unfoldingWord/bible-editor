@@ -79,6 +79,7 @@ import {
   selectionFromQuote,
   verseScopedKey,
   sourceQuoteForTargetText,
+  sourceQuoteForBridgedTarget,
   type QuoteBuildSegment,
 } from "../lib/quoteBuilder";
 import { regroupTwlSuggestionsByXref, resolveSpanToSource } from "../lib/twlResolve";
@@ -216,26 +217,33 @@ function ultSourceRef(
 // SOURCE order with " & " at gaps (sourceQuoteForTargetText), so it passes the
 // lint's source-order check. Falls back to the plain alignment lookup (English
 // order) only when there is no source verse or the alignment doesn't map onto
-// it word for word.
+// it word for word. `coveredVerses` are the verses the note may quote.
 function translateQuoteToSource(
   verseIndexByVersion: Record<string, Record<number, VerseDto>>,
   ultVerseObjects: unknown[],
   english: string,
   verse: number,
-  sourceRef: string | undefined,
+  coveredVerses: number[],
 ): string | null {
-  // A bridged ULT row not scoped to one verse (no x-ref, or a multi-verse
-  // note) can match another verse's English, whose words this one source
-  // verse would misplace: keep the old lookup there.
   const ult = verseIndexByVersion["ULT"]?.[verse];
-  const unscopedBridge = !!ult && isRangeRow(ult) && sourceRef === undefined;
-  const src = verseIndexByVersion["UHB"]?.[verse] ?? verseIndexByVersion["UGNT"]?.[verse];
-  const srcVo = (src?.content as { verseObjects?: unknown[] } | null | undefined)?.verseObjects;
-  return (
-    (unscopedBridge ? "" : sourceQuoteForTargetText(ultVerseObjects, english, srcVo, sourceRef)) ||
-    findSourceForTargetText(ultVerseObjects, english, sourceRef) ||
-    null
-  );
+  const sourceIndex = verseIndexByVersion["UHB"] ?? verseIndexByVersion["UGNT"];
+  const sourceVo = (v: number) =>
+    (sourceIndex?.[v]?.content as { verseObjects?: unknown[] } | null | undefined)?.verseObjects;
+  // A single-verse note on a bridge is scoped to its verse for the old lookup,
+  // so x-ref'd English of the bridge's other verses stays out (#1426).
+  const sourceRef = coveredVerses.length > 1 ? undefined : ultSourceRef(verseIndexByVersion, verse);
+  let built = "";
+  if (ult && isRangeRow(ult)) {
+    // A bridged ULT row: each English word is built against its own source
+    // verse of the span (#1477).
+    const [start, end] = verseSpan(ult);
+    const sources = [];
+    for (let v = start; v <= end; v++) sources.push({ verse: v, ref: `${ult.chapter}:${v}`, uhb: sourceVo(v) });
+    built = sourceQuoteForBridgedTarget(ultVerseObjects, english, sources, coveredVerses);
+  } else {
+    built = sourceQuoteForTargetText(ultVerseObjects, english, sourceVo(verse));
+  }
+  return built || findSourceForTargetText(ultVerseObjects, english, sourceRef) || null;
 }
 
 // Word-token count of one source verse row — text/punctuation nodes excluded,
@@ -5239,10 +5247,8 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
                 | undefined
             )?.verseObjects;
             if (!Array.isArray(vo)) return null;
-            // A note spanning several verses may quote any of them: unscoped.
-            const sourceRef =
-              noteCoveredVerses(row).length > 1 ? undefined : ultSourceRef(verseIndexByVersion, row.verse);
-            return translateQuoteToSource(verseIndexByVersion, vo, english, row.verse, sourceRef);
+            // A note spanning several verses may quote any of them.
+            return translateQuoteToSource(verseIndexByVersion, vo, english, row.verse, noteCoveredVerses(row));
           }}
           onWordTranslateQuote={(row, english) => {
             const vo = (
@@ -5252,7 +5258,7 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
                 | undefined
             )?.verseObjects;
             if (!Array.isArray(vo)) return null;
-            return translateQuoteToSource(verseIndexByVersion, vo, english, row.verse, ultSourceRef(verseIndexByVersion, row.verse));
+            return translateQuoteToSource(verseIndexByVersion, vo, english, row.verse, [row.verse]);
           }}
           onWordGloss={(row) => {
             // English (ULT) words aligned to this row's saved orig_words.
