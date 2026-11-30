@@ -727,9 +727,10 @@ export function findSourceForTargetText(
         const other = otherVerse || (sourceRef !== undefined && ref !== undefined && ref !== sourceRef);
         walk(children, source ? [...stack, source] : stack, other);
       } else if (nodeIsPsalmTitle(o)) {
-        // \d (Psalm superscription) is type:"section" but its content IS
-        // alignable verse body — walk its children like a milestone (no
-        // source contribution of its own). Mirrors collectMilestoneRuns.
+        // \d (Psalm superscription), matched by tag alone (usfm-js 3.5.0
+        // gives it no `type`): its content IS alignable verse body — walk
+        // its children like a milestone (no source contribution of its
+        // own). Mirrors collectMilestoneRuns.
         walk((o["children"] as unknown[] | undefined) ?? [], stack, otherVerse);
       } else if (nodeIsWord(o)) {
         const text = String(o["text"] ?? "");

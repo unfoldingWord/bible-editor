@@ -1,7 +1,7 @@
 // Tests for hebrewLine.ts (#899). Run from web/:
 //   node --experimental-strip-types --no-warnings src/lib/hebrewLine.test.mjs
 
-import { hebrewLineSx, hebrewWordClass, sourceWordOf, wordOccurrence } from "./hebrewLine.ts";
+import { collectStrongs, hebrewLineSx, hebrewWordClass, sourceWordOf, wordOccurrence } from "./hebrewLine.ts";
 import { roleLineSx, wordHighlightStyles } from "./highlightStyles.ts";
 
 let failed = 0;
@@ -63,6 +63,16 @@ assert(wordOccurrence(w) === 2, "occurrence parsed");
 assert(wordOccurrence({ text: "x" }) === 1, "missing occurrence → 1");
 assert(wordOccurrence({ occurrence: "junk" }) === 1, "bad occurrence → 1");
 assert(eq(sourceWordOf({ text: "x" }), { id: "", strong: "", lemma: "", morph: "", occurrence: "1", occurrences: "1", content: "x" }), "missing attributes default like before");
+
+// collectStrongs descends every wrapper the source walkers descend (#1489):
+// milestones, and a Psalm title (\d) recognized by its tag alone, since
+// usfm-js 3.5.0 emits \d with no `type`. A \d with children is synthetic today
+// (no Door43 master Psalm has one), but the walkers must agree if one appears.
+const sw = (strong) => ({ type: "word", tag: "w", text: "x", strong, occurrence: "1" });
+const ms = (...children) => ({ type: "milestone", tag: "zaln", children });
+assert(eq(collectStrongs([sw("H1"), ms(sw("H2"))]), ["H1", "H2"]), "collectStrongs: top-level and milestone words");
+assert(eq(collectStrongs([{ tag: "d", children: [sw("H3")] }]), ["H3"]), "collectStrongs: word inside a typeless \\d node");
+assert(eq(collectStrongs([{ tag: "d", children: [ms(sw("H4"))] }, sw("H5")]), ["H4", "H5"]), "collectStrongs: \\d > milestone > word, in order");
 
 if (failed) {
   console.error(`\n${failed} failed`);

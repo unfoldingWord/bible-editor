@@ -5,6 +5,7 @@
 // highlight precedence can be tested without React.
 
 import type { SourceWord } from "./alignment";
+import { nodeIsPsalmTitle } from "./highlight.ts";
 import { roleLineSx, wordHighlightStyles } from "./highlightStyles.ts";
 
 export type WordMarks = {
@@ -57,4 +58,33 @@ export function sourceWordOf(o: Record<string, unknown>): SourceWord {
 
 export function wordOccurrence(o: Record<string, unknown>): number {
   return parseInt(String(o["occurrence"] ?? "1"), 10) || 1;
+}
+
+// Wrappers whose children HebrewLine's walks descend into: alignment
+// milestones and a Psalm title (\d). The \d check is by tag alone
+// (nodeIsPsalmTitle) because usfm-js 3.5.0 emits \d with no `type` (#1489),
+// the same rule the source walkers in highlight.ts use.
+export function descendsIntoChildren(o: Record<string, unknown>): boolean {
+  return o["type"] === "milestone" || nodeIsPsalmTitle(o);
+}
+
+// Collect every \w token's raw Strong's from a verseObjects tree. Used by
+// callers that want to pre-load lexicon entries for a chapter at a time.
+export function collectStrongs(verseObjects: unknown[] | null | undefined): string[] {
+  if (!Array.isArray(verseObjects)) return [];
+  const out: string[] = [];
+  const walk = (nodes: unknown[]) => {
+    for (const n of nodes ?? []) {
+      const o = n as Record<string, unknown> | null;
+      if (!o) continue;
+      if (o["type"] === "word" && o["tag"] === "w") {
+        const s = String(o["strong"] ?? "");
+        if (s) out.push(s);
+      } else if (descendsIntoChildren(o)) {
+        walk((o["children"] as unknown[] | undefined) ?? []);
+      }
+    }
+  };
+  walk(verseObjects);
+  return out;
 }

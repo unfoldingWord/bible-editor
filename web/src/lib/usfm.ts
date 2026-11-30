@@ -142,9 +142,9 @@ export function isAcrosticHeading(node: unknown): boolean {
 
 // Section heading tags that are translator-supplied and NOT alignable to
 // source words. Rendered as separate header bands above the verse body.
-// `\d` (Psalm superscription) is also `type:"section"` but its text IS
-// alignable Hebrew — explicitly EXCLUDED from this set so it stays in
-// the verse body alongside its `\zaln-s` children.
+// `\d` (Psalm superscription) is a heading-like marker (usfm-js 3.5.0 emits
+// it with no `type`), but its text IS alignable Hebrew — explicitly EXCLUDED
+// from this set so it stays in the verse body alongside its `\zaln-s` markup.
 export const SECTION_HEADER_TAGS: ReadonlySet<string> = new Set(["s1", "s2", "s3", "s4", "ms", "ms1", "ms2"]);
 
 // Header/reference/label markers usfm-js parses WITHOUT a `type` field at
