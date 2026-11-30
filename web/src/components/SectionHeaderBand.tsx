@@ -11,8 +11,8 @@
 // saveSectionEdit adds the `type:"section"` field that requires); there is
 // no reverse path back to a specific label tag from here.
 //
-// `\d` Psalm superscriptions are also `type:"section"` in usfm-js but
-// ARE alignable Hebrew — they're rendered inline in the verse body, not
+// `\d` Psalm superscriptions (no `type` in usfm-js 3.5.0) look like headings
+// but ARE alignable Hebrew — they're rendered inline in the verse body, not
 // here.
 
 import { useState, useEffect, useRef } from "react";

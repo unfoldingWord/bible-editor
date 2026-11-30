@@ -16,7 +16,7 @@ import type { LexiconEntry } from "../hooks/useLexicon";
 import type { SourceWord } from "../lib/alignment";
 import type { HighlightKey } from "../lib/highlight";
 import type { TwlRow } from "../sync/api";
-import { hebrewLineSx, hebrewWordClass, sourceWordOf, wordOccurrence } from "../lib/hebrewLine";
+import { descendsIntoChildren, hebrewLineSx, hebrewWordClass, sourceWordOf, wordOccurrence } from "../lib/hebrewLine";
 import { SourceTooltipBody } from "./SourceTooltipBody";
 import { pinLex, usePinnedLexRefreshFrom } from "./PinnedLexBox";
 import { lexPopperPlacement } from "./LexTooltip";
@@ -102,7 +102,7 @@ export const HebrewLine = memo(function HebrewLine({ verseObjects, lexiconMap, h
             </span>,
           );
           words.push(o);
-        } else if (o["type"] === "milestone") {
+        } else if (descendsIntoChildren(o)) {
           walk((o["children"] as unknown[] | undefined) ?? []);
         }
       }
