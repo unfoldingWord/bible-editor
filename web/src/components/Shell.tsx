@@ -566,6 +566,9 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
   // being clobbered when the underlying row prop changes — so we can
   // apply unconditionally here.
   const dataRef = useRef(data);
+  // The last footnote delete queued per verse, for the next delete on it to
+  // build on before the render catches up (see saveSectionEdit).
+  const footnoteSaves = useRef(new Map<string, { from: unknown; to: VerseDto }>());
   useEffect(() => {
     dataRef.current = data;
   }, [data]);
@@ -4686,7 +4689,13 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
       // removed. Refuse when the note at this index is no longer the one the
       // translator confirmed.
       const shown = listBodyFootnotes(verseObjects)[change.deleteFootnote];
-      const latest = versesForChapterMap(chapterNum)?.[bibleVersion]?.[verseNum] ?? base;
+      // The rendered map lags a save by one render, so a delete that resumes
+      // right after another one on this verse reads the save it just queued
+      // from footnoteSaves instead (keyed on the content it replaced).
+      const rendered = versesForChapterMap(chapterNum)?.[bibleVersion]?.[verseNum] ?? base;
+      const key = verseKey(book, chapterNum, verseNum, bibleVersion);
+      const queued = footnoteSaves.current.get(key);
+      const latest = queued && queued.from === rendered.content ? queued.to : rendered;
       const latestObjects = (latest.content as { verseObjects?: unknown[] } | null)?.verseObjects;
       if (!shown || !Array.isArray(latestObjects)) return;
       const now = listBodyFootnotes(latestObjects)[change.deleteFootnote];
@@ -4717,6 +4726,9 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
     } as VerseDto;
     if (!enqueueVerseSafely(chapterNum, verseNum, bibleVersion, base, newContent, newPlainText, "section_edit")) {
       return;
+    }
+    if ("deleteFootnote" in change) {
+      footnoteSaves.current.set(verseKey(book, chapterNum, verseNum, bibleVersion), { from: base.content, to: newDto });
     }
     bookHook?.applyLocalVerse(newDto);
     if (chapterNum === chapter) applyLocalVerse(newDto);
