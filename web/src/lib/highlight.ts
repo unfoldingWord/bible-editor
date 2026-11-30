@@ -132,7 +132,7 @@ export function nodeIsWord(n: unknown): n is Record<string, unknown> {
 // the old `type:"section"` predicate matched nothing usfm-js actually emits
 // and every superscription silently failed to match here. Tag-only is a
 // superset that still covers any legacy `{type:"section", tag:"d"}` rows.
-function nodeIsPsalmTitle(n: unknown): n is Record<string, unknown> {
+export function nodeIsPsalmTitle(n: unknown): n is Record<string, unknown> {
   const o = n as Record<string, unknown> | null;
   return !!o && o["tag"] === "d";
 }

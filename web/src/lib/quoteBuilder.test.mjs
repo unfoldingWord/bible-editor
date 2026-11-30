@@ -398,6 +398,35 @@ const sourceWord = (text) => ({ type: "word", tag: "w", text });
   }
 }
 
+// ─── Case: words inside a typeless \d (Psalm title) are collected (#1479) ──
+// usfm-js 3.5.0 parses a real `\d` as `{tag:"d"}` with NO `type` (see
+// highlight.test.mjs case 25). collectTargetTokens only descended
+// `type:"section" && tag:"d"`, so aligned words nested under such a node were
+// invisible to the picker and the translate button, while the highlighter
+// (nodeIsPsalmTitle, tag-only) found them.
+{
+  console.log("\n[psalm title] words nested in a typeless \\d node are collected");
+  const david = "לְדָוִד";
+  const target = [{ tag: "d", children: [zaln(david, [w("Of"), t(" "), w("David")])] }];
+  const source = [sourceWord(david)];
+  const toks = collectTargetTokens(target, source);
+  assert(
+    toks.map((x) => x.text).join(" ") === "Of David",
+    `collectTargetTokens descends a typeless \\d (got ${JSON.stringify(toks.map((x) => x.text))})`,
+  );
+  const got = sourceQuoteForTargetText(target, "Of David", source);
+  assert(
+    nfc(got?.quote ?? "") === nfc(david),
+    `sourceQuoteForTargetText finds the source word under a typeless \\d (got ${JSON.stringify(got)})`,
+  );
+  // A legacy `{type:"section", tag:"d"}` node still descends.
+  const legacy = [{ type: "section", tag: "d", children: [zaln(david, [w("David")])] }];
+  assert(
+    nfc(sourceQuoteForTargetText(legacy, "David", source)?.quote ?? "") === nfc(david),
+    "legacy type:\"section\" \\d still descends",
+  );
+}
+
 if (failed > 0) {
   console.error(`\n${failed} assertion(s) failed.`);
   process.exit(1);
