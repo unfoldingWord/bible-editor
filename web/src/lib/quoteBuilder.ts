@@ -588,6 +588,9 @@ export function sourceQuoteForBridgedTarget(
   // Token i is the same \w in every call: the walk emits every word.
   const plain = collectTargetTokens(verseObjects);
   const perVerse = verses.map((v) => collectTargetTokens(verseObjects, v.uhb, v.ref));
+  // Guard the index pairing below: a walk that ever dropped a word would
+  // otherwise pick another word's key.
+  if (perVerse.some((p) => p.length !== plain.length)) return "";
   const counts = verses.map((v) => surfaceTotalsFromTokens(collectBareWords(v.uhb)));
   const spanVo = verses.flatMap((v) => v.uhb);
   const wholeOk = new Map<string, boolean>();

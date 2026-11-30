@@ -240,6 +240,9 @@ function translateQuoteToSource(
     const sources = [];
     for (let v = start; v <= end; v++) sources.push({ verse: v, ref: `${ult.chapter}:${v}`, uhb: sourceVo(v) });
     built = sourceQuoteForBridgedTarget(ultVerseObjects, english, sources, coveredVerses);
+    // A bridge numbered per verse without x-ref cannot place a word repeated
+    // across the span; a single-verse note still gets #1478's own-verse build.
+    if (!built && sourceRef) built = sourceQuoteForTargetText(ultVerseObjects, english, sourceVo(verse), sourceRef);
   } else {
     built = sourceQuoteForTargetText(ultVerseObjects, english, sourceVo(verse));
   }

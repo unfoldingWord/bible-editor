@@ -310,6 +310,9 @@ const sourceWord = (text) => ({ type: "word", tag: "w", text });
   }
   const ambiguous = sourceQuoteForBridgedTarget(plainBridge(), q12, sources, all);
   assert(ambiguous === "", `per-verse bridge without x-ref: אֶת is ambiguous → "" (got ${JSON.stringify(ambiguous)})`);
+  // Shell then tries the own-verse build for a single-verse note (#1478's path).
+  const ownVerse = sourceQuoteForTargetText(plainBridge(), q12, uhb["12"].verseObjects, "9:12");
+  assert(nfc(ownVerse) === nfc(want12), `per-verse bridge, note on 9:12: own-verse fallback still builds it (got ${JSON.stringify(ownVerse)})`);
   const missing = sourceQuoteForBridgedTarget(xrefBridge(), q12, [sources[0], { ...sources[1], uhb: undefined }, sources[2]], all);
   assert(missing === "", `a source verse of the span missing → "" (got ${JSON.stringify(missing)})`);
 
