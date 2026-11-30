@@ -339,13 +339,21 @@ const sourceWord = (text) => ({ type: "word", tag: "w", text });
   // from the first verse the quote draws on (buildQuoteFromSegments).
   console.log("\n[translate] bridged rows: occurrence matches the quote picker (#1483)");
   const segments = (src) => span.map((v) => ({ verse: v, uhb: src[String(v)].verseObjects, ult: null, ust: null }));
-  // 9:12's אֶת is the span's second אֶת (9:11 has the first); per verse it is
-  // the first, so the occurrence is 9:12's own, not 2 as a span count says.
   const want12Occ = sourceQuoteForTargetText(ultVerses()["12"].verseObjects, q12, uhb["12"].verseObjects)?.occurrence;
   assert(want12Occ === 1, `9:12 oracle occurrence is 1 (got ${want12Occ})`);
+  // 9:12's "what" is אֲשֶׁר, the span's second (9:10's "who" is the first).
+  // Per verse it is 9:12's first, so the occurrence is 1, not the span's 2.
+  const asher = matchNorm("אֲשֶׁר");
+  assert(spanWords.filter((w) => matchNorm(w) === asher).length === 2, `the span holds אֲשֶׁר twice`);
+  assert(words(uhb["10"].verseObjects).some((w) => matchNorm(w) === asher), `9:10 holds the first אֲשֶׁר`);
   for (const [label, row] of [["x-ref", xrefBridge()], ["span-numbered", spanBridge()]]) {
     const got = sourceQuoteForBridgedTarget(row, q12, sources, all);
     assert(got?.occurrence === want12Occ, `${label} bridge: 9:12's quote carries 9:12's own occurrence ${want12Occ} (got ${JSON.stringify(got)})`);
+    const what = sourceQuoteForBridgedTarget(row, "what", sources, all);
+    assert(
+      matchNorm(what?.quote ?? "") === asher && what?.occurrence === 1,
+      `${label} bridge: "what" → 9:12's אֲשֶׁר, occurrence 1 in 9:12, not the span's 2 (got ${JSON.stringify(what)})`,
+    );
   }
 
   // A word the verse holds twice, English matching only its second copy. The
