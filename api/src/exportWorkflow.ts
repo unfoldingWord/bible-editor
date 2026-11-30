@@ -1219,6 +1219,9 @@ export class ExportWorkflow extends WorkflowEntrypoint<Env, ExportParams> {
       // #1495: ship each verse in Door43's note order unless a person
       // reordered it in-app, before any guard below reads the render. The
       // R2 copy at r2Key must hold the bytes that ship, so it is rewritten.
+      // An unverified (possibly short) master read is used too: it can only
+      // move lines, never change or drop one, and rows it lacks stay after
+      // the row they follow in D1, so a short file means less reordering.
       if ((resource === "tn" || resource === "tq") && tsvMasterContentForRevertReport != null) {
         const reordered = await this.keepMasterNoteOrder(book, resource, built.content, tsvMasterContentForRevertReport);
         if (reordered != null) {

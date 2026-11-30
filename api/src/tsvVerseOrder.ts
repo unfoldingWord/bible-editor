@@ -292,17 +292,36 @@ export function orderRenderedTsvLikeMaster(
   // A tie in D1's numbers says nothing about which row comes first; the
   // export used to break it by id. Break it by master's file order instead,
   // so a verse D1 owns (a person edited it in-app) still keeps Door43's order
-  // between tied rows. The fraction only orders rows in memory: the export
-  // never writes these numbers back.
+  // between tied rows. sort_order is REAL (fractions exist), so the numbers
+  // are replaced by each row's rank within its verse: distinct numbers keep
+  // their order, and only equal ones are split, by master position then id.
+  // The ranks order rows in memory only; the export never writes them back.
   const masterPos = new Map<string, number>();
   incoming.forEach((r, i) => {
     const k = verseOrderKey(r.id, r.chapter, r.verse);
     if (!masterPos.has(k)) masterPos.set(k, i);
   });
-  const tieBroken = live.map((r) => {
-    const pos = masterPos.get(verseOrderKey(r.id, r.chapter, r.verse));
-    return r.sort_order == null || pos == null ? r : { ...r, sort_order: r.sort_order + (pos + 1) / (incoming.length + 2) };
-  });
+  const byVerse = new Map<string, LiveOrderRow[]>();
+  for (const r of live) {
+    const k = `${r.chapter}:${r.verse}`;
+    let v = byVerse.get(k);
+    if (!v) byVerse.set(k, (v = []));
+    v.push(r);
+  }
+  const tieBroken: LiveOrderRow[] = [];
+  for (const rows of byVerse.values()) {
+    const pos = (r: LiveOrderRow) => masterPos.get(verseOrderKey(r.id, r.chapter, r.verse)) ?? Infinity;
+    const numbered = rows
+      .filter((r) => r.sort_order != null)
+      .sort(
+        (a, b) =>
+          (a.sort_order as number) - (b.sort_order as number) ||
+          pos(a) - pos(b) ||
+          (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+      );
+    numbered.forEach((r, i) => tieBroken.push({ ...r, sort_order: (i + 1) * 100 }));
+    for (const r of rows) if (r.sort_order == null) tieBroken.push(r);
+  }
   const { planned } = planVerseSortOrders(kind, incoming, tieBroken, confirmedAt);
   const verseOf = new Map(live.map((r) => [r.id, r]));
   const lines = renderedTsv.split("\n");

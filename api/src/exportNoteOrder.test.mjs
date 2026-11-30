@@ -181,6 +181,25 @@ test("a tie in a verse a person edited in-app breaks by Door43's order, not by i
   assert.deepEqual(idsOf(out.content), ["b986", "y00g", "piuv"]);
 });
 
+test("fractional sort_order values less than 1 apart keep their order (sort_order is REAL)", () => {
+  // D1-owned verse (an in-app edit): 100 < 100.5 is a real order, not a tie,
+  // even though master lists the rows the other way round.
+  const master = [
+    ["1:9", "bbbb"],
+    ["1:9", "aaaa"],
+  ];
+  const rendered = [
+    ["1:9", "aaaa"],
+    ["1:9", "bbbb"],
+  ];
+  const l2 = [
+    liveRow("aaaa", 1, 9, 100, { last_change_action: "reorder", last_change_source: "user", updated_at: CONFIRMED_AT + 60 }),
+    liveRow("bbbb", 1, 9, 100.5),
+  ];
+  const out = orderRenderedTsvLikeMaster("tn", tsv(rendered), incomingOf(master), l2, CONFIRMED_AT);
+  assert.deepEqual(idsOf(out.content), ["aaaa", "bbbb"]);
+});
+
 test("a bridged reference stays ahead of the single-verse rows it sorts before", () => {
   // The render sorts "1:9-10" before "1:9" (sortRowsByReference); both are D1 verse 9.
   const rendered = [
