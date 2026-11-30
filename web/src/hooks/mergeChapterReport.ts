@@ -11,6 +11,9 @@
 // the server emits issues in that order, and every (section, chapter) run
 // comes whole from one side.
 //
+// The footnote list covers the whole book in both shapes, so the chunk's
+// replaces the base's (a report from a server without it keeps the base's).
+//
 // Returns null when the inputs can't be merged faithfully (no whole-book base,
 // a different book, a report from a server without these fields, or two
 // reports of different lint-schema versions, as when a deploy lands between
@@ -51,5 +54,6 @@ export function mergeChapterReport(base: BookLintReport, chunk: BookLintReport):
     escalateCount,
     escalateByChapter,
     issues,
+    footnotes: chunk.footnotes ?? base.footnotes,
   };
 }

@@ -4,6 +4,11 @@
 // issue with a "go to" affordance that navigates straight to the ref (and,
 // for tn/tq/twl findings, activates + scrolls to the offending row). Hidden
 // entirely when the book is clean — it's a nudge, not a permanent fixture.
+//
+// The menu also lists every footnote in the book's ULT and UST, so a
+// proofreader can find them all. Footnotes are not issues: they never add to
+// the warning count. When a book has footnotes but nothing to clean up, a
+// neutral chip with the footnote count opens the same menu with just the list.
 
 import { useEffect, useRef, useState } from "react";
 import {
@@ -26,7 +31,8 @@ import ReportProblemOutlinedIcon from "@mui/icons-material/ReportProblemOutlined
 import ExpandLessIcon from "@mui/icons-material/ExpandLess";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import CheckCircleOutlineIcon from "@mui/icons-material/CheckCircleOutline";
-import { api, type BookLintIssue } from "../sync/api";
+import NotesIcon from "@mui/icons-material/Notes";
+import { api, type BookFootnoteEntry, type BookLintIssue } from "../sync/api";
 import {
   diffDoor43Fields,
   dismissibleKind,
@@ -67,7 +73,13 @@ interface Props {
    * own refetch" rather than to a shared, cross-talk-prone reset.
    */
   onDismissed?: () => Promise<void> | void;
+  /** Every body footnote in the book's ULT and UST, in book order. */
+  footnotes?: BookFootnoteEntry[];
+  /** Navigate to a footnote's verse. */
+  onGoToVerse?: (chapter: number, verse: number) => void;
 }
+
+const NO_FOOTNOTES: BookFootnoteEntry[] = [];
 
 // A row can carry SEVERAL independent lint findings with the same rowId
 // (e.g. the dismissible review flag plus unrelated content checks like
@@ -118,6 +130,8 @@ export function BookLintIndicator({
   escalateCount,
   onGoToIssue,
   onDismissed,
+  footnotes = NO_FOOTNOTES,
+  onGoToVerse,
 }: Props) {
   const anchorRef = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
@@ -154,6 +168,9 @@ export function BookLintIndicator({
   // first-seen/fetch order; "verse" orders by chapter:verse.
   const [groupMode, setGroupMode] = useState<LintGroupMode>("duplicate");
   const [sortMode, setSortMode] = useState<LintSortMode>("default");
+  // The footnote list starts collapsed under the issues; with no issues it is
+  // the whole menu and always shows.
+  const [footnotesOpen, setFootnotesOpen] = useState(false);
 
   // Local expand state is keyed to THIS book's issue set. In practice
   // App.tsx keys <Shell> on `book`, so this component remounts (fresh
@@ -174,8 +191,11 @@ export function BookLintIndicator({
   const dismissedFlagCount = flagIssues.length - visibleIssues.length;
   const displayFlagCount = Math.max(flagCount - dismissedFlagCount, 0);
 
-  // Nothing left to clean up — stay out of the way.
-  if (displayFlagCount <= 0) return null;
+  // Nothing left to clean up and no footnotes to list — stay out of the way.
+  const hasFlags = displayFlagCount > 0;
+  if (!hasFlags && footnotes.length === 0) return null;
+  const showFootnotes = footnotesOpen || !hasFlags;
+  const footnoteLabel = `${footnotes.length} footnote${footnotes.length === 1 ? "" : "s"}`;
 
   const groups = groupLintIssues(sortLintIssues(visibleIssues, sortMode), groupMode);
 
@@ -258,17 +278,31 @@ export function BookLintIndicator({
 
   return (
     <Box ref={anchorRef} component="span" sx={{ display: "inline-flex" }}>
-      <Tooltip title={tooltip}>
-        <Chip
-          icon={<ReportProblemOutlinedIcon />}
-          label={displayFlagCount}
-          size="small"
-          variant="outlined"
-          clickable
-          onClick={() => setOpen(true)}
-          sx={flagAccentSx}
-        />
-      </Tooltip>
+      {hasFlags ? (
+        <Tooltip title={tooltip}>
+          <Chip
+            icon={<ReportProblemOutlinedIcon />}
+            label={displayFlagCount}
+            size="small"
+            variant="outlined"
+            clickable
+            onClick={() => setOpen(true)}
+            sx={flagAccentSx}
+          />
+        </Tooltip>
+      ) : (
+        <Tooltip title={`${footnoteLabel} in ${book} — click to list`}>
+          <Chip
+            icon={<NotesIcon />}
+            label={footnotes.length}
+            size="small"
+            variant="outlined"
+            clickable
+            onClick={() => setOpen(true)}
+            data-testid="footnote-list-chip"
+          />
+        </Tooltip>
+      )}
       <Menu
         anchorEl={anchorRef.current}
         open={open}
@@ -278,9 +312,11 @@ export function BookLintIndicator({
         slotProps={{ paper: { sx: { maxWidth: 420 } } }}
       >
         <Box sx={{ px: 2, py: 1 }}>
-          <Typography variant="subtitle2">{book} — issues to clean up</Typography>
+          <Typography variant="subtitle2">{book} — {hasFlags ? "issues to clean up" : "footnotes"}</Typography>
           <Typography variant="caption" color="text.secondary">
-            {displayFlagCount} need{displayFlagCount === 1 ? "s" : ""} a decision
+            {hasFlags
+              ? `${displayFlagCount} need${displayFlagCount === 1 ? "s" : ""} a decision`
+              : footnoteLabel}
             {escalateCount > 0 ? ` · ${escalateCount} integrity` : ""}
           </Typography>
         </Box>
@@ -611,6 +647,35 @@ export function BookLintIndicator({
           }
           return items;
         })}
+        {footnotes.length > 0 && hasFlags && <Divider />}
+        {footnotes.length > 0 && hasFlags && (
+          <MenuItem onClick={() => setFootnotesOpen((v) => !v)} data-testid="footnote-list-toggle">
+            <ListItemText
+              primary={`Footnotes (${footnotes.length})`}
+              primaryTypographyProps={{ variant: "body2", fontWeight: 600 }}
+            />
+            {footnotesOpen ? <ExpandLessIcon fontSize="small" /> : <ExpandMoreIcon fontSize="small" />}
+          </MenuItem>
+        )}
+        {showFootnotes &&
+          footnotes.map((f, i) => (
+            <MenuItem
+              key={`fn-${f.resource}-${f.ref}-${i}`}
+              data-testid="footnote-list-item"
+              onClick={() => {
+                setOpen(false);
+                onGoToVerse?.(f.chapter, f.verse);
+              }}
+              sx={{ alignItems: "flex-start", whiteSpace: "normal" }}
+            >
+              <ListItemText
+                primary={`${f.ref} · ${f.resource.toUpperCase()}${f.tag === "f" ? "" : ` · \\${f.tag}`}`}
+                secondary={f.text || "(empty footnote)"}
+                primaryTypographyProps={{ variant: "body2" }}
+                secondaryTypographyProps={{ variant: "caption", sx: { ...clampSx, fontStyle: "italic" } }}
+              />
+            </MenuItem>
+          ))}
       </Menu>
       {/* MUI's Snackbar isn't itself portaled — rendered inline it would nest
           a <div> inside this component's root <span>. Portal moves it out to
