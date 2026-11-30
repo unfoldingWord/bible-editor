@@ -1,3 +1,4 @@
+import { deleteBodyFootnote, type VerseBandEdit } from "../lib/footnotes";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Box,
@@ -4652,24 +4653,42 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
     if (chapterNum === chapter) applyLocalVerse(newDto);
   };
 
-  // Section header (\s1/\s2/\s3) edit / delete. `change.index` is the
-  // i'th section header inside this verse's content per
-  // splitSectionHeaders. tag === null deletes the band. The verseObjects
-  // tree is mutated structurally (no smartEditVerse — there's no text
-  // diff, just a structural node swap) and saved via the same outbox.
-  const saveSectionEdit = (
+  // Section header (\s1/\s2/\s3) edit / delete, or a footnote delete
+  // (#1490). For a header, `change.index` is the i'th section header inside
+  // this verse's content per splitSectionHeaders; tag === null deletes the
+  // band. For a footnote, `change.deleteFootnote` is the note's index per
+  // listBodyFootnotes. The verseObjects tree is mutated structurally (no
+  // smartEditVerse — there's no text diff, just a structural node swap) and
+  // saved via the same outbox with the section_edit intent, which the 409
+  // rebase keeps verbatim (a text-space rebase would drop the change).
+  const saveSectionEdit = async (
     chapterNum: number,
     verseNum: number,
     bibleVersion: string,
-    change: { index: number; tag: string | null; text: string },
+    change: VerseBandEdit,
     base: VerseDto,
   ) => {
     const verseObjects = (base.content as { verseObjects?: unknown[] } | null)?.verseObjects;
     if (!Array.isArray(verseObjects)) return;
-    // Swap the change.index-th heading's tag/text, or drop it (null tag). A
-    // `\sp` label written as words keeps its words and their alignment; see
-    // editHeaderBand.
-    const next = editHeaderBand(verseObjects, change);
+    let next: unknown[];
+    if ("deleteFootnote" in change) {
+      // Removing a note can move what the verse's editable text holds (a `\q1`
+      // the note ended the verse with now drifts to the next verse's band), so
+      // an unsaved draft would diff against a different base. Same guard as
+      // the bridge operations.
+      if (await verseHasPendingDraft(chapterNum, verseNum, bibleVersion)) {
+        setBridgeToast("Save your edits to this verse before deleting a footnote.");
+        return;
+      }
+      const deleted = deleteBodyFootnote(verseObjects, change.deleteFootnote);
+      if (!deleted) return;
+      next = deleted;
+    } else {
+      // Swap the change.index-th heading's tag/text, or drop it (null tag). A
+      // `\sp` label written as words keeps its words and their alignment; see
+      // editHeaderBand.
+      next = editHeaderBand(verseObjects, change);
+    }
     const newContent = { ...(base.content as Record<string, unknown> | null), verseObjects: next };
     const newPlainText = extractPlainText(newContent);
     const newDto = {
@@ -5082,10 +5101,10 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
             restoreVerse(viewChapter, verseNum, bibleVersion, content, plainText, base);
           }}
           onEditSection={(verseNum, bibleVersion, change, base) => {
-            saveSectionEdit(viewChapter, verseNum, bibleVersion, change, base);
+            void saveSectionEdit(viewChapter, verseNum, bibleVersion, change, base);
           }}
           onEditBookSection={(ch, verseNum, bibleVersion, change, base) => {
-            saveSectionEdit(ch, verseNum, bibleVersion, change, base);
+            void saveSectionEdit(ch, verseNum, bibleVersion, change, base);
           }}
           onOpenAligner={(v, bv) => openAligner(viewChapter, v, bv)}
           onMergeVerseBridge={(ch, v, bv) => mergeVerseWithNext(ch, v, bv)}

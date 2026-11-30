@@ -1,3 +1,5 @@
+import { FootnoteBand } from "./FootnoteBand";
+import { listBodyFootnotes, type VerseBandEdit } from "../lib/footnotes";
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Box, Stack, Typography, IconButton, Tooltip } from "@mui/material";
 import SaveIcon from "@mui/icons-material/Save";
@@ -109,7 +111,7 @@ interface Props {
   // only columns (UHB/UGNT) and locked chapters → band stays read-only.
   onEditSection?: (
     verseNum: number,
-    change: { index: number; tag: string | null; text: string },
+    change: VerseBandEdit,
     base: VerseDto,
   ) => void;
   // Optional per-verse Text-lane check. When present and canCheck, each verse
@@ -438,6 +440,18 @@ export function DocColumn({
                 verseCommentCounts={verseCommentCounts}
                 onOpenComments={onOpenVerseComments ? handleOpenComments : undefined}
               />
+              {/* The active verse's footnotes (#1490), before its trailing headings. */}
+              {isActive && !rtl && (
+                <FootnoteBand
+                  inline
+                  notes={listBodyFootnotes((dto.content as { verseObjects?: unknown[] } | null)?.verseObjects)}
+                  onDelete={
+                    !readOnly && onEditSection
+                      ? (i) => onEditSection(dto.verse, { deleteFootnote: i }, dto)
+                      : undefined
+                  }
+                />
+              )}
               {/* `\s*` headings live in this verse's trailing verseObjects
                   but introduce the NEXT verse — render the band AFTER the
                   verse span so it sits at the verse end (like a trailing
