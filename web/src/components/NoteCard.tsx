@@ -720,6 +720,9 @@ function NoteCardInner({
   const [occurrenceEdit, setOccurrenceEdit] = useState<{ quote: string; occurrence: number } | null>(null);
   const pickedOccurrence =
     occurrenceEdit !== null && occurrenceEdit.quote === quote ? occurrenceEdit.occurrence : null;
+  // Read by the quote-propagate timer; written during render like quoteRef.
+  const occurrenceEditRef = useRef(occurrenceEdit);
+  occurrenceEditRef.current = occurrenceEdit;
   // "See how" link targets in the body, one per distinct verse. Clicking the
   // card to read it switches the body to the editor, where the links (and
   // their hover preview) are gone; the footer's look-back icon keeps the
@@ -839,7 +842,16 @@ function NoteCardInner({
     if (quotePropagateTimer.current !== null) clearTimeout(quotePropagateTimer.current);
     quotePropagateTimer.current = setTimeout(() => {
       quotePropagateTimer.current = null;
-      onChange({ quote: quoteRef.current });
+      const q = quoteRef.current;
+      // A translate pick only holds for its own quote: once the box holds
+      // something else, put the parent row (highlight, AI) back on the saved
+      // occurrence, matching what Save will send.
+      const pick = occurrenceEditRef.current;
+      onChange(
+        pick
+          ? { quote: q, occurrence: pick.quote === q ? pick.occurrence : savedRef.current.occurrence }
+          : { quote: q },
+      );
     }, 200);
   };
   useEffect(
