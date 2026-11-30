@@ -4,8 +4,8 @@
 // as-is: on 2026-11-25 the AMO lock & push moved 1:9 `piuv` from 4th to 2nd on
 // Door43 because it tied `y00g` at 400 and the export breaks ties by id.
 // orderRenderedTsvLikeMaster puts each verse of the render in the order the
-// nightly sync's own plan (planVerseSortOrders) gives it, so the export can
-// only move notes when a person reordered them in-app.
+// nightly sync's own plan (planVerseSortOrders) gives it: master's order,
+// unless a person changed that verse in-app since the last confirmed export.
 //
 //   node --experimental-strip-types --no-warnings src/exportNoteOrder.test.mjs
 
@@ -132,12 +132,12 @@ test("a new in-app note keeps its place after the note it follows in D1", () => 
     ["1:9", "es6m"],
   ];
   const l2 = [...live.filter((r) => r.verse === 9), liveRow("new1", 1, 9, 450)];
-  // new1 sorts after both 400s in D1 (450): D1 order b986, piuv, y00g, new1, ...
-  // but the render handed in has it after piuv; the function places it after
-  // its D1 predecessor (y00g), which master puts 2nd.
+  // new1 sorts after both 400s in D1 (450). The 400/400 tie breaks by
+  // master's order (y00g, then piuv), so new1's D1 predecessor is piuv, and it
+  // stays right after piuv wherever master puts piuv.
   const master = masterRows.filter(([ref]) => ref === "1:9");
   const out = orderRenderedTsvLikeMaster("tn", tsv(rendered), incomingOf(master), l2, CONFIRMED_AT);
-  assert.deepEqual(idsOf(out.content), ["b986", "y00g", "new1", "igil", "piuv", "es6m"]);
+  assert.deepEqual(idsOf(out.content), ["b986", "y00g", "igil", "piuv", "new1", "es6m"]);
 });
 
 test("verses master does not carry, and front/intro rows, are left alone", () => {
@@ -157,6 +157,45 @@ test("a rendered row D1 no longer holds (raced delete) keeps its slot and splits
   const out = orderRenderedTsvLikeMaster("tn", tsv(rendered), incomingOf(masterRows), l2, CONFIRMED_AT);
   // y00g stays 3rd; the runs on either side are ordered independently.
   assert.deepEqual(idsOf(out.content), ["aaaa", "b986", "piuv", "y00g", "igil", "es6m", "zzzz"]);
+});
+
+test("a tie in a verse a person edited in-app breaks by Door43's order, not by id", () => {
+  // Any in-app change makes D1 own the verse's order (as in the nightly
+  // sync), but a tie in D1's numbers carries no order: master's breaks it.
+  const master = [
+    ["1:9", "b986"],
+    ["1:9", "y00g"],
+    ["1:9", "piuv"],
+  ];
+  const rendered = [
+    ["1:9", "b986"],
+    ["1:9", "piuv"],
+    ["1:9", "y00g"],
+  ];
+  const l2 = [
+    liveRow("b986", 1, 9, 100, { last_change_action: "update", last_change_source: "user", updated_at: CONFIRMED_AT + 60 }),
+    liveRow("y00g", 1, 9, 200),
+    liveRow("piuv", 1, 9, 200),
+  ];
+  const out = orderRenderedTsvLikeMaster("tn", tsv(rendered), incomingOf(master), l2, CONFIRMED_AT);
+  assert.deepEqual(idsOf(out.content), ["b986", "y00g", "piuv"]);
+});
+
+test("a bridged reference stays ahead of the single-verse rows it sorts before", () => {
+  // The render sorts "1:9-10" before "1:9" (sortRowsByReference); both are D1 verse 9.
+  const rendered = [
+    ["1:9-10", "rng1"],
+    ["1:9", "bbbb"],
+    ["1:9", "aaaa"],
+  ];
+  const l2 = [liveRow("rng1", 1, 9, 300), liveRow("bbbb", 1, 9, 200), liveRow("aaaa", 1, 9, 100)];
+  const master = [
+    ["1:9-10", "rng1"],
+    ["1:9", "aaaa"],
+    ["1:9", "bbbb"],
+  ];
+  const out = orderRenderedTsvLikeMaster("tn", tsv(rendered), incomingOf(master), l2, CONFIRMED_AT);
+  assert.deepEqual(idsOf(out.content), ["rng1", "aaaa", "bbbb"]);
 });
 
 if (failed > 0) {

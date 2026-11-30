@@ -272,9 +272,14 @@ function keepNumbers(target: string[], current: Map<string, number | null>): Map
  * verse's order unless a person changed that verse in-app since the last
  * confirmed export, and a note only in D1 stays after the note it follows.
  *
+ * Known limit, the sync's own: a verse a person changed in any way since the
+ * last confirmed export keeps D1's order (a reorder stamp is overwritten by a
+ * later edit, so an edit has to count). In such a verse only ties are broken
+ * by master's order; stale numbers on two scales still ship D1's order.
+ *
  * Only line order changes; every line is shipped byte-for-byte. Lines are
- * reordered within a contiguous run of one D1 verse (rows of a verse are
- * contiguous in the render: it sorts by reference). A rendered line whose id
+ * reordered within a contiguous run of one D1 verse and one Reference cell
+ * (the render sorts by reference, and that order stays). A rendered line whose id
  * `live` lacks, or a run with an unplanned row, is left where it is.
  */
 export function orderRenderedTsvLikeMaster(
@@ -284,7 +289,21 @@ export function orderRenderedTsvLikeMaster(
   live: LiveOrderRow[],
   confirmedAt: number | null,
 ): { content: string; reorderedVerses: number } {
-  const { planned } = planVerseSortOrders(kind, incoming, live, confirmedAt);
+  // A tie in D1's numbers says nothing about which row comes first; the
+  // export used to break it by id. Break it by master's file order instead,
+  // so a verse D1 owns (a person edited it in-app) still keeps Door43's order
+  // between tied rows. The fraction only orders rows in memory: the export
+  // never writes these numbers back.
+  const masterPos = new Map<string, number>();
+  incoming.forEach((r, i) => {
+    const k = verseOrderKey(r.id, r.chapter, r.verse);
+    if (!masterPos.has(k)) masterPos.set(k, i);
+  });
+  const tieBroken = live.map((r) => {
+    const pos = masterPos.get(verseOrderKey(r.id, r.chapter, r.verse));
+    return r.sort_order == null || pos == null ? r : { ...r, sort_order: r.sort_order + (pos + 1) / (incoming.length + 2) };
+  });
+  const { planned } = planVerseSortOrders(kind, incoming, tieBroken, confirmedAt);
   const verseOf = new Map(live.map((r) => [r.id, r]));
   const lines = renderedTsv.split("\n");
   const out: string[] = [lines[0]];
@@ -310,7 +329,10 @@ export function orderRenderedTsvLikeMaster(
       out.push(line);
       continue;
     }
-    const key = `${row.chapter}:${row.verse}`;
+    // The render sorts by reference first (a bridge "1:9-10" before "1:9";
+    // "1:intro" apart from "1:front"), so only lines with the same Reference
+    // cell AND the same D1 verse are reordered against each other.
+    const key = `${row.chapter}:${row.verse}|${line.split("\t")[0]}`;
     if (key !== runKey) flush();
     runKey = key;
     run.push({ line, n: planned.get(verseOrderKey(row.id, row.chapter, row.verse)) });

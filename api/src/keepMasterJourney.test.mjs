@@ -917,6 +917,8 @@ console.log("\n[17. a stale sort_order tie does not move notes on Door43; a pers
   // AMO 1:9 on 2026-11-25: piuv ties y00g at 200 (an older import's number),
   // so D1's render puts piuv 2nd. A translator edits another note in the verse.
   t.sqlite.prepare(`UPDATE tn_rows SET sort_order = 200 WHERE id = 'piuv'`).run();
+  // Unstamped, as in AMO: Perry's edits were in 4:8, so nobody changed 1:9
+  // in-app and master owns its order.
   t.sqlite.prepare(`UPDATE tn_rows SET note = 'Three, edited.' WHERE id = 'igil'`).run();
   ok(idsIn(await t.render("tie"))[1] === "piuv", "(setup: D1's own render puts piuv 2nd)");
   await t.exportOne("export-night-2");
