@@ -578,29 +578,32 @@ export interface BridgeSourceVerse {
 //
 // `allowedVerses` are the verses the note may quote (its own, or all it
 // covers); a word resolving outside them breaks a run, as #1426 does for
-// x-ref. Returns "" (the caller falls back to the old lookup) when a source
-// verse is missing, nothing matches, or any matched word cannot be resolved.
+// x-ref. Returns the quote with the occurrence the quote picker saves for the
+// same words (#1483): counted within the first source verse the quote draws
+// on, as buildQuoteFromSegments counts it. Returns null (the caller falls back
+// to the old lookup) when a source verse is missing, nothing matches, or any
+// matched word cannot be resolved.
 export function sourceQuoteForBridgedTarget(
   verseObjects: unknown[] | undefined | null,
   englishText: string,
   sources: BridgeSourceVerse[],
   allowedVerses: number[],
-): string {
-  if (!Array.isArray(verseObjects) || sources.length === 0) return "";
+): BuiltQuote | null {
+  if (!Array.isArray(verseObjects) || sources.length === 0) return null;
   const verses: { verse: number; ref: string; uhb: unknown[] }[] = [];
   for (const s of sources) {
-    if (!Array.isArray(s.uhb)) return "";
+    if (!Array.isArray(s.uhb)) return null;
     verses.push({ verse: s.verse, ref: s.ref, uhb: s.uhb });
   }
   const wanted = englishWords(englishText);
-  if (wanted.length === 0) return "";
+  if (wanted.length === 0) return null;
 
   // Token i is the same \w in every call: the walk emits every word.
   const plain = collectTargetTokens(verseObjects);
   const perVerse = verses.map((v) => collectTargetTokens(verseObjects, v.uhb, v.ref));
   // Guard the index pairing below: a walk that ever dropped a word would
   // otherwise pick another word's key.
-  if (perVerse.some((p) => p.length !== plain.length)) return "";
+  if (perVerse.some((p) => p.length !== plain.length)) return null;
   const counts = verses.map((v) => surfaceTotalsFromTokens(collectBareWords(v.uhb)));
   const spanVo = verses.flatMap((v) => v.uhb);
   const wholeOk = new Map<string, boolean>();
@@ -664,22 +667,20 @@ export function sourceQuoteForBridgedTarget(
     words.map((w) => (w.r?.outside ? "" : w.norm)),
     wanted,
   );
-  if (start < 0) return "";
+  if (start < 0) return null;
 
   const keys = new Set<HighlightKey>();
   for (let i = start; i < start + len; i++) {
     const r = words[i].r;
-    if (!r) return "";
+    if (!r) return null;
     for (const k of r.keys) keys.add(k);
   }
-  if (keys.size === 0) return "";
+  if (keys.size === 0) return null;
   const present = new Set(verses.flatMap((v) => uhbWords(v.uhb).map((w) => verseScopedKey(v.verse, w.key))));
-  for (const key of keys) if (!present.has(key)) return "";
-  return (
-    buildQuoteFromSegments(
-      verses.map((v) => ({ verse: v.verse, uhb: v.uhb, ult: null, ust: null })),
-      keys,
-    )?.quote ?? ""
+  for (const key of keys) if (!present.has(key)) return null;
+  return buildQuoteFromSegments(
+    verses.map((v) => ({ verse: v.verse, uhb: v.uhb, ult: null, ust: null })),
+    keys,
   );
 }
 

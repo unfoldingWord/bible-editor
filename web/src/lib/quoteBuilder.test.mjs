@@ -302,36 +302,36 @@ const sourceWord = (text) => ({ type: "word", tag: "w", text });
   const want12 = single(12, q12);
   assert(want12.includes("אֶת"), `9:12 oracle includes its אֶת (got ${JSON.stringify(want12)})`);
   for (const [label, row] of [["x-ref", xrefBridge()], ["span-numbered", spanBridge()]]) {
-    const got = sourceQuoteForBridgedTarget(row, q12, sources, all);
+    const got = sourceQuoteForBridgedTarget(row, q12, sources, all)?.quote ?? "";
     assert(nfc(got) === nfc(want12), `${label} bridge, unscoped: 9:12's English → 9:12's Hebrew (got ${JSON.stringify(got)})`);
     const verdict = resolveTnQuote(got, words(uhb["12"].verseObjects));
     assert(verdict.ok, `${label} bridge: result passes the quote lint on 9:12 (${verdict.detail ?? "ok"})`);
     const scoped = sourceQuoteForBridgedTarget(row, "her desire", sources, [11]);
-    assert(scoped === "", `${label} bridge scoped to 9:11: 9:12's English finds nothing (got ${JSON.stringify(scoped)})`);
-    const own = sourceQuoteForBridgedTarget(row, q12, sources, [12]);
+    assert(scoped === null, `${label} bridge scoped to 9:11: 9:12's English finds nothing (got ${JSON.stringify(scoped)})`);
+    const own = sourceQuoteForBridgedTarget(row, q12, sources, [12])?.quote ?? "";
     assert(nfc(own) === nfc(want12), `${label} bridge scoped to 9:12: same quote (got ${JSON.stringify(own)})`);
 
     // A run crossing the verse boundary: one sub-quote per verse, " & ".
     const cross = "in the land of Judah And King Solomon gave";
     const wantCross = `${single(11, "in the land of Judah")} & ${single(12, "And King Solomon gave")}`;
-    const gotCross = sourceQuoteForBridgedTarget(row, cross, sources, all);
+    const gotCross = sourceQuoteForBridgedTarget(row, cross, sources, all)?.quote ?? "";
     assert(nfc(gotCross) === nfc(wantCross), `${label} bridge: 9:11-12 run → per-verse sub-quotes (got ${JSON.stringify(gotCross)})`);
     const crossVerdict = resolveTnQuote(gotCross, spanWords);
     assert(crossVerdict.ok, `${label} bridge: cross-verse quote passes the lint on 9:10-12 (${crossVerdict.detail ?? "ok"})`);
   }
   const ambiguous = sourceQuoteForBridgedTarget(plainBridge(), q12, sources, all);
-  assert(ambiguous === "", `per-verse bridge without x-ref: אֶת is ambiguous → "" (got ${JSON.stringify(ambiguous)})`);
+  assert(ambiguous === null, `per-verse bridge without x-ref: אֶת is ambiguous → null (got ${JSON.stringify(ambiguous)})`);
   // Shell then tries the own-verse build for a single-verse note (#1478's path).
   const ownVerse = sourceQuoteForTargetText(plainBridge(), q12, uhb["12"].verseObjects, "9:12")?.quote ?? "";
   assert(nfc(ownVerse) === nfc(want12), `per-verse bridge, note on 9:12: own-verse fallback still builds it (got ${JSON.stringify(ownVerse)})`);
   const missing = sourceQuoteForBridgedTarget(xrefBridge(), q12, [sources[0], { ...sources[1], uhb: undefined }, sources[2]], all);
-  assert(missing === "", `a source verse of the span missing → "" (got ${JSON.stringify(missing)})`);
+  assert(missing === null, `a source verse of the span missing → null (got ${JSON.stringify(missing)})`);
 
   // Real tCore bridge (#1401): "many things" is אֶת כָּל x-ref 9:12. Unscoped
   // it must land on 9:12's אֶת, same as the scoped single-verse lookup.
   const ust = usfm.toJSON(readFileSync(resolve(samples, "en_ust_14-2CH-9_10-12.usfm"), "utf8")).chapters["9"]["10-12"].verseObjects;
   const ustScoped = sourceQuoteForTargetText(ust, "many things", uhb["12"].verseObjects, "9:12")?.quote ?? "";
-  const ustAll = sourceQuoteForBridgedTarget(ust, "many things", sources, all);
+  const ustAll = sourceQuoteForBridgedTarget(ust, "many things", sources, all)?.quote ?? "";
   assert(nfc(ustAll) === nfc("אֶת־כָּל"), `UST bridge, unscoped: "many things" → 9:12's אֶת־כָּל (got ${JSON.stringify(ustAll)})`);
   assert(nfc(ustAll) === nfc(ustScoped), `UST bridge: unscoped matches the scoped 9:12 lookup (${JSON.stringify(ustScoped)})`);
 
