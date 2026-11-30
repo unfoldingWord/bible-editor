@@ -89,6 +89,8 @@ For the full corpus, see the memory index at
 `C:\Users\benja\.claude\projects\C--Users-benja-Documents-GitHub-bible-editor\memory\MEMORY.md`.
 Highlights that bite repeatedly:
 
+- **D1's tn/tq `sort_order` can be stale for months; the export must not trust it alone (#1495).** The nightly sync skips a book whose Door43 file did not change, so numbers from an older import (ties, mixed scales) survive until some edit makes the book export, and then `ORDER BY sort_order, id` moves notes on Door43 (AMO 1:9 `piuv`, 2026-11-25). The export now reorders each verse with the sync's own `planVerseSortOrders` against master (`orderRenderedTsvLikeMaster`). Hebrew quote bytes are the other half of that incident: TN quotes stay in the UHB's exact byte order (decision on #1493), so a Door43 NFC normalization is expected to flip back on the next export.
+
 - **Curl a verse's straight quotes on the engine's RESULT tree, never on the typed text (#1273).** The typing
   interceptor (`curlyQuotes.ts`) only curls a single typed quote, so `saveVerseDraft` curls the tree that
   `smartEditVerse` returns (`curlifyVerseContent`, `web/src/lib/curlyVerse.ts`). Curling the typed string first

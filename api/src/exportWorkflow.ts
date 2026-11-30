@@ -164,8 +164,10 @@ import {
   retireMergeKeptFlags,
   sweepStaleMergeNoBase,
   readVerifiedPushedRenderText,
+  masterOrderRows,
   ALL_RESOURCES as REIMPORT_RESOURCES,
 } from "./bookReimport";
+import { orderRenderedTsvLikeMaster, type LiveOrderRow } from "./tsvVerseOrder";
 import { noteLockedPushOnVerseMergeAlert, retireVerseKeptAiMasterFlags } from "./verseMergeConflicts.ts";
 import { dcsResourceFile, fetchDcsMasterTextVerified, fileBlobShaAtCommit, fileHeadCommit, repoHeadCommitSha, type ReimportResource } from "./dcsSources";
 import { loadPreImportVerses, loadVerseConflictRefs, masterVersesAsImported, partitionUsfmRevertEntriesByImport } from "./revertImportVerses.ts";
@@ -1214,6 +1216,18 @@ export class ExportWorkflow extends WorkflowEntrypoint<Env, ExportParams> {
       const master = await this.fetchTsvMaster(book, resource, fresh.masterSha);
       tsvMasterContentForRevertReport = master?.text ?? null;
       tsvMasterVerified = master?.verified === true;
+      // #1495: ship each verse in Door43's note order unless a person
+      // reordered it in-app, before any guard below reads the render. The
+      // R2 copy at r2Key must hold the bytes that ship, so it is rewritten.
+      if ((resource === "tn" || resource === "tq") && tsvMasterContentForRevertReport != null) {
+        const reordered = await this.keepMasterNoteOrder(book, resource, built.content, tsvMasterContentForRevertReport);
+        if (reordered != null) {
+          built.content = reordered;
+          await this.env.BLOBS.put(r2Key, built.content, {
+            httpMetadata: { contentType: "text/tab-separated-values" },
+          });
+        }
+      }
       let shrinkContent = built.content;
       if (tsvMasterContentForRevertReport != null) {
         keepMaster = await this.masterMovedGuard(
@@ -4102,6 +4116,61 @@ export class ExportWorkflow extends WorkflowEntrypoint<Env, ExportParams> {
       return { measured: true, plan, baseBlobSha: base.baseBlobSha, mode: base.mode };
     } catch (e) {
       return this.keepMasterFailed(book, resource, e);
+    }
+  }
+
+  // Issue #1495: the render in Door43's per-verse note order (see
+  // orderRenderedTsvLikeMaster), or null when nothing moves. The same
+  // ownership rule as the nightly order plan: master owns a verse's order
+  // unless a person changed the verse in-app since master_confirmed_at.
+  // A failure ships the render as before, like the keep-master guards.
+  private async keepMasterNoteOrder(
+    book: string,
+    resource: "tn" | "tq",
+    rendered: string,
+    masterTsv: string,
+  ): Promise<string | null> {
+    try {
+      const table = resource === "tn" ? "tn_rows" : "tq_rows";
+      const [liveRs, sync] = await Promise.all([
+        this.env.DB.prepare(
+          `SELECT id, chapter, verse, sort_order, last_change_action, last_change_source, updated_at
+             FROM ${table} WHERE book = ?1 AND deleted_at IS NULL`,
+        )
+          .bind(book)
+          .all<LiveOrderRow>(),
+        this.env.DB.prepare(`SELECT master_confirmed_at FROM book_resource_syncs WHERE book = ?1 AND resource = ?2`)
+          .bind(book, resource)
+          .first<{ master_confirmed_at: number | null }>(),
+      ]);
+      const live = (liveRs.results ?? []).map((r) => ({
+        ...r,
+        id: String(r.id),
+        chapter: Number(r.chapter),
+        verse: Number(r.verse),
+        sort_order: r.sort_order == null ? null : Number(r.sort_order),
+        updated_at: r.updated_at == null ? null : Number(r.updated_at),
+      }));
+      const out = orderRenderedTsvLikeMaster(
+        resource,
+        rendered,
+        masterOrderRows(masterTsv, resource),
+        live,
+        sync?.master_confirmed_at ?? null,
+      );
+      if (out.reorderedVerses === 0) return null;
+      console.log(
+        `export: kept Door43's note order in ${out.reorderedVerses} ${book} ${resource} verse(s) ` +
+          `where D1's sort_order disagreed and no one reordered in-app (#1495)`,
+      );
+      return out.content;
+    } catch (e) {
+      console.error("export: note-order guard failed; ships as before", {
+        book,
+        resource,
+        error: e instanceof Error ? e.message : String(e),
+      });
+      return null;
     }
   }
 

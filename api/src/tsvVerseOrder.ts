@@ -257,3 +257,64 @@ function keepNumbers(target: string[], current: Map<string, number | null>): Map
   }
   return flush(null) ? out : null;
 }
+
+/**
+ * Export guard (issue #1495): put each verse of a rendered tn/tq TSV in the
+ * order the nightly sync's own plan gives it, so an export never moves a
+ * note on Door43 that nobody reordered.
+ *
+ * The export renders D1's `sort_order`, and D1's numbers can be stale: a
+ * tie or an older scale (the pre-#1404 numbering) that no nightly fixed,
+ * because the sync skips a book whose Door43 file did not change. On
+ * 2026-11-25 that moved AMO 1:9 `piuv` from 4th to 2nd (a 400/400 tie with
+ * `y00g`, broken by id). Running planVerseSortOrders against master here
+ * means the same ownership rule applies at export as at sync: master owns a
+ * verse's order unless a person changed that verse in-app since the last
+ * confirmed export, and a note only in D1 stays after the note it follows.
+ *
+ * Only line order changes; every line is shipped byte-for-byte. Lines are
+ * reordered within a contiguous run of one D1 verse (rows of a verse are
+ * contiguous in the render: it sorts by reference). A rendered line whose id
+ * `live` lacks, or a run with an unplanned row, is left where it is.
+ */
+export function orderRenderedTsvLikeMaster(
+  kind: "tn" | "tq",
+  renderedTsv: string,
+  incoming: IncomingOrderRow[],
+  live: LiveOrderRow[],
+  confirmedAt: number | null,
+): { content: string; reorderedVerses: number } {
+  const { planned } = planVerseSortOrders(kind, incoming, live, confirmedAt);
+  const verseOf = new Map(live.map((r) => [r.id, r]));
+  const lines = renderedTsv.split("\n");
+  const out: string[] = [lines[0]];
+  let reorderedVerses = 0;
+  let run: { line: string; n: number | undefined }[] = [];
+  let runKey: string | null = null;
+  const flush = () => {
+    if (run.length > 1 && run.every((r) => r.n !== undefined)) {
+      const sorted = run.slice().sort((a, b) => (a.n as number) - (b.n as number));
+      if (sorted.some((r, i) => r !== run[i])) reorderedVerses++;
+      run = sorted;
+    }
+    for (const r of run) out.push(r.line);
+    run = [];
+    runKey = null;
+  };
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i];
+    const id = line.split("\t")[1]?.trim();
+    const row = id ? verseOf.get(id) : undefined;
+    if (!row) {
+      flush();
+      out.push(line);
+      continue;
+    }
+    const key = `${row.chapter}:${row.verse}`;
+    if (key !== runKey) flush();
+    runKey = key;
+    run.push({ line, n: planned.get(verseOrderKey(row.id, row.chapter, row.verse)) });
+  }
+  flush();
+  return { content: out.join("\n"), reorderedVerses };
+}

@@ -899,6 +899,42 @@ console.log("\n[16l. a retry whose guard drops nothing commits a dropped row bac
   ok(hasRow(d.branch, "bb22"), "the unverified third attempt does not drop bb22, which the last commit shipped");
 }
 
+console.log("\n[17. a stale sort_order tie does not move notes on Door43; a person's in-app reorder still ships (#1495)]");
+{
+  const idsIn = (tsv) => (tsv ?? "").split("\n").slice(1).filter(Boolean).map((l) => l.split("\t")[1]);
+  const VERSE9 = [
+    ["b986", 9, "One."],
+    ["y00g", 9, "Two."],
+    ["igil", 9, "Three."],
+    ["piuv", 9, "Four."],
+    ["es6m", 9, "Five."],
+  ];
+  const d = door43();
+  const t = freshEnv(VERSE9);
+  VERSE9.forEach(([id], i) => t.sqlite.prepare(`UPDATE tn_rows SET sort_order = ? WHERE id = ?`).run((i + 1) * 100, id));
+  await confirmedNight1(t, d);
+  ok(idsIn(d.master).join() === "b986,y00g,igil,piuv,es6m", "(setup: master holds b986, y00g, igil, piuv, es6m)");
+  // AMO 1:9 on 2026-11-25: piuv ties y00g at 200 (an older import's number),
+  // so D1's render puts piuv 2nd. A translator edits another note in the verse.
+  t.sqlite.prepare(`UPDATE tn_rows SET sort_order = 200 WHERE id = 'piuv'`).run();
+  t.sqlite.prepare(`UPDATE tn_rows SET note = 'Three, edited.' WHERE id = 'igil'`).run();
+  ok(idsIn(await t.render("tie"))[1] === "piuv", "(setup: D1's own render puts piuv 2nd)");
+  await t.exportOne("export-night-2");
+  ok(d.writes.length === 1, `the edit is committed (writes: ${d.writes.length})`);
+  ok(idsIn(d.branch).join() === "b986,y00g,igil,piuv,es6m", `Door43's note order ships (got ${idsIn(d.branch).join()})`);
+  ok(noteOf(d.branch, "igil") === "Three, edited.", "the translator's edit ships");
+  const pushed = t.r2.get(`exports/export-night-2/${BOOK}/tn/${FILE}`).body;
+  ok(pushed === d.branch, "the R2 copy at r2Key holds the bytes that shipped");
+
+  // A person drags es6m to the top in-app after the last confirmed export.
+  const confirmedAt = t.sqlite.prepare(`SELECT master_confirmed_at c FROM book_resource_syncs WHERE book = ? AND resource = 'tn'`).get(BOOK).c;
+  t.sqlite
+    .prepare(`UPDATE tn_rows SET sort_order = 50, last_change_action = 'reorder', last_change_source = 'user', updated_at = ? WHERE id = 'es6m'`)
+    .run((confirmedAt ?? 0) + 60);
+  await t.exportOne("export-night-3");
+  ok(idsIn(d.branch)[0] === "es6m", `the in-app reorder ships (got ${idsIn(d.branch).join()})`);
+}
+
 if (failed > 0) {
   console.error(`\n${failed} assertion(s) failed`);
   process.exit(1);
