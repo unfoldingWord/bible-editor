@@ -58,3 +58,24 @@ export function sourceWordOf(o: Record<string, unknown>): SourceWord {
 export function wordOccurrence(o: Record<string, unknown>): number {
   return parseInt(String(o["occurrence"] ?? "1"), 10) || 1;
 }
+
+// Collect every \w token's raw Strong's from a verseObjects tree. Used by
+// callers that want to pre-load lexicon entries for a chapter at a time.
+export function collectStrongs(verseObjects: unknown[] | null | undefined): string[] {
+  if (!Array.isArray(verseObjects)) return [];
+  const out: string[] = [];
+  const walk = (nodes: unknown[]) => {
+    for (const n of nodes ?? []) {
+      const o = n as Record<string, unknown> | null;
+      if (!o) continue;
+      if (o["type"] === "word" && o["tag"] === "w") {
+        const s = String(o["strong"] ?? "");
+        if (s) out.push(s);
+      } else if (o["type"] === "milestone") {
+        walk((o["children"] as unknown[] | undefined) ?? []);
+      }
+    }
+  };
+  walk(verseObjects);
+  return out;
+}

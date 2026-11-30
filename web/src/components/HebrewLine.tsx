@@ -184,23 +184,6 @@ export const HebrewLine = memo(function HebrewLine({ verseObjects, lexiconMap, h
   );
 });
 
-// Collect every \w token's raw Strong's from a verseObjects tree. Used by
-// callers that want to pre-load lexicon entries for a chapter at a time.
-export function collectStrongs(verseObjects: unknown[] | null | undefined): string[] {
-  if (!Array.isArray(verseObjects)) return [];
-  const out: string[] = [];
-  const walk = (nodes: unknown[]) => {
-    for (const n of nodes ?? []) {
-      const o = n as Record<string, unknown> | null;
-      if (!o) continue;
-      if (o["type"] === "word" && o["tag"] === "w") {
-        const s = String(o["strong"] ?? "");
-        if (s) out.push(s);
-      } else if (o["type"] === "milestone") {
-        walk((o["children"] as unknown[] | undefined) ?? []);
-      }
-    }
-  };
-  walk(verseObjects);
-  return out;
-}
+// collectStrongs lives in lib/hebrewLine.ts so its walk can be tested without
+// React; re-exported here for the callers that import it from this file.
+export { collectStrongs } from "../lib/hebrewLine";
