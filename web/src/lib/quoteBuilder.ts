@@ -275,6 +275,10 @@ export interface TargetToken {
   occurrence: number;
   position: number;
   sources: SourceAncestor[];
+  // Set when the word sits under a milestone whose x-ref names another verse
+  // of a bridged row (only when a sourceRef was given). Its sources are left
+  // out above; this lets an English lookup tell it from an unaligned word.
+  otherVerse?: true;
 }
 
 // One \zaln-s milestone, as visited by the single walk below. `occurrence` is
@@ -343,9 +347,14 @@ export function collectTargetTokens(
   // each token holding its ancestor milestones by reference, so no index has to
   // be kept aligned between two traversals.
   const milestones: MilestoneRecord[] = [];
-  const raw: { text: string; occurrence: number; position: number; ancestors: MilestoneRecord[] }[] =
-    [];
-  function walk(nodes: unknown[], stack: MilestoneRecord[]) {
+  const raw: {
+    text: string;
+    occurrence: number;
+    position: number;
+    ancestors: MilestoneRecord[];
+    otherVerse: boolean;
+  }[] = [];
+  function walk(nodes: unknown[], stack: MilestoneRecord[], otherVerse = false) {
     for (const node of nodes ?? []) {
       const o = node as Record<string, unknown> | null;
       if (!o) continue;
@@ -353,8 +362,8 @@ export function collectTargetTokens(
         const ref = typeof o["ref"] === "string" && o["ref"] !== "" ? o["ref"] : undefined;
         // Another verse's milestone gets an empty record: no selection key, no
         // pin, and pin indices still line up.
-        const content =
-          sourceRef !== undefined && ref !== undefined && ref !== sourceRef ? "" : String(o["content"] ?? "");
+        const other = sourceRef !== undefined && ref !== undefined && ref !== sourceRef;
+        const content = other ? "" : String(o["content"] ?? "");
         // Clamp occurrence into [1, occurrences]. A split-gloss continuation —
         // one source token whose target words are NON-CONTIGUOUS — is stamped
         // occurrence="2" while occurrences stays "1", which is impossible ("the
@@ -375,13 +384,13 @@ export function collectTargetTokens(
         // Skip ancestors with no content — defensive: a malformed milestone
         // without x-content would otherwise insert empty selection keys. It
         // still gets a record, so pin indices continue to line up.
-        walk((o["children"] as unknown[] | undefined) ?? [], content ? [...stack, record] : stack);
+        walk((o["children"] as unknown[] | undefined) ?? [], content ? [...stack, record] : stack, otherVerse || other);
       } else if (o["type"] === "section" && o["tag"] === "d") {
         // \d (Psalm superscription) is type:"section" but its content IS
         // alignable verse body — descend, carrying the current ancestor
         // stack unchanged (it contributes no source of its own). Mirrors
         // collectMilestoneRuns / collectSourceWords.
-        walk((o["children"] as unknown[] | undefined) ?? [], stack);
+        walk((o["children"] as unknown[] | undefined) ?? [], stack, otherVerse);
       } else if (isCharacterWrapper(o)) {
         // \qs (Selah) is a character-style wrapper — usfm-js gives it
         // type:"quote", not type:"word"/"milestone", so without this branch
@@ -393,13 +402,14 @@ export function collectTargetTokens(
         // `\qs Selah\qs*` with no children (unaligned, text parked on the
         // node itself) has nothing to descend into and is correctly a no-op
         // here, same as it always was.
-        walk((o["children"] as unknown[] | undefined) ?? [], stack);
+        walk((o["children"] as unknown[] | undefined) ?? [], stack, otherVerse);
       } else if (o["type"] === "word" && o["tag"] === "w") {
         raw.push({
           text: String(o["text"] ?? ""),
           occurrence: parseInt(String(o["occurrence"] ?? "1"), 10) || 1,
           position: raw.length,
           ancestors: stack.slice(),
+          otherVerse,
         });
       }
     }
@@ -442,7 +452,76 @@ export function collectTargetTokens(
       key: tokenKey(m.content, m.occurrence),
       ...(m.ref !== undefined ? { ref: m.ref } : {}),
     })),
+    ...(t.otherVerse ? { otherVerse: true as const } : {}),
   }));
+}
+
+// English → source quote for the Quote field's translate button. The user
+// pastes ULT English; we find the longest run of those words in the ULT verse
+// (same matching as findSourceForTargetText), collect the source words they
+// are aligned to, and build the quote exactly as the quote picker does:
+// SOURCE order, the source's own bytes, maqqef kept, " & " at each gap.
+//
+// findSourceForTargetText alone returns the source words in ENGLISH order and
+// drops a repeated word's second occurrence, so wherever the ULT reorders the
+// Hebrew ("Yahweh was angry" for קָצַף יְהוָה) the result failed the lint
+// "Quote words are not in source order".
+//
+// Returns "" when nothing matches, or when the matched alignment can't be
+// mapped onto `sourceVerseObjects` word for word (a source key with no source
+// token, e.g. a bridge without x-ref); the caller then falls back to the old
+// lookup rather than silently dropping a word.
+export function sourceQuoteForTargetText(
+  verseObjects: unknown[] | undefined | null,
+  englishText: string,
+  sourceVerseObjects: unknown[] | undefined | null,
+  sourceRef?: string,
+): string {
+  if (!Array.isArray(verseObjects) || !Array.isArray(sourceVerseObjects)) return "";
+  const wanted = englishText
+    // Same normalisation as findSourceForTargetText: USFM markers pasted
+    // from the ULT, then punctuation, are not words.
+    .replace(/\\[a-z]+\d*\*?/gi, " ")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]+/gu, " ")
+    .split(/\s+/)
+    .filter(Boolean);
+  if (wanted.length === 0) return "";
+  const norm = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+  // Punctuation-only tokens are not words; another verse's word keeps its slot
+  // with a norm no wanted word can equal, so it breaks a run (#1426).
+  const targets = collectTargetTokens(verseObjects, sourceVerseObjects, sourceRef)
+    .filter((t) => norm(t.text).length > 0)
+    .map((t) => ({ norm: t.otherVerse ? "" : norm(t.text), sources: t.sources }));
+
+  let bestStart = -1;
+  let bestLen = 0;
+  for (let ti = 0; ti < targets.length; ti++) {
+    for (let wi = 0; wi < wanted.length; wi++) {
+      let len = 0;
+      while (
+        ti + len < targets.length &&
+        wi + len < wanted.length &&
+        targets[ti + len].norm === wanted[wi + len]
+      ) {
+        len++;
+      }
+      if (len > bestLen) {
+        bestLen = len;
+        bestStart = ti;
+      }
+    }
+  }
+  if (bestStart < 0) return "";
+
+  const keys = new Set<HighlightKey>();
+  for (let i = bestStart; i < bestStart + bestLen; i++) {
+    for (const s of targets[i].sources) keys.add(s.key);
+  }
+  if (keys.size === 0) return "";
+  const present = new Set(uhbWords(sourceVerseObjects).map((w) => w.key));
+  for (const key of keys) if (!present.has(key)) return "";
+  return buildQuoteFromSelection(sourceVerseObjects, keys)?.quote ?? "";
 }
 
 function matchGroupsAt(

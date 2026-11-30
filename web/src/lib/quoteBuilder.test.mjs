@@ -13,7 +13,14 @@ import {
   selectionFromSegments,
   tokenKey,
   verseScopedKey,
+  sourceQuoteForTargetText,
 } from "./quoteBuilder.ts";
+import { resolveTnQuote } from "../../../api/src/lint.ts";
+import { nfc } from "./hebrew.ts";
+import usfm from "usfm-js";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 let failed = 0;
 function assert(cond, msg) {
@@ -170,6 +177,47 @@ const sourceWord = (text) => ({ type: "word", tag: "w", text });
   assert(!!built && built.quote === "Only" && built.occurrence === 1, `singleton via segments (got ${JSON.stringify(built)})`);
   const seeded = selectionFromSegments(segments, "Only", 1);
   assert(seeded.has(verseScopedKey(5, tokenKey("Only", 1))), "singleton pre-seed scopes the key");
+}
+
+// Translate button: ULT English → Hebrew quote in SOURCE order. The old
+// lookup (findSourceForTargetText) emitted the Hebrew in ENGLISH order, so
+// "Yahweh was angry" became יְהוָה קָצַף and the lint flagged "Quote words are
+// not in source order"; it also dropped a repeated word's second occurrence
+// (ZEC 1:1's second בֶּן). Real ZEC fixtures, checked with the lint's own rule.
+{
+  console.log("\n[translate] English quote → source-ordered Hebrew");
+  const samples = resolve(dirname(fileURLToPath(import.meta.url)), "../../../docs/samples");
+  const ult = usfm.toJSON(readFileSync(resolve(samples, "en_ult_38-ZEC.usfm"), "utf8")).chapters;
+  const uhb = usfm.toJSON(readFileSync(resolve(samples, "hbo_uhb_38-ZEC.usfm"), "utf8")).chapters;
+  const words = (vo) => {
+    const out = [];
+    const walk = (ns) => { for (const n of ns ?? []) { if (n.type === "word" && n.tag === "w") out.push(n.text); walk(n.children); } };
+    walk(vo);
+    return out;
+  };
+  const cases = [
+    ["1", "2", "Yahweh was angry", "קָצַ֧ף יְהוָ֛ה"],
+    ["1", "1", "of Berechiah son of Iddo the", "בֶּן־בֶּ֣רֶכְיָ֔ה בֶּן־עִדּ֥וֹ הַ⁠נָּבִ֖יא"],
+  ];
+  for (const [c, v, english, want] of cases) {
+    const got = sourceQuoteForTargetText(ult[c][v].verseObjects, english, uhb[c][v].verseObjects);
+    assert(nfc(got) === nfc(want), `ZEC ${c}:${v} "${english}" → ${want} (got ${JSON.stringify(got)})`);
+    const verdict = resolveTnQuote(got, words(uhb[c][v].verseObjects));
+    assert(verdict.ok, `ZEC ${c}:${v} result passes the quote lint (${verdict.detail ?? "ok"})`);
+  }
+  assert(
+    sourceQuoteForTargetText(ult["1"]["2"].verseObjects, "Yahweh was angry", undefined) === "",
+    "no source verse → empty, so the caller falls back",
+  );
+
+  // Bridged row with x-ref (#1426): scoped to one verse, only that verse's
+  // English matches, and another verse's words still break a run.
+  const ust = usfm.toJSON(readFileSync(resolve(samples, "en_ust_14-2CH-9_10-12.usfm"), "utf8")).chapters["9"]["10-12"].verseObjects;
+  const uhb2ch = usfm.toJSON(readFileSync(resolve(samples, "hbo_uhb_14-2CH-9_10-12.usfm"), "utf8")).chapters["9"];
+  const s11 = sourceQuoteForTargetText(ust, "King Solomon", uhb2ch["11"].verseObjects, "9:11");
+  assert(nfc(s11) === nfc("הַ֠⁠מֶּלֶךְ"), `x-ref 9:11: 9:11's הַמֶּלֶךְ (got ${JSON.stringify(s11)})`);
+  const none = sourceQuoteForTargetText(ust, "many things", uhb2ch["11"].verseObjects, "9:11");
+  assert(none === "", `x-ref 9:11: 9:12's English finds nothing (got ${JSON.stringify(none)})`);
 }
 
 if (failed > 0) {

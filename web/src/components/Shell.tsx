@@ -78,6 +78,7 @@ import {
   selectionFromSegments,
   selectionFromQuote,
   verseScopedKey,
+  sourceQuoteForTargetText,
   type QuoteBuildSegment,
 } from "../lib/quoteBuilder";
 import { regroupTwlSuggestionsByXref, resolveSpanToSource } from "../lib/twlResolve";
@@ -209,6 +210,27 @@ function ultSourceRef(
 ): string | undefined {
   const ult = verseIndexByVersion["ULT"]?.[verse];
   return ult && isRangeRow(ult) ? `${ult.chapter}:${verse}` : undefined;
+}
+
+// The Quote field's translate button: ULT English → source quote. Built in
+// SOURCE order with " & " at gaps (sourceQuoteForTargetText), so it passes the
+// lint's source-order check. Falls back to the plain alignment lookup (English
+// order) only when there is no source verse or the alignment doesn't map onto
+// it word for word.
+function translateQuoteToSource(
+  verseIndexByVersion: Record<string, Record<number, VerseDto>>,
+  ultVerseObjects: unknown[],
+  english: string,
+  verse: number,
+  sourceRef: string | undefined,
+): string | null {
+  const src = verseIndexByVersion["UHB"]?.[verse] ?? verseIndexByVersion["UGNT"]?.[verse];
+  const srcVo = (src?.content as { verseObjects?: unknown[] } | null | undefined)?.verseObjects;
+  return (
+    sourceQuoteForTargetText(ultVerseObjects, english, srcVo, sourceRef) ||
+    findSourceForTargetText(ultVerseObjects, english, sourceRef) ||
+    null
+  );
 }
 
 // Word-token count of one source verse row — text/punctuation nodes excluded,
@@ -5215,7 +5237,7 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
             // A note spanning several verses may quote any of them: unscoped.
             const sourceRef =
               noteCoveredVerses(row).length > 1 ? undefined : ultSourceRef(verseIndexByVersion, row.verse);
-            return findSourceForTargetText(vo, english, sourceRef) || null;
+            return translateQuoteToSource(verseIndexByVersion, vo, english, row.verse, sourceRef);
           }}
           onWordTranslateQuote={(row, english) => {
             const vo = (
@@ -5225,7 +5247,7 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
                 | undefined
             )?.verseObjects;
             if (!Array.isArray(vo)) return null;
-            return findSourceForTargetText(vo, english, ultSourceRef(verseIndexByVersion, row.verse)) || null;
+            return translateQuoteToSource(verseIndexByVersion, vo, english, row.verse, ultSourceRef(verseIndexByVersion, row.verse));
           }}
           onWordGloss={(row) => {
             // English (ULT) words aligned to this row's saved orig_words.
