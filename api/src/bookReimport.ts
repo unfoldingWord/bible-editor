@@ -133,7 +133,7 @@ import { evaluateStaleBaseReplacement, type StaleBaseHold } from "./staleBaseGat
 import { recordStaleBaseHold, raiseStaleBaseHoldAlert, clearStaleBaseHold } from "./staleBaseHolds";
 import { computeTwlSortOrderUpdates } from "./twlCanonicalOrder";
 import { applyTwlSortOrderUpdates } from "./twlSortOrderApply";
-import { orderChangedChapters, planVerseSortOrders, verseOrderKey, type LiveOrderRow, type VerseOrderPlan } from "./tsvVerseOrder";
+import { orderChangedChapters, planVerseSortOrders, verseOrderKey, type IncomingOrderRow, type LiveOrderRow, type VerseOrderPlan } from "./tsvVerseOrder";
 import {
   MIRROR_KEPT,
   MIRROR_NON_CONTENT_ACTIONS,
@@ -1867,6 +1867,18 @@ function parseTsvRow(r: Record<string, string>, kind: TsvKind): ParsedTsvRow | n
 // #1419: export.ts's revert report matches these payloads (as logged to
 // edit_log) against master's row; revertImportPayloadShape.test.mjs pins that.
 export const parseTsvRowForTest = (r: Record<string, string>, kind: TsvKind): ParsedTsvRow | null => parseTsvRow(r, kind);
+
+// Master's tn/tq rows in file order, read with the reimport's own normalizer
+// so the export's order guard (orderRenderedTsvLikeMaster, #1495) places
+// every row in the same verse the nightly order plan does.
+export function masterOrderRows(rawTsv: string, kind: "tn" | "tq"): IncomingOrderRow[] {
+  const out: IncomingOrderRow[] = [];
+  for (const r of parseTsv(rawTsv).rows) {
+    const p = parseTsvRow(r, kind);
+    if (p && p.chapter >= 0) out.push({ id: p.id, chapter: p.chapter, verse: p.verse });
+  }
+  return out;
+}
 
 
 // Upsert already-parsed TSV rows (any chapters). Batched to stay under the
