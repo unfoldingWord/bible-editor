@@ -72,7 +72,7 @@ import {
 import { bridgeNoteAnchor, buildVerseIndex, concatSourceRange, coveredVersesKey, formatVerseLabel, isRangeRow, noteCoveredVerses, sourceForTargetRow, verseSpan, versesFromKey } from "../lib/verseRange";
 import { createSaveDoneAndNextGuard, runSaveChain, type SaveStep } from "../lib/saveChain";
 import { buildTnQuickRequest } from "../lib/tnQuickRequest";
-import { findSourceForTargetText, extractTargetSelectionText, type HighlightKey, type ReorderHighlight } from "../lib/highlight";
+import { findSourceForTargetText, extractTargetSelectionText, nodeIsPsalmTitle, type HighlightKey, type ReorderHighlight } from "../lib/highlight";
 import {
   buildQuoteFromSegments,
   selectionFromSegments,
@@ -270,15 +270,12 @@ function countSourceWords(row: VerseDto | undefined): number {
       const o = x as Record<string, unknown> | null;
       if (!o) continue;
       if (o["type"] === "word" && o["tag"] === "w") n++;
-      // \d (Psalm superscription) is `type:"section"` but its content IS
-      // alignable Hebrew verse body — descend it like a milestone, mirroring
-      // collectMilestoneRuns in highlight.ts. Half of a cross-PR \d fix; the
-      // other source-word walkers (highlight/quoteBuilder/alignment/
-      // AlignmentPanel/UhbStrip) gain the same descent so posOffsets stay aligned.
-      else if (
-        o["type"] === "milestone" ||
-        (o["type"] === "section" && o["tag"] === "d")
-      )
+      // \d (Psalm superscription) content IS alignable Hebrew verse body —
+      // descend it like a milestone, mirroring collectMilestoneRuns in
+      // highlight.ts, so posOffsets agree with UhbStrip/buildSourceIndexMap.
+      // Tag-only nodeIsPsalmTitle, not `type:"section"`: usfm-js 3.5.0 emits
+      // a real `\d` with no `type` field (#1487).
+      else if (o["type"] === "milestone" || nodeIsPsalmTitle(o))
         walk((o["children"] as unknown[] | undefined) ?? []);
     }
   };
