@@ -70,6 +70,7 @@ import type { NoteLinkTarget } from "../lib/noteLinks";
 import { NoteLinkPreview, useFollowNoteLink } from "./NoteLinkPreview";
 import { directionForText } from "../lib/direction";
 import { buildTnRestorePatch } from "../lib/tnRestorePatch";
+import type { TranslatedQuote } from "../lib/quoteBuilder";
 import {
   continueListOnEnter,
   indentLines,
@@ -204,7 +205,7 @@ interface Props {
   // Translate English in the quote field to source-language text via ULT
   // alignment. Returns the derived Hebrew/Greek string, or null if no
   // alignment match was found.
-  onTranslateQuote?: (english: string) => string | null;
+  onTranslateQuote?: (english: string) => TranslatedQuote | null;
   // Quote-builder workflow: the "build from source" button opens a picker
   // popup mounted at Shell level. While the picker is open for this note,
   // quoteBuildMode is true and the button label reflects the selection
@@ -710,6 +711,10 @@ function NoteCardInner({
     ta.setSelectionRange(sel.start, sel.end);
   }, [note]);
   const [supportRef, setSupportRef] = useState<string | null>(row.support_reference);
+  // Occurrence the translate button picked for its quote (#1475), not yet
+  // saved; null means "no edit, keep the row's own". Only the translate button
+  // sets it — the quote builder and history restore save occurrence themselves.
+  const [occurrenceEdit, setOccurrenceEdit] = useState<number | null>(null);
   // "See how" link targets in the body, one per distinct verse. Clicking the
   // card to read it switches the body to the editor, where the links (and
   // their hover preview) are gone; the footer's look-back icon keeps the
@@ -764,6 +769,7 @@ function NoteCardInner({
     quote: row.quote,
     note: row.note,
     support_reference: row.support_reference,
+    occurrence: row.occurrence,
     version: row.version,
   });
   const [savePendingVersion, setSavePendingVersion] = useState<number | null>(null);
@@ -772,9 +778,19 @@ function NoteCardInner({
       quote: row.quote,
       note: row.note,
       support_reference: row.support_reference,
+      occurrence: row.occurrence,
       version: row.version,
     };
   }
+  // Drop the translate pick once the server-confirmed baseline holds it, so a
+  // later occurrence change from elsewhere (quote builder, another user) isn't
+  // read as this card's unsaved edit and reverted on the next save.
+  useEffect(() => {
+    if (occurrenceEdit !== null && (savedRef.current.occurrence ?? 1) === occurrenceEdit) {
+      setOccurrenceEdit(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [row.version]);
   // Clear the in-flight gate once the server-confirmed version moves past
   // the one we saved against. A conflict (409) keeps row.version stuck and
   // savePendingVersion stays set — that's intentional, the user has to
@@ -890,7 +906,12 @@ function NoteCardInner({
       const payload = rec?.payload as
         | {
             patch?: Partial<TnRow>;
-            baseline?: { quote: string | null; note: string | null; support_reference: string | null };
+            baseline?: {
+              quote: string | null;
+              note: string | null;
+              support_reference: string | null;
+              occurrence?: number | null;
+            };
           }
         | undefined;
       const patch = payload?.patch;
@@ -910,6 +931,8 @@ function NoteCardInner({
           quote: baseline.quote,
           note: baseline.note,
           support_reference: baseline.support_reference,
+          // Drafts written before #1475 carry no occurrence baseline.
+          occurrence: baseline.occurrence !== undefined ? baseline.occurrence : savedRef.current.occurrence,
           version: rec?.expectedVersion ?? savedRef.current.version,
         };
       }
@@ -918,6 +941,7 @@ function NoteCardInner({
       if ("support_reference" in patch) {
         setSupportRef((patch.support_reference as string | null) ?? null);
       }
+      if (typeof patch.occurrence === "number") setOccurrenceEdit(patch.occurrence);
     }).catch(() => {
       // An IndexedDB read failure must still flip `hydrated` true — otherwise
       // the draft-write effect's clear branch never fires and a reverted draft
@@ -966,6 +990,9 @@ function NoteCardInner({
     if (localQuote !== savedQuote) patch.quote = localQuote;
     if (localNote !== savedNote) patch.note = localNote;
     if (supportRef !== savedRef.current.support_reference) patch.support_reference = supportRef;
+    if (occurrenceEdit !== null && occurrenceEdit !== (savedRef.current.occurrence ?? 1)) {
+      patch.occurrence = occurrenceEdit;
+    }
     pendingRef.current = {};
     if (Object.keys(patch).length === 0) return;
     // Refuse to silently persist a note whose substantive body was blanked.
@@ -1017,6 +1044,7 @@ function NoteCardInner({
     setQuote(rowQuote);
     setNote(rowNote);
     setSupportRef(savedSupportRef);
+    setOccurrenceEdit(null);
     pendingRef.current = {};
     // Re-baseline the session snapshot to the saved state so a follow-up
     // edit produces a fresh hasNetChanges signal rather than thinking
@@ -1033,6 +1061,7 @@ function NoteCardInner({
       quote: savedQuote,
       note: savedRef.current.note,
       support_reference: savedSupportRef,
+      occurrence: savedRef.current.occurrence,
     });
   };
 
@@ -1225,6 +1254,7 @@ function NoteCardInner({
     setQuote(displayQuote);
     setNote(displayNote);
     setSupportRef(rawSr);
+    setOccurrenceEdit(null);
     pendingRef.current = {};
     // If a session is open, reset its baseline so Undo reverts to the
     // newly-applied version and the "unsaved edits" asterisk stays quiet.
@@ -1239,9 +1269,11 @@ function NoteCardInner({
     // Only patch the fields that actually differ from the saved server
     // state (see buildTnRestorePatch). Use savedRef (not row) because row
     // carries optimistic mid-typing values from stashEdit().
-    const patch = buildTnRestorePatch(snap, savedRef.current, row.occurrence);
+    // savedRef's occurrence, not row's: row may carry an unsaved translate pick.
+    const patch = buildTnRestorePatch(snap, savedRef.current, savedRef.current.occurrence);
+    // Drop that unsaved pick from the parent row too, even when nothing is saved.
+    onChange({ occurrence: savedRef.current.occurrence, ...patch });
     if (Object.keys(patch).length === 0) return;
-    onChange(patch);
     onSave(patch, { restoredFromVersion: fromVersion });
   };
 
@@ -1254,8 +1286,13 @@ function NoteCardInner({
     if (!onTranslateQuote || quoteScript !== "ltr") return;
     const result = onTranslateQuote(quote);
     if (result) {
-      setQuote(result);
-      stashEdit({ quote: result });
+      setQuote(result.quote);
+      if (result.occurrence !== undefined) {
+        setOccurrenceEdit(result.occurrence);
+        stashEdit({ quote: result.quote, occurrence: result.occurrence });
+      } else {
+        stashEdit({ quote: result.quote });
+      }
     }
   };
 
@@ -1272,6 +1309,7 @@ function NoteCardInner({
     const newNote = tsvToDisplay(row.note);
     setQuote(newQuote);
     setNote(newNote);
+    setOccurrenceEdit(null);
     pendingRef.current = {};
     if (sessionSnapshotRef.current !== null) {
       setSessionSnapshot({
@@ -1294,6 +1332,8 @@ function NoteCardInner({
     if (quoteBuildAppliedAt == null) return;
     const newQuote = tsvToDisplay(row.quote);
     setQuote(newQuote);
+    // The builder saved its own occurrence; a pending translate pick is stale.
+    setOccurrenceEdit(null);
     pendingRef.current = {};
     if (sessionSnapshotRef.current !== null) {
       setSessionSnapshot({ quote: newQuote, note, support_reference: supportRef });
@@ -1379,6 +1419,9 @@ function NoteCardInner({
   if (quote !== rowQuoteDisplay) rowDiff.quote = quote;
   if (note !== rowNoteDisplay) rowDiff.note = note;
   if (supportRef !== savedRef.current.support_reference) rowDiff.support_reference = supportRef;
+  if (occurrenceEdit !== null && occurrenceEdit !== (savedRef.current.occurrence ?? 1)) {
+    rowDiff.occurrence = occurrenceEdit;
+  }
   const hasRowDiff = Object.keys(rowDiff).length > 0;
   const draftKey = rowKey("tn", row.book, row.id);
   // Show the read view (plain text + clickable note links, or — with the
@@ -1421,6 +1464,7 @@ function NoteCardInner({
             quote: savedRef.current.quote,
             note: savedRef.current.note,
             support_reference: savedRef.current.support_reference,
+            occurrence: savedRef.current.occurrence,
           },
         },
         row.version,
@@ -1451,6 +1495,7 @@ function NoteCardInner({
     quote,
     note,
     supportRef,
+    occurrenceEdit,
     row.version,
     row.id,
     row.book,

@@ -80,6 +80,7 @@ import {
   verseScopedKey,
   sourceQuoteForTargetText,
   type QuoteBuildSegment,
+  type TranslatedQuote,
 } from "../lib/quoteBuilder";
 import { regroupTwlSuggestionsByXref, resolveSpanToSource } from "../lib/twlResolve";
 import { canonicalTwlOrder, manualTwlOrder } from "../lib/twlCanonicalOrder";
@@ -214,16 +215,17 @@ function ultSourceRef(
 
 // The Quote field's translate button: ULT English → source quote. Built in
 // SOURCE order with " & " at gaps (sourceQuoteForTargetText), so it passes the
-// lint's source-order check. Falls back to the plain alignment lookup (English
-// order) only when there is no source verse or the alignment doesn't map onto
-// it word for word.
+// lint's source-order check, with the occurrence of that quote in the source
+// verse (#1475). Falls back to the plain alignment lookup (English order, no
+// occurrence: the row keeps its own) only when there is no source verse or the
+// alignment doesn't map onto it word for word.
 function translateQuoteToSource(
   verseIndexByVersion: Record<string, Record<number, VerseDto>>,
   ultVerseObjects: unknown[],
   english: string,
   verse: number,
   sourceRef: string | undefined,
-): string | null {
+): TranslatedQuote | null {
   // A bridged ULT row not scoped to one verse (no x-ref, or a multi-verse
   // note) can match another verse's English, whose words this one source
   // verse would misplace: keep the old lookup there.
@@ -231,11 +233,10 @@ function translateQuoteToSource(
   const unscopedBridge = !!ult && isRangeRow(ult) && sourceRef === undefined;
   const src = verseIndexByVersion["UHB"]?.[verse] ?? verseIndexByVersion["UGNT"]?.[verse];
   const srcVo = (src?.content as { verseObjects?: unknown[] } | null | undefined)?.verseObjects;
-  return (
-    (unscopedBridge ? "" : sourceQuoteForTargetText(ultVerseObjects, english, srcVo, sourceRef)) ||
-    findSourceForTargetText(ultVerseObjects, english, sourceRef) ||
-    null
-  );
+  const built = unscopedBridge ? null : sourceQuoteForTargetText(ultVerseObjects, english, srcVo, sourceRef);
+  if (built?.quote) return built;
+  const fallback = findSourceForTargetText(ultVerseObjects, english, sourceRef);
+  return fallback ? { quote: fallback } : null;
 }
 
 // Word-token count of one source verse row — text/punctuation nodes excluded,

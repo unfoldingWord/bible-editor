@@ -66,6 +66,14 @@ export interface BuiltQuote {
   occurrence: number;
 }
 
+// The Quote field's translate button result. `occurrence` is absent when the
+// quote came from the English-order fallback lookup, which doesn't know which
+// instance it is; the row then keeps its own occurrence.
+export interface TranslatedQuote {
+  quote: string;
+  occurrence?: number;
+}
+
 // Reverse of buildQuoteFromSelection: resolve a stored quote + occurrence
 // against the UHB/UGNT verse and return the picker selection keys (tokenKey
 // format) for the matched source words. Used to PRE-SEED the picker when
@@ -467,10 +475,12 @@ export function collectTargetTokens(
 // Hebrew ("Yahweh was angry" for קָצַף יְהוָה) the result failed the lint
 // "Quote words are not in source order".
 //
-// Returns "" when nothing matches, or when the matched alignment can't be
-// mapped onto `sourceVerseObjects` word for word (a source key with no source
-// token); the caller then falls back to the old lookup rather than silently
-// dropping a word. Callers must not pass a bridged target row unscoped (no
+// Returns the quote with its occurrence in the source verse (so a phrase the
+// verse holds twice points at the instance the English is aligned to), or
+// null when nothing matches, or when the matched alignment can't be mapped
+// onto `sourceVerseObjects` word for word (a source key with no source token);
+// the caller then falls back to the old lookup rather than silently dropping a
+// word. Callers must not pass a bridged target row unscoped (no
 // sourceRef): its other verses' English would be built against this one
 // source verse's same-spelled words.
 export function sourceQuoteForTargetText(
@@ -478,8 +488,8 @@ export function sourceQuoteForTargetText(
   englishText: string,
   sourceVerseObjects: unknown[] | undefined | null,
   sourceRef?: string,
-): string {
-  if (!Array.isArray(verseObjects) || !Array.isArray(sourceVerseObjects)) return "";
+): BuiltQuote | null {
+  if (!Array.isArray(verseObjects) || !Array.isArray(sourceVerseObjects)) return null;
   const wanted = englishText
     // Same normalisation as findSourceForTargetText: USFM markers pasted
     // from the ULT, then punctuation, are not words.
@@ -488,7 +498,7 @@ export function sourceQuoteForTargetText(
     .replace(/[^\p{L}\p{N}\s]+/gu, " ")
     .split(/\s+/)
     .filter(Boolean);
-  if (wanted.length === 0) return "";
+  if (wanted.length === 0) return null;
   const norm = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
   // Punctuation-only tokens are not words; another verse's word keeps its slot
   // with a norm no wanted word can equal, so it breaks a run (#1426).
@@ -514,16 +524,16 @@ export function sourceQuoteForTargetText(
       }
     }
   }
-  if (bestStart < 0) return "";
+  if (bestStart < 0) return null;
 
   const keys = new Set<HighlightKey>();
   for (let i = bestStart; i < bestStart + bestLen; i++) {
     for (const s of targets[i].sources) keys.add(s.key);
   }
-  if (keys.size === 0) return "";
+  if (keys.size === 0) return null;
   const present = new Set(uhbWords(sourceVerseObjects).map((w) => w.key));
-  for (const key of keys) if (!present.has(key)) return "";
-  return buildQuoteFromSelection(sourceVerseObjects, keys)?.quote ?? "";
+  for (const key of keys) if (!present.has(key)) return null;
+  return buildQuoteFromSelection(sourceVerseObjects, keys);
 }
 
 function matchGroupsAt(

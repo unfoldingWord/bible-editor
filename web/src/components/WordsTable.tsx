@@ -13,6 +13,7 @@ import SaveIcon from "@mui/icons-material/Save";
 import SaveOutlinedIcon from "@mui/icons-material/SaveOutlined";
 import OpenInNewIcon from "@mui/icons-material/OpenInNew";
 import type { TwlRow } from "../sync/api";
+import type { TranslatedQuote } from "../lib/quoteBuilder";
 import { useCatalogs } from "../hooks/useCatalogs";
 import { CatalogPicker } from "./CatalogPicker";
 import { TwArticleDialog } from "./TwArticleDialog";
@@ -114,7 +115,7 @@ interface Props {
   // Translate English in the quote field to source-language text via ULT
   // alignment. Returns the derived Hebrew/Greek string, or null if no
   // alignment match was found. Mirrors the NoteCard wiring.
-  onTranslateQuote?: (row: TwlRow, english: string) => string | null;
+  onTranslateQuote?: (row: TwlRow, english: string) => TranslatedQuote | null;
   // Read-only English (ULT) gloss for a row's saved orig_words, derived from
   // alignment. "" when the quote doesn't resolve in the verse. Shell owns the
   // verse objects, so it computes the gloss (mirrors onTranslateQuote wiring).
@@ -451,7 +452,7 @@ const WordRow = memo(function WordRow({
   onDragEnd: () => void;
   onRowDragOver: (position: WordDropPosition) => void;
   onRowDrop: (position: WordDropPosition) => void;
-  onTranslateQuote?: (english: string) => string | null;
+  onTranslateQuote?: (english: string) => TranslatedQuote | null;
   // Read-only English (ULT) gloss of the saved orig_words; "" when unresolved.
   gloss?: string;
   // "Build from source" picker wiring (Shell owns the popup + selection state).
@@ -540,7 +541,8 @@ const WordRow = memo(function WordRow({
     if (!onTranslateQuote || quoteScript !== "ltr") return;
     const result = onTranslateQuote(quote);
     if (result) {
-      setQuote(result);
+      setQuote(result.quote);
+      if (result.occurrence !== undefined) setOccurrence(result.occurrence);
     } else {
       setTranslateError(true);
     }
