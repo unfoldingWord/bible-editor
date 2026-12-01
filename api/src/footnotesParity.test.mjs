@@ -35,9 +35,13 @@ const cases = {
   ],
 };
 
+// The band's list also carries `openPhrase` (#1498), a chip hint the menu
+// deliberately leaves out; parity covers the fields both lists share.
+const shared = (notes) => notes.map(({ tag, text }) => ({ tag, text }));
+
 let n = 0;
 for (const [name, vos] of Object.entries(cases)) {
-  assert.deepEqual(apiList(vos), webList(vos), `api and web lists agree: ${name}`);
+  assert.deepEqual(apiList(vos), shared(webList(vos)), `api and web lists agree: ${name}`);
   n++;
 }
 assert.equal(apiList(cases["two notes"]).length, 2, "two notes listed");

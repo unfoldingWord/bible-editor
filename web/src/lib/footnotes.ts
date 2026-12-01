@@ -15,6 +15,33 @@ export interface BodyFootnote {
   tag: string;
   // The note's readable text, for the band and the confirm dialog.
   text: string;
+  // An inner phrase marker this note opens and never closes ("fqa", "fq", …),
+  // for a quiet hint on the band's chip (#1498). Absent when every phrase closes.
+  openPhrase?: string;
+}
+
+// Footnote character markers that wrap a phrase and close with `\<name>*`.
+// `\fr` and `\ft` are left out: by convention neither is closed.
+const PHRASE_MARKERS = new Set(["fq", "fqa", "fk", "fl", "fw", "fv", "fdc", "fm"]);
+
+// The first phrase marker in a note's raw `content` that is opened and not
+// closed before the next marker opens or the note ends (#1498, rule B). This
+// also flags the USFM-3-allowed style where the next `\ft` ends the phrase:
+// Benjamin chose to hint at every open phrase, but only on the active verse's
+// footnote chip, never in the issues menu.
+export function openFootnotePhrase(content: string): string | undefined {
+  let open: string | null = null;
+  for (const [, plus, name, star] of content.matchAll(/\\(\+?)([a-z]+\d*)(\*?)/g)) {
+    if (star) {
+      if (name === open) open = null;
+      continue;
+    }
+    // A `\+wj …` style marker nests inside the open phrase; it does not end it.
+    if (open && plus) continue;
+    if (open) return open;
+    if (PHRASE_MARKERS.has(name)) open = name;
+  }
+  return open ?? undefined;
 }
 
 type Visit = (node: Record<string, unknown>, container: unknown[], i: number, nested: boolean) => void;
@@ -40,7 +67,10 @@ export function listBodyFootnotes(verseObjects: unknown[] | null | undefined): B
   if (!Array.isArray(verseObjects)) return out;
   walkBodyNotes(verseObjects, (o) => {
     const content = typeof o["content"] === "string" ? (o["content"] as string) : "";
-    out.push({ tag: String(o["tag"] ?? "f"), text: noteDisplayText(content) });
+    const note: BodyFootnote = { tag: String(o["tag"] ?? "f"), text: noteDisplayText(content) };
+    const openPhrase = openFootnotePhrase(content);
+    if (openPhrase) note.openPhrase = openPhrase;
+    out.push(note);
   });
   return out;
 }

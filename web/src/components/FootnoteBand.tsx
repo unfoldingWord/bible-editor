@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Box, IconButton, Tooltip } from "@mui/material";
 import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
+import WarningAmberIcon from "@mui/icons-material/WarningAmber";
 import { ConfirmDialog } from "./ConfirmDialog";
 import type { BodyFootnote } from "../lib/footnotes";
 
@@ -49,6 +50,20 @@ export function FootnoteBand({
     >
       <Box component="span" sx={{ fontFamily: "Consolas, Menlo, monospace", opacity: 0.7 }}>{`\\${n.tag}`}</Box>
       <Box component="span" sx={{ fontStyle: "italic" }}>{n.text || "(empty note)"}</Box>
+      {n.openPhrase && (
+        // A quiet hint, not an alert (#1498): the note opens a phrase marker
+        // and never closes it. USFM 3 allows that, so nothing else flags it.
+        <Tooltip title={`This footnote leaves a \\${n.openPhrase} phrase unclosed`}>
+          <Box
+            component="span"
+            data-testid="footnote-open-phrase"
+            aria-label={`Unclosed \\${n.openPhrase} phrase`}
+            sx={{ display: "inline-flex", color: "#E59D33", cursor: "help" }}
+          >
+            <WarningAmberIcon sx={{ fontSize: 13 }} />
+          </Box>
+        </Tooltip>
+      )}
       {onDelete && (
         <Tooltip title="Delete this footnote">
           <IconButton

@@ -3,7 +3,7 @@
 // Not a framework; failures exit non-zero. Mirrors alignment.test.mjs.
 
 import usfm from "usfm-js";
-import { listBodyFootnotes, deleteBodyFootnote } from "./footnotes.ts";
+import { listBodyFootnotes, deleteBodyFootnote, openFootnotePhrase } from "./footnotes.ts";
 import { extractPlainText } from "./usfm.ts";
 
 let failed = 0;
@@ -125,6 +125,27 @@ function render(verseObjects, nextVerse) {
   ];
   assert(listBodyFootnotes(vo).length === 0, "label note: not listed in the body band");
   assert(deleteBodyFootnote(vo, 0) === null, "label note: cannot be deleted from the body band");
+}
+
+// ─── Open phrase markers (#1498): flagged, rule B ───────────────────────────
+{
+  // EZK 7:5 as it stood: the second \fqa never closes before \f*.
+  const ezk = verse(
+    "\\v 1 Disaster!\n\\q1 \\f + \\ft Instead of \\fqa Disaster! A unique disaster!\\fqa* some ancient copies have \\fqa Disaster after disaster\\f*\n\\v 2 End.\n",
+  );
+  const ezkNotes = listBodyFootnotes(ezk);
+  assert(ezkNotes.length === 1 && ezkNotes[0].openPhrase === "fqa", "open phrase: EZK 7:5 mixed shape names \\fqa");
+  assert(openFootnotePhrase("+ \\ft Or \\fqa Disaster after disaster") === "fqa", "open phrase: \\fqa with no \\fqa* anywhere");
+  assert(openFootnotePhrase("+ \\fq Boaz \\ft means strength.") === "fq", "open phrase: RUT-style \\fq ended by \\ft is flagged");
+  assert(openFootnotePhrase("+ \\fk kinsman \\fq x") === "fk", "open phrase: first unclosed marker is named");
+  assert(openFootnotePhrase("+ \\ft Or \\+fqa Riblah") === "fqa", "open phrase: plus-prefixed \\+fqa counts");
+  assert(openFootnotePhrase("+ \\ft Instead of \\fqa Diblah\\fqa*, some have \\fqa Riblah\\fqa*.") === undefined, "open phrase: closed \\fqa not flagged");
+  assert(openFootnotePhrase("+ \\ft Or \\+fqa Riblah\\+fqa*.") === undefined, "open phrase: closed \\+fqa not flagged");
+  assert(openFootnotePhrase("+ \\fq say \\+nd Yahweh\\+nd* here\\fq* \\ft x") === undefined, "open phrase: nested \\+nd inside a closed \\fq not flagged");
+  assert(openFootnotePhrase("+ \\ft plain note only") === undefined, "open phrase: plain \\ft not flagged");
+  assert(openFootnotePhrase("+ \\fr 1:2 \\ft note") === undefined, "open phrase: \\fr reference is not a phrase marker");
+  const plain = listBodyFootnotes(verse("\\v 1 One\\f + \\ft first\\f* two.\n"));
+  assert(plain.length === 1 && plain[0].openPhrase === undefined && !("openPhrase" in plain[0]), "open phrase: plain note has no openPhrase field");
 }
 
 if (failed) {
