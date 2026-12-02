@@ -2730,6 +2730,194 @@ console.log("\n[#1461: a tq row whose updates the sweep removed has no ancestor,
   }
 }
 
+// ── Issue #1466: the same swept-history check for twl (the twl half of #1461) ──
+//
+// Benjamin chose option B on #1466: twl gets tq's protection, accepting extra
+// "please check" flags on rows whose version was bumped without an edit_log
+// entry (twlSortOrderApply, 2026-07-13..2026-09-03, before #687). Same shape
+// as the tq cases above: build the history, run the REAL sweep SQL, drive the
+// REAL applyTsvRows.
+console.log("\n[#1466: a twl row whose updates the sweep removed has no ancestor, not a stale one]");
+{
+  const nowSec = Math.floor(Date.now() / 1000);
+  const OLD = nowSec - 200 * 86400; // past the retention window
+  const RECENT = nowSec - 5 * 86400;
+  const runSweep = (sqlite) =>
+    sqlite
+      .prepare(EDIT_LOG_SWEEP_SQL)
+      .run(nowSec - EDIT_LOG_RETENTION_SECONDS, JSON.stringify([...PUBLISHED_BOOKS]));
+  const LINK = (w) => `rc://*/tw/dict/bible/other/${w}`;
+  const seed = (sqlite, id, { version, link, verse = 9 }) => {
+    sqlite.prepare(`INSERT OR IGNORE INTO users (id, dcs_user_id, dcs_username) VALUES (1, 100, 'translator')`).run();
+    sqlite
+      .prepare(
+        `INSERT INTO twl_rows (id, book, chapter, verse, ref_raw, orig_words, occurrence, tw_link, sort_order, version, updated_by)
+         VALUES (?, ?, 9, ?, ?, 'דָּבָר', 1, ?, 10, ?, 1)`,
+      )
+      .run(id, BOOK, verse, `9:${verse}`, link, version);
+  };
+  const log = (sqlite, { id, rowKey, action, prev, next, payload, at, source = null }) =>
+    sqlite
+      .prepare(
+        `INSERT INTO edit_log (id, kind, row_key, book, user_id, prev_version, new_version, action, payload_json, created_at, source)
+         VALUES (?, 'twl', ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(id, rowKey, BOOK, prev, next, action, payload == null ? null : JSON.stringify(payload), at, source);
+  const CREATE = { book: BOOK, chapter: 9, verse: 9, ref_raw: "9:9", orig_words: "דָּבָר", occurrence: 1, tw_link: LINK("word") };
+  const masterRow = (id, link) => [{
+    id, idCoerced: false, refRaw: "9:9", chapter: 9, verse: 9,
+    occurrence: 1, tags: null, orig_words: "דָּבָר", tw_link: link,
+  }];
+  const BOUNDARY = 30; // the export read: everything at or below id 30 was on master
+  const FRESH = { confirmedAt: RECENT - 86400, editId: BOUNDARY };
+  const surviving = (sqlite, rowKey) =>
+    sqlite.prepare(`SELECT id FROM edit_log WHERE row_key = ? ORDER BY id`).all(rowKey).map((r) => r.id);
+  const readRow = (sqlite, id) =>
+    sqlite.prepare(`SELECT tw_link, chapter, verse, ref_raw, review_kind, version FROM twl_rows WHERE id = ?`).all(id)[0];
+
+  // 1. THE ISSUE'S SCENARIO, in twl columns. The link was changed to "a" and
+  //    exported; that update aged out; a translator then set "b". Master still
+  //    holds the exported "a". Against the stale create ("word") master reads
+  //    as moved and would be adopted over "b".
+  {
+    const { sqlite, env } = freshEnv();
+    seed(sqlite, "tw01", { version: 3, link: LINK("b") });
+    log(sqlite, { id: 10, rowKey: "tw01", action: "create", prev: null, next: 1, payload: CREATE, at: OLD });
+    log(sqlite, { id: 20, rowKey: "tw01", action: "update", prev: 1, next: 2, payload: { tw_link: LINK("a") }, at: OLD + 86400 });
+    log(sqlite, { id: 40, rowKey: "tw01", action: "update", prev: 2, next: 3, payload: { tw_link: LINK("b") }, at: RECENT });
+    runSweep(sqlite);
+    eq(surviving(sqlite, "tw01"), [10, 40], "twl: the sweep removed the exported update and kept the create");
+    const counts = await applyTsvRows(env, BOOK, "twl", masterRow("tw01", LINK("a")), null, FRESH);
+    const row = readRow(sqlite, "tw01");
+    eq(row.tw_link, LINK("b"), "twl: the translator's newer link is NOT overwritten by master's older one");
+    eq(counts.merge_conflicts, 0, "twl: …no adopt_conflict on a stale ancestor");
+    eq(counts.merge_no_base, 1, "twl: …the row reads as having no ancestor (keep_no_base)");
+    eq(row.review_kind, "merge_no_base", "twl: …and is flagged for a person to check");
+  }
+
+  // 2. TAIL GAP. D1 holds the exported "a"; Door43 has reverted to the
+  //    create's "word". Against the stale create master looks unmoved and D1
+  //    would be kept silently, so the next export would undo the revert.
+  {
+    const { sqlite, env } = freshEnv();
+    seed(sqlite, "tw02", { version: 2, link: LINK("a") });
+    log(sqlite, { id: 10, rowKey: "tw02", action: "create", prev: null, next: 1, payload: CREATE, at: OLD });
+    log(sqlite, { id: 20, rowKey: "tw02", action: "update", prev: 1, next: 2, payload: { tw_link: LINK("a") }, at: OLD + 86400 });
+    runSweep(sqlite);
+    eq(surviving(sqlite, "tw02"), [10], "twl: only the create survives");
+    const counts = await applyTsvRows(env, BOOK, "twl", masterRow("tw02", LINK("word")), null, FRESH);
+    eq(counts.merge_no_base, 1, "twl: a version the surviving history cannot reach means no ancestor");
+    eq(readRow(sqlite, "tw02").review_kind, "merge_no_base", "twl: …so the difference is flagged, not silently kept");
+  }
+
+  // 3. NON-CONTENT ACTIVITY KEEPS THE ANCESTOR: a dismissed flag (prev = new)
+  //    and a sync_clear_review (no versions) age out; the chain create v1 ->
+  //    edit (prev 1) is unbroken, so master unmoved -> her edit stands, no flag.
+  {
+    const { sqlite, env } = freshEnv();
+    seed(sqlite, "tw03", { version: 2, link: LINK("hers") });
+    log(sqlite, { id: 10, rowKey: "tw03", action: "create", prev: null, next: 1, payload: CREATE, at: OLD });
+    log(sqlite, { id: 15, rowKey: "tw03", action: "dismiss_review", prev: 1, next: 1, payload: { review_kind: "merge_no_base" }, at: OLD + 3600 });
+    log(sqlite, { id: 18, rowKey: "tw03", action: "sync_clear_review", prev: null, next: 0, payload: { review_kind: "merge_no_base" }, at: OLD + 7200, source: "dcs_reimport" });
+    log(sqlite, { id: 40, rowKey: "tw03", action: "update", prev: 1, next: 2, payload: { tw_link: LINK("hers") }, at: RECENT });
+    runSweep(sqlite);
+    eq(surviving(sqlite, "tw03"), [10, 40], "twl: the non-content entries aged out");
+    const counts = await applyTsvRows(env, BOOK, "twl", masterRow("tw03", LINK("word")), null, FRESH);
+    const row = readRow(sqlite, "tw03");
+    eq(counts.merge_no_base, 0, "twl: an unbroken version chain keeps the create as the ancestor");
+    eq([row.tw_link, row.review_kind], [LINK("hers"), null], "twl: …her edit stands, no flag");
+  }
+
+  // 4. AGE ALONE IS NOT A GAP: complete old history (no sweep ran) folds normally.
+  {
+    const { sqlite, env } = freshEnv();
+    seed(sqlite, "tw04", { version: 3, link: LINK("b") });
+    log(sqlite, { id: 10, rowKey: "tw04", action: "create", prev: null, next: 1, payload: CREATE, at: OLD });
+    log(sqlite, { id: 20, rowKey: "tw04", action: "update", prev: 1, next: 2, payload: { tw_link: LINK("a") }, at: OLD + 86400 });
+    log(sqlite, { id: 40, rowKey: "tw04", action: "update", prev: 2, next: 3, payload: { tw_link: LINK("b") }, at: RECENT });
+    const counts = await applyTsvRows(env, BOOK, "twl", masterRow("tw04", LINK("a")), null, FRESH);
+    const row = readRow(sqlite, "tw04");
+    eq([counts.merge_no_base, counts.merge_conflicts], [0, 0], "twl: a complete old history keeps its ancestor");
+    eq([row.tw_link, row.review_kind], [LINK("b"), null], "twl: …the translator's edit stands, no flag");
+  }
+
+  // 5. The REFERENCE fold drops the stale create too: a swept update moved the
+  //    row to 9:10, Door43 moved it back to 9:9. Against the create that reads
+  //    as "ours moved" (D1's location written over master's); with no ancestor
+  //    it must hold instead.
+  {
+    const { sqlite, env } = freshEnv();
+    seed(sqlite, "tw05", { version: 3, link: LINK("hers"), verse: 10 });
+    log(sqlite, { id: 10, rowKey: "tw05", action: "create", prev: null, next: 1, payload: CREATE, at: OLD });
+    log(sqlite, { id: 20, rowKey: "tw05", action: "update", prev: 1, next: 2, payload: { ref_raw: "9:10", chapter: 9, verse: 10 }, at: OLD + 86400 });
+    log(sqlite, { id: 40, rowKey: "tw05", action: "update", prev: 2, next: 3, payload: { tw_link: LINK("hers") }, at: RECENT });
+    runSweep(sqlite);
+    const counts = await applyTsvRows(env, BOOK, "twl", masterRow("tw05", LINK("word")), null, FRESH);
+    eq(counts.ref_moved_ours, 0, "twl: a stale create never attributes the reference move to us");
+    const row = readRow(sqlite, "tw05");
+    eq([row.chapter, row.verse, row.ref_raw], [9, 10, "9:10"], "twl: …and D1's location is left as it was");
+  }
+
+  // 6. THE ACCEPTED FALSE FLAG (option B). A create-only row whose version was
+  //    bumped to 3 by pre-#687 twlSortOrderApply reorders, which wrote no
+  //    edit_log entry. Nothing was swept, but the chain cannot reach version 3
+  //    from an old create, so it reads as a swept gap. Door43 changes the link:
+  //    before #1466 that adopted cleanly against the create; now D1 is kept and
+  //    the row is flagged. This is the known cost, pinned so it is deliberate.
+  {
+    const { sqlite, env } = freshEnv();
+    seed(sqlite, "tw06", { version: 3, link: LINK("word") });
+    log(sqlite, { id: 10, rowKey: "tw06", action: "create", prev: null, next: 1, payload: CREATE, at: OLD });
+    runSweep(sqlite);
+    eq(surviving(sqlite, "tw06"), [10], "twl: the create-only row keeps its create");
+    const counts = await applyTsvRows(env, BOOK, "twl", masterRow("tw06", LINK("door43")), null, FRESH);
+    const row = readRow(sqlite, "tw06");
+    eq(counts.merge_no_base, 1, "twl: an unlogged reorder bump past the horizon reads as no ancestor (accepted false flag)");
+    eq([row.tw_link, row.review_kind], [LINK("word"), "merge_no_base"], "twl: …D1 kept, Door43's change waits behind the flag");
+  }
+
+  // 7. WHAT TRIGGERS THAT FLAG. The same row with D1 equal to master is a
+  //    no-op before any ancestor is reconstructed (classifyReimportRow), so an
+  //    aged-out history alone writes nothing: only a human-owned row that
+  //    differs from master on a night its file is staged can be flagged.
+  {
+    const { sqlite, env } = freshEnv();
+    seed(sqlite, "tw07", { version: 3, link: LINK("word") });
+    log(sqlite, { id: 10, rowKey: "tw07", action: "create", prev: null, next: 1, payload: CREATE, at: OLD });
+    runSweep(sqlite);
+    const counts = await applyTsvRows(env, BOOK, "twl", masterRow("tw07", LINK("word")), null, FRESH);
+    const row = readRow(sqlite, "tw07");
+    eq(counts.merge_no_base, 0, "twl: a row equal to master is never flagged, however old its history");
+    eq([row.review_kind, row.version], [null, 3], "twl: …no flag, no write");
+  }
+
+  // 8. ...and a translator's later edit to such a row is flagged on its first
+  //    staged night: the edit's prev_version (3) skips past the create's 1.
+  {
+    const { sqlite, env } = freshEnv();
+    seed(sqlite, "tw08", { version: 4, link: LINK("hers") });
+    log(sqlite, { id: 10, rowKey: "tw08", action: "create", prev: null, next: 1, payload: CREATE, at: OLD });
+    log(sqlite, { id: 40, rowKey: "tw08", action: "update", prev: 3, next: 4, payload: { tw_link: LINK("hers") }, at: RECENT });
+    const counts = await applyTsvRows(env, BOOK, "twl", masterRow("tw08", LINK("word")), null, FRESH);
+    const row = readRow(sqlite, "tw08");
+    eq(counts.merge_no_base, 1, "twl: an in-app edit over an unlogged bump is flagged once its file is staged");
+    eq([row.tw_link, row.review_kind], [LINK("hers"), "merge_no_base"], "twl: …her edit kept and flagged");
+  }
+
+  // 9. HORIZON GATE, which sets when case 6's cost starts: the same unlogged
+  //    bump after a create younger than 180 days is not a swept gap, so the
+  //    create stays the ancestor and Door43's change is adopted cleanly.
+  {
+    const { sqlite, env } = freshEnv();
+    seed(sqlite, "tw09", { version: 3, link: LINK("word") });
+    log(sqlite, { id: 10, rowKey: "tw09", action: "create", prev: null, next: 1, payload: CREATE, at: RECENT - 3 * 86400 });
+    const counts = await applyTsvRows(env, BOOK, "twl", masterRow("tw09", LINK("door43")), null, FRESH);
+    const row = readRow(sqlite, "tw09");
+    eq(counts.merge_no_base, 0, "twl: an unlogged bump after a recent create is not a swept gap");
+    eq([row.tw_link, row.review_kind], [LINK("door43"), null], "twl: …Door43's change is adopted, no flag");
+  }
+}
+
 console.log("\n[#653: with NO ancestor at all, the mint is gated on the measured lineage]");
 {
   const seed = (sqlite) => {

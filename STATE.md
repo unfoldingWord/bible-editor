@@ -77,11 +77,19 @@
   verse-data-repair pattern) before the next export re-ships the straight quotes to Door43. Not yet located
   by book+chapter+verse+bible_version — that inventory is the first step of the repair.
 
-- **twl rows can still fold a stale create ancestor after the edit_log sweep (issue #1461, open for twl)** — the
-  tq half is fixed by a version-chain check in `reconstructTsvBases`; twl versions were inflated by unlogged reorder
-  bumps (see the #1461 lesson below), so the same check would flag thousands of twl rows `merge_no_base` once their
-  creates pass the 180-day horizon (from about 2026-12-12). Benjamin's choice: keep the possibly stale twl ancestor,
-  accept the false flags, or apply the check only where the entry before the gap postdates #687 (2026-09-03).
+- **Expect extra twl `merge_no_base` flags from 2026-12-07 to about March 2027 (issue #1466, Benjamin chose
+  option B)** — twl now gets tq's swept-history check, so a twl row whose version was bumped by an unlogged
+  reorder (2026-07-13 to 2026-09-03) has no ancestor once the entry BEFORE the gap (usually its create, not the
+  reorder) is older than 180 days. Measured on prod 2026-12-02: about 28,000 live twl rows carry such a gap;
+  about 5,400 of them have `updated_by` set (edited by a person or the AI; ISA 1,384, DAN 1,037, 1CH 822, JER 584,
+  ZEC 403, NUM 399, ...) and reach the horizon week by week from 2026-12-07 (167) through early March 2027,
+  peaking the week of 2027-01-11 (1,400). The other ~22,600 are pristine: the merge never reads them until
+  someone edits one in the app, and then that edit is flagged too. Not a burst of flags: a row is flagged only
+  on a night it differs from a Door43 file the sync staged (a Door43 change or an in-app edit not yet exported)
+  on a field no surviving log entry carries. Then D1 is kept and flagged, even for a Door43-only change the old
+  create would have let in, so a Door43 bulk cleanup of one of those books' twl would be held and flagged row by
+  row. If that happens, the fallback is #1466's option C (count a gap only when the entry before it postdates
+  2026-09-03).
 
 ## Lessons learned (write durable, cross-session facts here — not in chat)
 
@@ -414,8 +422,9 @@ Highlights that bite repeatedly:
   **7,689** tn/tq/twl `edit_log` rows with a NULL `book`, and row ids are unique only per `(book, id)`, so another
   book's history can fold into this one's ancestor (#545).
 
-- **A tq row's version chain proves its edit_log history is complete; a twl row's does not (#1461).** The sweep keeps
-  a tq/twl row's create and deletes its old updates, so `reconstructTsvBases` drops a tq fold's entries before any
+- **A tq row's version chain proves its edit_log history is complete; a twl row's over-reports gaps (#1461,
+  #1466).** The sweep keeps
+  a tq/twl row's create and deletes its old updates, so `reconstructTsvBases` drops a tq or twl fold's entries before any
   prev/new version gap the sweep could have made. That works because every tq version bump is a logged write
   (measured 2026-11-20: 0 chain breaks across all 37 tq books). Not every logged bump is content: a flag-only merge
   write bumps the version too, so once swept it reads as a gap (a false merge_no_base, the safe failure). A gap
@@ -425,10 +434,12 @@ Highlights that bite repeatedly:
   ancestor, for good, for every field no later entry carries (the create is never swept), so later Door43 changes
   to that field always keep D1 and flag. A writer that bumps the version in one batch and logs in a separate one
   (prune, pristine/reseed/resurrect, edited-merge batches) would leave a real unlogged bump if the second batch
-  failed; prod had 0 chain breaks on 2026-11-20. twl versions are not evidence:
-  `twlSortOrderApply` bumped them on pure reorders without an edit_log row from 3005039 (2026-07-13) until #687
-  (2026-09-03), so about half of JER's create-only twl rows sit above version 1 with nothing deleted. twl keeps the
-  stale-create hazard until someone picks a different signal.
+  failed; prod had 0 chain breaks on 2026-11-20. twl uses the same check since #1466 (Benjamin's option B), but
+  its versions over-report gaps: `twlSortOrderApply` bumped them on pure reorders without an edit_log row from
+  3005039 (2026-07-13) until #687 (2026-09-03), so about half of JER's create-only twl rows sit above version 1
+  with nothing deleted, and once their create is past the horizon they have no ancestor for good. That costs a
+  false `merge_no_base` only when such a row reaches the merge (human-owned and different from a staged master
+  file); an aged history alone writes nothing (`reimportJourney.test.mjs`, #1466 cases 6-8).
 
 - **`source_sha` and `master_confirmed_at` are two different points in master's history, and they drift apart by
   design.** `recordResourceSync` advances `source_sha` at the end of any successful reimport; `master_confirmed_at`

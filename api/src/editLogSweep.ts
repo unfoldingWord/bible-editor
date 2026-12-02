@@ -496,7 +496,7 @@ function alarmSource(book: string, resource: string): string {
 //
 // 'ult'/'ust' alarm on every book, locked or not (the verse merge reads
 // their edit_log ancestors). 'tq'/'twl' alarm too (issue #1467): the nightly
-// sync's stale-ancestor check for tq (#1461) only trusts a swept gap under a
+// sync's stale-ancestor check for tq (#1461) and twl (#1466) only trusts a swept gap under a
 // boundary younger than the retention window, so a tq/twl boundary stuck
 // 180+ days silently keeps the old hazard. They alarm only on UNLOCKED
 // books, though: a locked book's boundary is expected to stay frozen (the

@@ -4000,10 +4000,10 @@ async function reconstructTsvBases(
   // answered without asking it. Same order of magnitude as the bounded read it
   // sits beside, and it reads at most one `create` row per candidate id.
   //
-  // For tq the same read also returns every OTHER book-known entry of the row
-  // (payload only on creates), for the swept-history check below (#1461). Same
-  // read count; tn and twl keep the create-only read.
-  const checkSweptHistory = kind === "tq";
+  // For tq and twl the same read also returns every OTHER book-known entry of
+  // the row (payload only on creates), for the swept-history check below
+  // (#1461, twl since #1466). Same read count; tn keeps the create-only read.
+  const checkSweptHistory = kind === "tq" || kind === "twl";
   const versionChain = new Map<string, SweptChainEntry[]>();
   const currentLifeCreate = new Map<string, { aboveBoundary: boolean; entry: TsvEditLogEntry }>();
   for (let i = 0; i < ids.length; i += WRITE_BATCH) {
@@ -4086,7 +4086,7 @@ async function reconstructTsvBases(
       provisionalIds.add(id);
     }
   }
-  // SWEPT HISTORY (#1461), tq only. The hourly retention sweep (editLogSweep.ts)
+  // SWEPT HISTORY (#1461; twl since #1466). The hourly retention sweep (editLogSweep.ts)
   // deletes tq/twl entries older than EDIT_LOG_RETENTION_SECONDS but keeps each
   // live row's newest `create` (its branch 6). A row whose later updates were
   // swept then folds the create ALONE, and a create is present-but-WRONG for
@@ -4121,7 +4121,7 @@ async function reconstructTsvBases(
   // may sit on either side. It keeps the old fold. Such a boundary means the
   // export has been frozen for 180+ days: a locked book (whose Door43 side is
   // authoritative and which the locked mirror, #1418, reconciles nightly) or a
-  // stuck export. On a tq export stuck 180+ days this shape keeps the
+  // stuck export. On a tq or twl export stuck 180+ days this shape keeps the
   // pre-#1461 behavior (a stale create can still be folded), so
   // raiseEditLogSweepBoundaryAlerts warns about a stuck tq/twl boundary on an
   // unlocked book two weeks before it gets there (#1467).
@@ -4133,10 +4133,18 @@ async function reconstructTsvBases(
   // that base read. (They exist only under a boundary behind the create; a
   // gap after an old create there is the ambiguous shape anyway.)
   //
-  // Not applied to twl: measured 2026-11-20, twlSortOrderApply bumped twl
-  // versions on pure reorders WITHOUT an edit_log entry from 3005039
-  // (2026-07-13) until #687 (ebc2b76, 2026-09-03), so half of JER's
-  // create-only twl rows sit above version 1 with nothing swept. tn is never
+  // twl (#1466, Benjamin's option B), with a KNOWN COST: twlSortOrderApply
+  // bumped twl versions on pure reorders WITHOUT an edit_log entry from
+  // 3005039 (2026-07-13) until #687 (ebc2b76, 2026-09-03). Measured
+  // 2026-11-20, half of JER's create-only twl rows sit above version 1 with
+  // nothing swept; once their create is older than the horizon, the chain
+  // cannot reach the row version and reads as a gap, so they have no
+  // ancestor. That costs a flag only on a night the row reaches this function
+  // at all: a human-owned row whose content differs from a staged master file
+  // (an equal row is a noop in applyTsvRows, before any ancestor is built).
+  // Then a field that differs is kept from D1 and flagged merge_no_base, even
+  // a Door43-only change that the create would have let through cleanly.
+  // Since #687 no twl writer bumps the version without logging. tn is never
   // swept (#1057).
   if (checkSweptHistory) {
     const horizon = Math.floor(Date.now() / 1000) - EDIT_LOG_RETENTION_SECONDS;
