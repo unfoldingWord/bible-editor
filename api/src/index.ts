@@ -414,8 +414,9 @@ export default {
     if (controller.cron === POLL_CRON) {
       // Issue #1500: a nightly run that hit the per-invocation request cap
       // cannot record its own failure, so this tick (a fresh budget) reads the
-      // status of yesterday's and today's `nightly-<day>` instances and records
-      // a dead run once: an alert plus a failed run_completed row. On the :00
+      // status of every `nightly-<day>` run the ledger shows as started in the
+      // last 7 days and not completed, and records a dead one once: an alert
+      // plus a failed run_completed row (see nightlyRunWatch.ts). On the :00
       // tick of each hour, from `controller.scheduledTime` for the same reason
       // as the sweeps below. It runs FIRST, in its own try/catch: the work
       // below (pipeline poll, unguarded stale-lock sweep) can throw when D1 is

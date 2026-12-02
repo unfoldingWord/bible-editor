@@ -833,6 +833,16 @@ export class ExportWorkflow extends WorkflowEntrypoint<Env, ExportParams> {
         return [...locked].sort();
       });
       lockedBooks = new Set(lockedBooksArr);
+      // The lock set was read this run, so a banner a past run raised for
+      // failing to read it is stale. Its own best-effort step (not inside
+      // locked-books), so a failed clear can never skip the export phase.
+      try {
+        await step.do("locked-books-alert-clear", async () =>
+          this.clearExportAlert("export_locked_books_failed"),
+        );
+      } catch {
+        /* best-effort */
+      }
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       exportSkipped = `locked-books failed: ${msg.slice(0, 160)}`;

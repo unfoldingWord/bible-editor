@@ -8,19 +8,19 @@
 // death; a later invocation with a fresh budget has to.
 //
 // This runs from the */5 poll cron (index.ts) on the :00 tick of every hour.
-// Each tick checks yesterday's run and, from 06:00 UTC (after the 05:30 cron
-// creates it), today's: a run still going at 23:00 that dies later, or one
-// that dies after midnight, is caught on the next day's ticks. For each day it
-// asks the Workflows API for the deterministic instance (`nightly-<day>`) and,
-// only when that instance is errored or terminated AND the ledger has
-// `run_started` without `run_completed`, raises one alert and writes a failed
-// `run_completed`.
+// Candidates come from the ledger, not the calendar: every `nightly-*` run
+// with `run_started` in the last 7 days and no `run_completed` (one bounded
+// SELECT). So a run that stays running or waiting for days and errors later
+// is still caught, and a finished run costs no Workflows lookup. For each
+// candidate it asks the Workflows API for the instance and, only when it is
+// errored or terminated, raises one alert and writes a failed `run_completed`.
 //
 // Order matters: the alert is written first, then the ledger row. The missing
 // row is what makes a tick act, so a failed alert write is retried next tick.
 // The alert is inserted only if no row for its source exists at all (dismissed
-// or not), so a ledger write that keeps failing retries the ledger row every
-// hour without stacking a new alert on top of a dismissed one.
+// or not), in one INSERT ... WHERE NOT EXISTS statement so overlapping ticks
+// cannot both insert, and a ledger write that keeps failing retries the ledger
+// row every hour without stacking a new alert on top of a dismissed one.
 //
 // Unverified: that `status()` reports `errored` for a cap-killed instance in
 // production. Locally (wrangler dev) it does for a run that threw. The exact
@@ -37,17 +37,12 @@ export const NIGHTLY_RUN_ALERT_SOURCE_PREFIX = "nightly_run_failed:";
 
 const FAILED_STATES = new Set(["errored", "terminated"]);
 
-/**
- * The nightly runs (UTC days) a tick should check, from the tick's scheduled
- * time (not wall clock): none off the :00 tick; yesterday's always; today's
- * from 06:00 UTC, after the 05:30 cron has created it.
- */
-export function nightlyWatchDays(scheduledTime: number): string[] {
-  const d = new Date(scheduledTime);
-  if (d.getUTCMinutes() >= 5) return [];
-  const today = d.toISOString().slice(0, 10);
-  const yesterday = new Date(scheduledTime - 86_400_000).toISOString().slice(0, 10);
-  return d.getUTCHours() >= 6 ? [today, yesterday] : [yesterday];
+const LOOKBACK_MS = 7 * 86_400_000;
+const MAX_CANDIDATES = 10;
+
+/** The :00 tick of every hour, from the tick's scheduled time (not wall clock). */
+export function nightlyWatchDue(scheduledTime: number): boolean {
+  return new Date(scheduledTime).getUTCMinutes() < 5;
 }
 
 type WatchEnv = Pick<Env, "DB" | "EXPORT_WORKFLOW" | "DCS_BASE_URL">;
@@ -60,13 +55,30 @@ export type NightlyWatchResult =
   | { action: "alert_failed"; status: string }
   | { action: "recorded_failure"; status: string; ledgerWritten: boolean };
 
-/** Checks every day `nightlyWatchDays` names; one day's failure never stops the other. */
+/** Checks every open nightly run in the ledger; one run's failure never stops the others. */
 export async function runNightlyWatch(
   env: WatchEnv,
   scheduledTime: number,
 ): Promise<Array<NightlyWatchResult & { day: string }>> {
   const out: Array<NightlyWatchResult & { day: string }> = [];
-  for (const day of nightlyWatchDays(scheduledTime)) {
+  if (!nightlyWatchDue(scheduledTime)) return out;
+  // occurred_at is epoch ms (the run's event timestamp). run_id
+  // 'nightly-YYYY-MM-DD' is the 05:30 cron's id; manual runs use other ids.
+  const open = await env.DB.prepare(
+    `SELECT s.run_id FROM sync_run_log s
+      WHERE s.event_type = 'run_started'
+        AND s.run_id LIKE 'nightly-%'
+        AND s.occurred_at >= ?1
+        AND NOT EXISTS (
+          SELECT 1 FROM sync_run_log c WHERE c.run_id = s.run_id AND c.event_type = 'run_completed'
+        )
+      ORDER BY s.run_id DESC
+      LIMIT ?2`,
+  )
+    .bind(scheduledTime - LOOKBACK_MS, MAX_CANDIDATES)
+    .all<{ run_id: string }>();
+  for (const { run_id } of open.results ?? []) {
+    const day = run_id.slice("nightly-".length);
     try {
       out.push({ day, ...(await checkNightlyRun(env, day)) });
     } catch (e) {
@@ -117,19 +129,13 @@ export async function checkNightlyRun(env: WatchEnv, day: string): Promise<Night
     `Edits are safe in the editor; check which books were synced and exported with ` +
     `\`wrangler workflows instances describe bible-editor-export ${runId} --env production\`.`;
   try {
-    const existing = await env.DB.prepare(
-      `SELECT 1 AS one FROM system_alerts WHERE username = ?1 AND source = ?2 LIMIT 1`,
+    await env.DB.prepare(
+      `INSERT INTO system_alerts (username, severity, source, message, link_url)
+       SELECT ?1, 'error', ?2, ?3, ?4
+        WHERE NOT EXISTS (SELECT 1 FROM system_alerts WHERE username = ?1 AND source = ?2)`,
     )
-      .bind(ALERT_USERNAME, source)
-      .first<{ one: number }>();
-    if (!existing) {
-      await env.DB.prepare(
-        `INSERT INTO system_alerts (username, severity, source, message, link_url)
-         VALUES (?1, 'error', ?2, ?3, ?4)`,
-      )
-        .bind(ALERT_USERNAME, source, message, `${env.DCS_BASE_URL}/unfoldingWord`)
-        .run();
-    }
+      .bind(ALERT_USERNAME, source, message, `${env.DCS_BASE_URL}/unfoldingWord`)
+      .run();
   } catch (e) {
     console.error("nightly run watch: alert write failed", { runId, error: e instanceof Error ? e.message : String(e) });
     return { action: "alert_failed", status };
