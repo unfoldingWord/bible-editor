@@ -1274,34 +1274,34 @@ async function run() {
       const OLD_EXPORT = "0ec0000000000000000000000000000000000000";
       const OLD_HUMAN = "01d0000000000000000000000000000000000000";
       const oldExportListed = gc(OLD_EXPORT, "bible-editor: EZK ust → master (#4800)", "2026-11-11T19:18:36Z", [OLD_HUMAN]);
-      // A human commit older than the export (in its render): not a reason to refuse.
+      // A human commit older than the window, below the export: not a reason to refuse.
       const oldHumanListed = gc(OLD_HUMAN, "Older fix", "2026-11-10T08:00:00Z", [BASE], "someone@example.org");
       // The human's local commit, made before our export and pushed later.
       const localHumanListed = gc(HUMAN, "Fixes for \\b markers", "2026-11-11T10:00:00Z", [BASE], "rich.mahn@unfoldingword.org");
       const pullMerge = () => mergeCommit([HUMAN, TIP]);
-      const noOursFiles = () => [...files(), raw(OLD_EXPORT, EXPORT_TEXT), raw(TIP, EXPORT_TEXT)];
+      const noOursFiles = () => [...files(), raw(OLD_EXPORT, EXPORT_TEXT)];
+      const diffKept = (ev) => ev.complete === true && ev.refs.includes("48:4") && asked.some((u) => u.includes(`${MERGE}.diff`));
       {
         serve([...noOursFiles(), listing(TIP, [oldExportListed, oldHumanListed]), listing(HUMAN, [localHumanListed])]);
         const ev = await fetchHumanTouchedRefs(env, "en_ust", EZK, [pullMerge()], [], SHAPE1);
         assert(ev.complete === true && ev.refs.includes("48:2"),
-          `#1502: a pull merge with our export before the window credits the human's own edit (48:2)`);
+          "#1502: a pull merge with our export before the window credits the human's own edit (48:2)");
         assert(!ev.refs.includes("48:4"), "  ...and not our export's verse (48:4)");
         assert(!asked.some((u) => u.includes(`${MERGE}.diff`)), "  ...without the first-parent diff");
         assert(asked.length === 4, "  ...for four subrequests: two parent listings, the merge's file, our export's file");
       }
       {
         // A real book file has more than one page of history, so the
-        // unbounded one-page listing is usually cut short. An export in that
-        // page is still proven: every commit above it was listed.
+        // unbounded one-page listing is usually cut short. An export before
+        // the window in that page is still proven.
         serve([...noOursFiles(), listing(TIP, [oldExportListed, oldHumanListed], { hasMore: true }), listing(HUMAN, [localHumanListed])]);
         const ev = await fetchHumanTouchedRefs(env, "en_ust", EZK, [pullMerge()], [], SHAPE1);
         assert(ev.complete === true && ev.refs.includes("48:2") && !ev.refs.includes("48:4")
           && !asked.some((u) => u.includes(`${MERGE}.diff`)),
-          "#1502: an export in a cut-short second-parent page is still compared against");
+          "#1502: an export before the window in a cut-short second-parent page is still compared against");
       }
       {
-        // Every case where that export cannot be proven credits the union of
-        // the merge's differences from each parent: a superset holding 48:2.
+        // Everything short of that proof keeps today's first-parent diff.
         const H3 = "4a3d000000000000000000000000000000000000";
         const unprovable = [
           ["no export in the second parent's history",
@@ -1309,6 +1309,11 @@ async function run() {
           ["a failed second-parent listing", [[`commits?sha=${TIP}&path=`, () => res({ ok: false })]]],
           ["a cut-short second-parent page without an export",
             [listing(TIP, [gc(TIP, "Fixes markers", "2026-11-12T09:00:00Z", [BASE], "someone@example.org")], { hasMore: true })]],
+          // Codex review: an export that landed INSIDE the window, newest on a
+          // cut-short page, could sit above an in-window human commit on a
+          // page never read. It must not be compared against.
+          ["an in-window export on a cut-short page", [listing(TIP, [exportListed], { hasMore: true }), listing(HUMAN, [])]],
+          ["an in-window export on a complete page", [listing(TIP, [exportListed]), listing(HUMAN, [])]],
           ["the export in the first parent's history too",
             [listing(TIP, [oldExportListed]), listing(HUMAN, [gc(HUMAN, "Fix", "2026-11-11T20:00:00Z", [OLD_EXPORT]), oldExportListed])]],
           ["a first-parent listing cut short",
@@ -1320,18 +1325,60 @@ async function run() {
         for (const [what, routes] of unprovable) {
           serve([...routes, ...noOursFiles()]);
           const ev = await fetchHumanTouchedRefs(env, "en_ust", EZK, [pullMerge()], [], SHAPE1);
-          assert(ev.complete === true && ev.refs.includes("48:2") && ev.refs.includes("48:4") && ev.refs.includes("48:6")
-            && !asked.some((u) => u.includes(`${MERGE}.diff`)),
-            `#1502: ${what} credits the union of both parents' differences`);
+          assert(diffKept(ev), `#1502: ${what} keeps the first-parent diff answer`);
         }
       }
       {
-        // A parent file that cannot be read in the union is incomplete, never
-        // a retreat to the first-parent diff.
-        serve([[`raw/${EZK}?ref=${TIP}`, () => res({ ok: false })], listing(TIP, []), ...noOursFiles()]);
-        const ev = await fetchHumanTouchedRefs(env, "en_ust", EZK, [pullMerge()], [], SHAPE1);
-        assert(ev.complete === false && ev.reason === "parent_revision_fetch_failed",
-          "#1502: an unreadable parent file in the union fallback is incomplete");
+        // A pull request's merge: first parent = master, second = a feature
+        // branch cut after our export (so the export is in both histories).
+        // Master's side carries an in-window AI push at 48:6. The first-parent
+        // diff shows only the feature's edit (48:2), which is right: crediting
+        // 48:6 as human would let the AI text beat a later app edit (#540).
+        const PRM = "9e90000000000000000000000000000000000000";
+        const MTIP = "a170000000000000000000000000000000000000";
+        const FEAT = "fea7000000000000000000000000000000000000";
+        const mtipText = lines({ ...E, 7: "\\v 6 six by the AI" });
+        const prText = lines({ ...H, ...E, 7: "\\v 6 six by the AI" });
+        const prDiff = [...hdr, "@@ -4 +4 @@", "-\\v 2 two", "+\\v 2 two \\b fixed", ""].join("\n");
+        serve([
+          listing(FEAT, [gc(FEAT, "Fixes for \\b markers", "2026-11-11T21:00:00Z", [OLD_EXPORT]), oldExportListed]),
+          listing(MTIP, [gc(MTIP, "ULT: EZK 48:6 [pipeline]", "2026-11-12T08:00:00Z", [OLD_EXPORT], "bot@example.org"), oldExportListed]),
+          [`git/commits/${PRM}.diff`, () => res({ body: prDiff })],
+          raw(PRM, prText),
+          raw(MTIP, mtipText),
+        ]);
+        const pr = { sha: PRM, message: "Merge pull request 'fixes' (#12) from feature into master", authorEmail: "rich.mahn@unfoldingword.org",
+          parentSha: MTIP, allParentShas: [MTIP, FEAT] };
+        const ev = await fetchHumanTouchedRefs(env, "en_ust", EZK, [pr], [], SHAPE1);
+        assert(ev.complete === true && ev.refs.includes("48:2"), "#1502: a PR merge still credits the feature branch's edit");
+        assert(!ev.refs.includes("48:6"), "  ...and NOT master's in-window AI change (48:6)");
+        assert(asked.some((u) => u.includes(`${PRM}.diff`)), "  ...from the first-parent diff");
+      }
+      {
+        // A long-lived feature branch: master moved hundreds of verses since
+        // the branch was cut. Comparing the merge against the feature branch
+        // would claim every one of them and pass LINEAGE_REF_CAP (200); the
+        // first-parent diff claims only the feature's own edit.
+        const PRM = "9e91000000000000000000000000000000000000";
+        const MTIP = "a171000000000000000000000000000000000000";
+        const FEAT = "fea8000000000000000000000000000000000000";
+        const big = (feature) => {
+          const l = ["\\id EZK", "\\c 48"];
+          for (let v = 1; v <= 300; v++) l.push(v === 2 && feature ? "\\v 2 two fixed" : v >= 10 ? `\\v ${v} master ${v}` : `\\v ${v} v${v}`);
+          return l.join("\n") + "\n";
+        };
+        const prDiff = [...hdr, "@@ -4 +4 @@", "-\\v 2 v2", "+\\v 2 two fixed", ""].join("\n");
+        serve([
+          listing(FEAT, [gc(FEAT, "Fix", "2026-11-01T21:00:00Z", [BASE])]),
+          [`git/commits/${PRM}.diff`, () => res({ body: prDiff })],
+          raw(PRM, big(true)),
+          raw(MTIP, big(false)),
+        ]);
+        const pr = { sha: PRM, message: "Merge pull request 'old' (#13) from old into master", authorEmail: "rich.mahn@unfoldingword.org",
+          parentSha: MTIP, allParentShas: [MTIP, FEAT] };
+        const ev = await fetchHumanTouchedRefs(env, "en_ust", EZK, [pr], [], SHAPE1);
+        assert(ev.complete === true && ev.refs.includes("48:2") && ev.refs.length < 5,
+          `#1502: a long-lived feature branch's merge stays a complete, narrow answer (got ${ev.reason || ev.refs.length + " refs"})`);
       }
 
       // ── A merge byte-identical to our export (#1351 shape 2) ──────────────
