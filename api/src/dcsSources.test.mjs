@@ -14,8 +14,13 @@ import {
   fetchText,
   fileCommitSha,
   fileHeadCommit,
+  LANDING_LEDGER_WALK_MAX,
   listMasterCommitsSince,
 } from "./dcsSources.ts";
+import { DatabaseSync } from "node:sqlite";
+import { readFileSync, readdirSync } from "node:fs";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import { LINEAGE_REFINE_MAX_HUMAN_COMMITS } from "./masterLineage.ts";
 
 // A realistic-shaped full commit SHA (40 hex chars) — the only kind of `ref`
@@ -1736,6 +1741,219 @@ async function run() {
             listing(HUMAN, [gc(HUMAN, "Fix", "2026-11-11T21:00:00Z", [B]), bListed, oldHumanListed])]);
           const ev = await fetchHumanTouchedRefs(env, "en_ust", EZK, [pullMerge()], [], SHAPE1);
           assert(diffKept(ev), "#1506 item 2: a first parent holding the branch commit keeps the first-parent diff answer");
+        }
+      }
+
+      // ── #1510: the landing merge is NOT in the file's listing ─────────────
+      // The common shape of a merge-landed export: master did not change the
+      // file between the branch point and the landing, so the landing merge X
+      // equals the branch commit B for this file and Gitea leaves X out of
+      // the file's history (measured read-only on Door43 2026-12-02: en_tn
+      // tn_AMO.tsv listed from landing merge ee44b878 starts at the branch
+      // commit a98b1905). Proof that B reached master comes from the
+      // dcs_commits ledger: X, a pull-request landing of the same branch and
+      // book with B as its second parent, reached from the pull merge's
+      // second parent through recorded parent links. X is the comparison
+      // base, as when it is listed. Real SQLite through the real migrations.
+      {
+        const X = "3e31000000000000000000000000000000000000";
+        const B = "b4e2000000000000000000000000000000000000";
+        const P1 = "9101000000000000000000000000000000000000"; // master before the landing
+        const AIP = "a1d0000000000000000000000000000000000000"; // an AI push on master after the landing
+        const OTHER = "0708000000000000000000000000000000000000";
+        const BRANCH = "EZK-be-Grant_Ailie";
+        const AI6 = "\\v 6 six by the AI";
+        const landingMsg = `Merge pull request 'bible-editor: EZK ust → master' (#4802) from ${BRANCH} into master`;
+        const bListed = gc(B, `bible-editor export: EZK ust → ${BRANCH} (export-124)`, "2026-11-11T19:18:36Z", [OLD_HUMAN]);
+        const aiListed = (parent = X) => gc(AIP, "UST: EZK 48 [v6]", "2026-11-11T22:00:00Z", [parent], "bot@unfoldingword.org");
+        const t = (iso) => Math.floor(Date.parse(iso) / 1000);
+        const ledgerDb = (rows, { throws = false } = {}) => {
+          const d = new DatabaseSync(":memory:");
+          const dir = join(dirname(fileURLToPath(import.meta.url)), "..", "migrations");
+          for (const f of readdirSync(dir).filter((f) => f.endsWith(".sql")).sort()) d.exec(readFileSync(join(dir, f), "utf8"));
+          const ins = d.prepare(`INSERT INTO dcs_commits (repo, sha, parent_sha, committed_at, message, classification, parent_shas_json)
+            VALUES ('en_ust', ?, ?, ?, ?, 'human', ?)`);
+          for (const r of rows) ins.run(r.sha, r.parents?.[0] ?? null, r.at, r.message, r.parentsJson !== undefined ? r.parentsJson : JSON.stringify(r.parents));
+          return {
+            prepare(sql) {
+              return {
+                bind: (...args) => ({
+                  async all() {
+                    if (throws) throw new Error("D1 down");
+                    return { results: d.prepare(sql).all(...args) };
+                  },
+                }),
+              };
+            },
+          };
+        };
+        // Master, newest first: TIP (another book's export) → [AIP →] X → P1;
+        // X's second parent is B. Only the rows a walk from TIP should reach.
+        const ledgerRows = ({ x = {}, tipParents = [X], withAi = false, extra = [] } = {}) => [
+          { sha: TIP, parents: tipParents, at: t("2026-11-11T23:00:00Z"), message: "bible-editor: JER ust → master (#4803)" },
+          ...(withAi ? [{ sha: AIP, parents: [X], at: t("2026-11-11T22:00:00Z"), message: "UST: EZK 48 [v6]" }] : []),
+          { sha: X, parents: [P1, B], at: t("2026-11-11T20:00:00Z"), message: landingMsg, ...x },
+          { sha: P1, parents: [OLD_HUMAN], at: t("2026-11-11T19:00:00Z"), message: "bible-editor: ISA ust → master (#4801)" },
+          { sha: B, parents: [OLD_HUMAN], at: t("2026-11-11T19:18:36Z"), message: `bible-editor export: EZK ust → ${BRANCH} (export-124)` },
+          ...extra,
+        ];
+        const withDb = (rows, o) => ({ ...env, DB: ledgerDb(rows, o) });
+        // The refusal reason fetchHumanTouchedRefs logs for a pull merge it
+        // could not prove (console.log's second argument).
+        const withLineageReasons = async (fn) => {
+          const reasons = [];
+          const orig = console.log;
+          console.log = (...a) => {
+            if (typeof a[0] === "string" && a[0].startsWith("lineage: merge has no proven export before the window")) reasons.push(a[1]?.reason);
+            else orig(...a);
+          };
+          try {
+            return { value: await fn(), reasons };
+          } finally {
+            console.log = orig;
+          }
+        };
+        const xFiles = (aiOnMaster = false) => [
+          raw(MERGE, lines({ ...H, ...E, ...(aiOnMaster ? { 7: AI6 } : {}) })),
+          raw(X, lines(E)),
+          raw(AIP, lines({ ...E, 7: AI6 })),
+          ...noOursFiles(),
+        ];
+        {
+          serve([...xFiles(), listing(TIP, [bListed, oldHumanListed]), listing(HUMAN, [localHumanListed])]);
+          const ev = await fetchHumanTouchedRefs(withDb(ledgerRows()), "en_ust", EZK, [pullMerge()], [], SHAPE1);
+          assert(ev.complete === true && ev.refs.includes("48:2"),
+            `#1510: a pull merge over a merge-landed export whose landing merge is unlisted credits the editor's edit (48:2) (got ${ev.reason || ev.refs})`);
+          assert(!ev.refs.includes("48:4"), "  ...and not our export's verse (48:4)");
+          assert(asked.some((u) => u.includes(`raw/${EZK}?ref=${X}`)) && !asked.some((u) => u.includes(`${MERGE}.diff`)),
+            "  ...compared against the landing merge the ledger proved, without the first-parent diff");
+          assert(asked.length === 4, `  ...for the same four Door43 subrequests as #1502 (got ${asked.length})`);
+        }
+        {
+          // An AI push after the landing (its parent is X) is the base: its
+          // verse (48:6) is not credited.
+          serve([...xFiles(true), listing(TIP, [aiListed(), bListed, oldHumanListed]), listing(HUMAN, [localHumanListed])]);
+          const ev = await fetchHumanTouchedRefs(withDb(ledgerRows({ tipParents: [AIP], withAi: true })), "en_ust", EZK, [pullMerge()], [], SHAPE1);
+          assert(ev.complete === true && ev.refs.includes("48:2") && !ev.refs.includes("48:4") && !ev.refs.includes("48:6"),
+            `#1510: with an AI push after the unlisted landing, only the editor's edit is credited (got ${ev.reason || ev.refs})`);
+          assert(asked.some((u) => u.includes(`raw/${EZK}?ref=${AIP}`)), "  ...compared against the AI push");
+        }
+        // Every doubt keeps the first-parent diff, as on main.
+        const LONE = "1010000000000000000000000000000000000000";
+        const refused = [
+          ["no ledger (no DB binding)", env],
+          ["a ledger read that throws", withDb(ledgerRows(), { throws: true })],
+          ["a ledger without the landing merge", withDb(ledgerRows({ tipParents: [P1] }).filter((r) => r.sha !== X))],
+          // The landing merge exists, but the pull merge's second parent does
+          // not reach it (master's side never held it; B arrived some other way).
+          ["a landing merge the second parent does not reach", withDb(ledgerRows({ tipParents: [P1] }))],
+          ["a walk broken by a parent list never recorded", withDb(ledgerRows({ extra: [] }).map((r) => (r.sha === TIP ? { ...r, parentsJson: null } : r)))],
+          ["a landing merge with no recorded parents", withDb(ledgerRows({ x: { parentsJson: null } }))],
+          ["a landing merge with a malformed parent list", withDb(ledgerRows({ x: { parentsJson: JSON.stringify([P1, 7]) } }))],
+          ["a landing merge with the branch commit as its FIRST parent", withDb(ledgerRows({ x: { parents: [B, P1] } }))],
+          ["a landing merge with three parents", withDb(ledgerRows({ x: { parents: [P1, B, OTHER] } }))],
+          ["a landing merge whose second parent is not the branch commit (branch updated from master)", withDb(ledgerRows({ x: { parents: [P1, OTHER] } }))],
+          ["a landing merge from a different branch",
+            withDb(ledgerRows({ x: { message: "Merge pull request 'bible-editor: EZK ust → master' (#4802) from EZK-be-Someone into master" } }))],
+          ["a landing merge of another book's export",
+            withDb(ledgerRows({ x: { message: `Merge pull request 'bible-editor: JER ust → master' (#4802) from ${BRANCH} into master` } }))],
+          ["a fork pull request's landing merge",
+            withDb(ledgerRows({ x: { message: `Merge pull request 'bible-editor: EZK ust → master' (#4802) from someone:${BRANCH} into master` } }))],
+          ["a landing merge inside the window", withDb(ledgerRows({ x: { at: t("2026-11-12T08:00:00Z") } }).map((r) => (r.sha === TIP ? { ...r, at: t("2026-11-12T09:00:00Z") } : r)))],
+          ["two landing merges of the same branch commit",
+            withDb(ledgerRows({ tipParents: [OTHER, X], extra: [{ sha: OTHER, parents: [LONE, B], at: t("2026-11-11T20:30:00Z"), message: landingMsg }] }))],
+        ];
+        refused.push(
+          // Review round 1: a row on the walk whose parent list holds a
+          // non-text or non-sha entry ends its line of the walk, as
+          // wellFormedParentsSql would not trust it either. X is reached only
+          // through TIP here.
+          ["a walk through a parent list with a non-text entry",
+            withDb(ledgerRows().map((r) => (r.sha === TIP ? { ...r, parentsJson: JSON.stringify([X, 7]) } : r)))],
+          ["a walk through a parent list with an entry that is not a sha",
+            withDb(ledgerRows().map((r) => (r.sha === TIP ? { ...r, parentsJson: JSON.stringify([X, "zz"]) } : r)))],
+          ["a walk through a parent list that is not an array",
+            withDb(ledgerRows().map((r) => (r.sha === TIP ? { ...r, parentsJson: JSON.stringify({ a: X }) } : r)))],
+          ["a walk through a parent list that is not JSON",
+            withDb(ledgerRows().map((r) => (r.sha === TIP ? { ...r, parentsJson: `[${X}` } : r)))],
+        );
+        const expectedReason = {
+          "no ledger (no DB binding)": "export_not_on_master_ledger_unavailable",
+          "a ledger read that throws": "export_not_on_master_ledger_read_failed",
+          "a landing merge inside the window": "export_in_window",
+          "two landing merges of the same branch commit": "export_not_on_master_ledger_landing_ambiguous",
+        };
+        for (const [what, e] of refused) {
+          serve([...xFiles(), listing(TIP, [bListed, oldHumanListed]), listing(HUMAN, [localHumanListed])]);
+          const { value: ev, reasons } = await withLineageReasons(() => fetchHumanTouchedRefs(e, "en_ust", EZK, [pullMerge()], [], SHAPE1));
+          const want = expectedReason[what] ?? "export_not_on_master_ledger_landing_not_found";
+          assert(diffKept(ev) && !asked.some((u) => u.includes(`raw/${EZK}?ref=${X}`)) && reasons.includes(want),
+            `#1510: ${what} keeps the first-parent diff answer (${want}; got ${reasons.join(",")})`);
+        }
+        {
+          // The ledger walk stops at LANDING_LEDGER_WALK_MAX commits: a
+          // landing merge further back is not proven.
+          const filler = [];
+          let prev = X;
+          for (let i = 0; i < LANDING_LEDGER_WALK_MAX + 5; i++) {
+            const sha = `f${String(i).padStart(39, "0")}`;
+            filler.push({ sha, parents: [prev], at: t("2026-11-11T21:00:00Z") + i, message: "UST: other book" });
+            prev = sha;
+          }
+          serve([...xFiles(), listing(TIP, [bListed, oldHumanListed]), listing(HUMAN, [localHumanListed])]);
+          const { value: ev, reasons } = await withLineageReasons(() =>
+            fetchHumanTouchedRefs(withDb(ledgerRows({ tipParents: [prev], extra: filler })), "en_ust", EZK, [pullMerge()], [], SHAPE1));
+          assert(diffKept(ev) && reasons.includes("export_not_on_master_ledger_walk_capped"),
+            "#1510: a landing merge past the ledger walk's cap keeps the first-parent diff answer");
+        }
+        {
+          // An AI push above B whose parent is B (not the landing merge) does
+          // not hold master's side: the base chain refuses.
+          serve([...xFiles(true), listing(TIP, [aiListed(B), bListed, oldHumanListed]), listing(HUMAN, [localHumanListed])]);
+          const { value: ev, reasons } = await withLineageReasons(() =>
+            fetchHumanTouchedRefs(withDb(ledgerRows({ tipParents: [AIP], withAi: true })), "en_ust", EZK, [pullMerge()], [], SHAPE1));
+          assert(ev.complete === true && ev.refs.includes("48:4") && asked.some((u) => u.includes(`${MERGE}.diff`))
+            && reasons.includes("base_not_proven_to_hold_export"),
+            "#1510: an AI push whose parent is the branch commit keeps the first-parent diff answer");
+        }
+        {
+          // The first parent holds the branch commit (the editor merged the
+          // export branch itself): refuse, as for a listed landing.
+          serve([...xFiles(), listing(TIP, [bListed, oldHumanListed]),
+            listing(HUMAN, [gc(HUMAN, "Fix", "2026-11-11T21:00:00Z", [B]), bListed, oldHumanListed])]);
+          const { value: ev, reasons } = await withLineageReasons(() =>
+            fetchHumanTouchedRefs(withDb(ledgerRows()), "en_ust", EZK, [pullMerge()], [], SHAPE1));
+          assert(diffKept(ev) && reasons.includes("export_in_first_parent"),
+            "#1510: a first parent holding the branch commit keeps the first-parent diff answer");
+        }
+        {
+          // The landing merge IS listed, but its listed row does not prove it
+          // (a malformed parent list): the ledger's good row does not
+          // override the listing's doubt.
+          const xBad = { ...gc(X, landingMsg, "2026-11-11T20:00:00Z", [P1, B], "rich.mahn@unfoldingword.org"),
+            parents: [{ sha: P1 }, { sha: B }, null] };
+          serve([...xFiles(), listing(TIP, [xBad, bListed, oldHumanListed]), listing(HUMAN, [localHumanListed])]);
+          const { value: ev, reasons } = await withLineageReasons(() =>
+            fetchHumanTouchedRefs(withDb(ledgerRows()), "en_ust", EZK, [pullMerge()], [], SHAPE1));
+          assert(diffKept(ev) && reasons.includes("landing_listed_unproven"),
+            "#1510: a listed landing merge its own row does not prove keeps the first-parent diff answer");
+        }
+        {
+          // Review round 1 (F2): a listed row dated between the branch commit
+          // and the landing merge (an AI push on master before the landing,
+          // CM). The proven landing merge is spliced in date order ABOVE it,
+          // so it is the base and CM sits below it: CM is in the landing
+          // merge's tree, which the comparison reads, so CM's verse (48:6) is
+          // not credited, and neither is our export's (48:4).
+          const CM = "a1c1000000000000000000000000000000000000";
+          const cmListed = gc(CM, "UST: EZK 48 [v6]", "2026-11-11T19:30:00Z", [P1], "bot@unfoldingword.org");
+          serve([raw(MERGE, lines({ ...H, ...E, 7: AI6 })), raw(X, lines({ ...E, 7: AI6 })), ...noOursFiles(),
+            listing(TIP, [cmListed, bListed, oldHumanListed]), listing(HUMAN, [localHumanListed])]);
+          const ev = await fetchHumanTouchedRefs(withDb(ledgerRows()), "en_ust", EZK, [pullMerge()], [], SHAPE1);
+          assert(ev.complete === true && ev.refs.includes("48:2") && !ev.refs.includes("48:4") && !ev.refs.includes("48:6"),
+            `#1510: a listed row dated between the branch commit and the landing merge sits below the spliced landing (got ${ev.reason || ev.refs})`);
+          assert(asked.some((u) => u.includes(`raw/${EZK}?ref=${X}`)) && !asked.some((u) => u.includes(`raw/${EZK}?ref=${CM}`)),
+            "  ...and the landing merge, not that row, is the comparison base");
         }
       }
 

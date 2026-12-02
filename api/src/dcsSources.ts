@@ -871,8 +871,22 @@ async function exportBeforeWindowForMerge(
   // (landingMergeAbove). That merge is then the export: master's own commit,
   // whose tree holds the branch commit and master's side up to it.
   if (!MASTER_EXPORT_SUBJECT.test(subjectLine(side.commits[at].message))) {
-    const landing = landingMergeAbove(side.commits, at);
-    if (landing < 0) return { sha: null, reason: "export_not_on_master" };
+    let landing = landingMergeAbove(side.commits, at);
+    if (landing < 0) {
+      // #1510: the landing merge is usually not in this file's listing (it
+      // equals the branch commit for this file). Prove it from the
+      // dcs_commits ledger instead, and put it where the listing would have:
+      // in date order above the branch commit, so every check below runs on
+      // it exactly as on a listed one.
+      const proven = await ledgerLandingMerge(env, repo, second, side.commits[at]);
+      if (!proven.row) return { sha: null, reason: `export_not_on_master_${proven.reason}` };
+      // Listed, yet not proven by its listed row: the two answers disagree.
+      if (side.commits.some((x) => x.sha.toLowerCase() === proven.row!.sha)) return { sha: null, reason: "landing_listed_unproven" };
+      const landedAt = Date.parse(proven.row.committerDate ?? "");
+      landing = side.commits.findIndex((x, i) => i >= at || Date.parse(x.committerDate ?? "") <= landedAt);
+      side.commits.splice(landing, 0, proven.row);
+      at++;
+    }
     exportShas.add(side.commits[at].sha.toLowerCase());
     at = landing;
   }
@@ -1048,6 +1062,128 @@ async function exportBeforeWindowForMerge(
 // listings; the worst case adds one page per parent, two subrequests per
 // merge, LINEAGE_REFINE_MAX_HUMAN_COMMITS merges per file.
 const LINEAGE_MERGE_LISTING_MAX_PAGES = 2;
+
+// #1510: how many master commits the ledger walk from a pull merge's second
+// parent may visit looking for the landing merge. The walk follows every
+// recorded parent, newer than the branch commit, inside one D1 query; a walk
+// that reaches the cap proves nothing.
+export const LANDING_LEDGER_WALK_MAX = 3000;
+
+// Every ancestor of ?2 in the ledger whose own commit is no older than ?3
+// (the branch commit's committer date), following every recorded parent,
+// at most ?4 of them; then the pull-request merges among them, plus one row
+// counting the walk. A row with no recorded or malformed parents ends its
+// line of the walk. The ledger is repo-scoped and holds every commit on
+// master, merges and merged branches included (migration 0059), with every
+// parent since migration 0078.
+// A ledger row's parent list when every entry is a full lower-case sha in a
+// JSON array, else '[]', so a row with any doubtful entry ends its line of the
+// walk instead of being followed through its good entries. The same trust
+// rule as dcsCommitPoll.ts's wellFormedParentsSql (which this module cannot
+// import: dcsCommitPoll imports it) plus the 40-hex check; nested CASEs keep
+// json_type/json_each away from text that is not valid JSON or not an array.
+const LEDGER_TRUSTED_PARENTS_SQL = `(CASE WHEN c.parent_shas_json IS NOT NULL AND json_valid(c.parent_shas_json) THEN
+      CASE WHEN json_type(c.parent_shas_json) = 'array' THEN
+        CASE WHEN NOT EXISTS (SELECT 1 FROM json_each(c.parent_shas_json) bad
+                               WHERE bad.type != 'text' OR length(bad.value) != 40 OR bad.value GLOB '*[^0-9a-f]*')
+             THEN c.parent_shas_json ELSE '[]' END
+      ELSE '[]' END
+    ELSE '[]' END)`;
+
+const LANDING_LEDGER_SQL = `WITH RECURSIVE anc(sha) AS (
+  SELECT ?2
+  UNION
+  SELECT j.value
+    FROM anc
+    JOIN dcs_commits c ON c.repo = ?1 AND c.sha = anc.sha
+    JOIN json_each(${LEDGER_TRUSTED_PARENTS_SQL}) j
+   WHERE c.committed_at >= ?3
+   LIMIT ?4
+)
+SELECT c.sha AS sha, c.message AS message, c.parent_shas_json AS parent_shas_json, c.committed_at AS committed_at,
+       NULL AS visited
+  FROM dcs_commits c
+ WHERE c.repo = ?1 AND c.sha IN (SELECT sha FROM anc) AND c.message LIKE 'Merge pull request %'
+UNION ALL
+SELECT NULL, NULL, NULL, NULL, (SELECT COUNT(*) FROM anc)`;
+
+interface LandingLedgerRow {
+  sha: string | null;
+  message: string | null;
+  parent_shas_json: string | null;
+  committed_at: number | null;
+  visited: number | null;
+}
+
+// #1510: the merge that landed our export branch commit `branchRow` on
+// master, proven from the dcs_commits ledger rather than from the file's
+// listing (which leaves the merge out when it equals the branch commit for
+// this file). All of: a pull-request merge into master of the same branch and
+// the same book and resource (LANDING_MERGE_SUBJECT), a recorded parent list
+// of exactly two full shas whose SECOND is the branch commit, and reached
+// from the pull merge's second parent `second` through recorded parents, so
+// master's side really holds it (a merge of the export branch made anywhere
+// else proves nothing). Exactly one such merge, or none. Any doubt (no ledger
+// binding, a failed read, a capped walk, a gap in recorded parents) is none,
+// which keeps the first-parent diff. One D1 query, no Door43 request.
+// Not covered: a branch updated from master before it merged (the landing
+// merge's second parent is then the update merge) and a fork's pull request
+// (`from owner:branch`); both refuse.
+async function ledgerLandingMerge(
+  env: Env,
+  repo: string,
+  second: string,
+  branchRow: MasterCommit,
+): Promise<{ row: MasterCommit | null; reason: string }> {
+  const branchCommit = BRANCH_EXPORT_SUBJECT.exec(subjectLine(branchRow.message));
+  if (!branchCommit) return { row: null, reason: "not_a_branch_export" };
+  const [, what, branch] = branchCommit;
+  const branchSha = branchRow.sha.toLowerCase();
+  const branchTime = Date.parse(branchRow.committerDate ?? "");
+  if (!FULL_SHA_RE.test(branchSha) || !Number.isFinite(branchTime)) return { row: null, reason: "branch_commit_unusable" };
+  const db = (env as { DB?: Env["DB"] }).DB;
+  if (!db) return { row: null, reason: "ledger_unavailable" };
+  let rows: LandingLedgerRow[];
+  try {
+    const res = await db
+      .prepare(LANDING_LEDGER_SQL)
+      .bind(repo, second.toLowerCase(), Math.floor(branchTime / 1000), LANDING_LEDGER_WALK_MAX)
+      .all<LandingLedgerRow>();
+    rows = res.results ?? [];
+  } catch {
+    return { row: null, reason: "ledger_read_failed" };
+  }
+  const visited = rows.find((r) => r.sha == null)?.visited;
+  if (typeof visited !== "number" || visited >= LANDING_LEDGER_WALK_MAX) return { row: null, reason: "ledger_walk_capped" };
+  const found: MasterCommit[] = [];
+  for (const r of rows) {
+    if (r.sha == null) continue;
+    const m = LANDING_MERGE_SUBJECT.exec(subjectLine(r.message));
+    if (!m || m[2] !== what || m[3] !== branch) continue;
+    let parents: unknown;
+    try {
+      parents = JSON.parse(r.parent_shas_json ?? "null");
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(parents) || parents.length !== 2) continue;
+    if (!parents.every((p) => typeof p === "string" && FULL_SHA_RE.test(p.toLowerCase()))) continue;
+    if ((parents[1] as string).toLowerCase() !== branchSha) continue;
+    if (typeof r.committed_at !== "number" || !Number.isFinite(r.committed_at)) continue;
+    found.push({
+      sha: r.sha.toLowerCase(),
+      message: r.message,
+      authorEmail: null,
+      committerDate: new Date(r.committed_at * 1000).toISOString(),
+      parentSha: (parents[0] as string).toLowerCase(),
+      allParentShas: (parents as string[]).map((p) => p.toLowerCase()),
+      parentsCheck: "complete",
+    });
+  }
+  if (found.length === 0) return { row: null, reason: "ledger_landing_not_found" };
+  if (found.length > 1) return { row: null, reason: "ledger_landing_ambiguous" };
+  return { row: found[0], reason: "" };
+}
 
 function subjectLine(message: string | null | undefined): string {
   return (message ?? "").split("\n", 1)[0].trim();
