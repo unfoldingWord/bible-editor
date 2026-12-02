@@ -365,8 +365,10 @@ export class ExportWorkflow extends WorkflowEntrypoint<Env, ExportParams> {
         },
       }),
     );
+    let result: Awaited<ReturnType<ExportWorkflow["runCore"]>>;
+    let ledgerWritten: boolean;
     try {
-      const result = await this.runCore(event, step, instanceId, observedAt, workflowRunId);
+      result = await this.runCore(event, step, instanceId, observedAt, workflowRunId);
       const counts = this.ledgerCounts(result.results);
       // A reimport-only self-heal run produces no export results, so its per-book
       // sync failures are caught inside runCore and surfaced only via this
@@ -376,7 +378,8 @@ export class ExportWorkflow extends WorkflowEntrypoint<Env, ExportParams> {
       // #1500: a run that skipped its export phase (locked-books failed) is
       // never a clean "completed", even with zero failed items.
       const exportSkipped = result.exportSkipped ?? null;
-      await step.do("ledger-run-completed", async () =>
+      const r = result;
+      ledgerWritten = await step.do("ledger-run-completed", async () =>
         appendSyncRunEvent(this.env, {
           runId: workflowRunId,
           eventKey: syncRunEventKey(workflowRunId, "run_completed"),
@@ -385,13 +388,12 @@ export class ExportWorkflow extends WorkflowEntrypoint<Env, ExportParams> {
           status: failureCount || exportSkipped ? "completed_with_failures" : "completed",
           details: {
             ...counts,
-            reimport: result.reimport,
-            totalSteps: result.totalSteps,
+            reimport: r.reimport,
+            totalSteps: r.totalSteps,
             ...(exportSkipped ? { exportSkipped } : {}),
           },
         }),
       );
-      return result;
     } catch (error) {
       await step.do("ledger-run-completed", async () =>
         appendSyncRunEvent(this.env, {
@@ -405,6 +407,16 @@ export class ExportWorkflow extends WorkflowEntrypoint<Env, ExportParams> {
       );
       throw error;
     }
+    // #1500: over the per-invocation request cap every D1 write in this run
+    // fails quietly (appendSyncRunEvent returns false), so a run that cannot
+    // record its own end must not finish as `complete`: the poll cron's
+    // detector (nightlyRunWatch.ts) acts only on an errored/terminated
+    // instance with run_started and no run_completed. Thrown outside the try
+    // above so its catch does not attempt a second ledger step.
+    if (!ledgerWritten) {
+      throw new Error(`run_completed ledger write failed for ${workflowRunId}; the run may have hit the request cap`);
+    }
+    return result;
   }
 
   // One (book, resource) export as its own retried step. A failure after the
