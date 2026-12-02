@@ -1262,6 +1262,16 @@ async function run() {
         assert(ev.refs.includes("48:4") && !asked.some((u) => u.includes("commits?sha=")),
           "#1351: without a window bound no listing is made and the first-parent diff stands");
       }
+      {
+        // #1506 item 4: a merge whose parent list came back malformed (an
+        // entry may have been dropped) is not a proven two-parent merge here
+        // either, as on the #1502 path: no listing, first-parent diff.
+        serve([...files(), listing(TIP, [exportListed]), listing(HUMAN, [humanListed])]);
+        const ev = await fetchHumanTouchedRefs(env, "en_ust", EZK, [{ ...ancestorMerge(), parentsCheck: "malformed" }], OURS, SHAPE1);
+        assert(ev.complete === true && ev.refs.includes("48:4") && asked.some((u) => u.includes(`${MERGE}.diff`))
+          && !asked.some((u) => u.includes("commits?sha=")),
+          "#1351: a merge with a malformed parent list keeps the first-parent diff answer (#1506)");
+      }
 
       // ── No export of ours in the window at all (#1502) ──────────────────
       // `git pull` on a local branch makes "Merge branch 'master'" with the
