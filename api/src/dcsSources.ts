@@ -1001,7 +1001,9 @@ export async function fetchHumanTouchedRefs(
       ? c.allParentShas.map((p) => (typeof p === "string" ? p.toLowerCase() : ""))
       : [];
     let exportParents = parentShas.length > 1 ? parentShas.filter((p) => ours.has(p)) : [];
-    if (exportParents.length === 0 && parentShas.length === 2 && ours.size > 0 && sinceTime != null) {
+    // A malformed parent list (parentsCheck) proves no two-parent shape here
+    // either, as on the #1502 path below (#1506 item 4).
+    if (exportParents.length === 0 && parentShas.length === 2 && ours.size > 0 && sinceTime != null && c.parentsCheck !== "malformed") {
       const ancestor = await exportAncestorForMerge(env, repo, path, parentShas, ours, humanShas, sinceTime);
       if (ancestor.sha) {
         exportParents = [ancestor.sha];
