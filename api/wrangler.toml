@@ -111,6 +111,21 @@ name = "bible-editor-api"
 # contributor who isn't a member of unfoldingWord.
 account_id = "5a3ffd86280d3ed086be76d955829242"
 
+# Issue #1500: on 2026-12-01 the nightly Workflow died with "Too many API
+# requests by single Worker invocation" after about 1,080 D1 calls, when a
+# Door43 bulk change made the import write ~48.7k rows. Cloudflare's Workflows
+# limits page says subrequests per Workflow instance default to 10,000 on
+# Workers Paid and can be raised to 10 million with `limits.subrequests`; the
+# Workers limits page says subrequests to internal services (D1, R2, KV)
+# "match the configured limit". But the D1 limits page still lists 1,000
+# queries per invocation, and the run died near that, so whether this raises
+# the counter that was actually hit is unproven until a heavy night after a
+# deploy. 50,000 is ~45x that night's load, far short of 10M, and it applies
+# to every invocation of this Worker. Production only: the dev worker keeps
+# the default. Limits apply only on the Standard usage model.
+[env.production.limits]
+subrequests = 50000
+
 [env.production.assets]
 directory = "../web/dist"
 binding = "ASSETS"
