@@ -1263,6 +1263,65 @@ async function run() {
           "#1351: without a window bound no listing is made and the first-parent diff stands");
       }
 
+      // ── No export of ours in the window at all (#1502) ──────────────────
+      // `git pull` on a local branch makes "Merge branch 'master'" with the
+      // human's own branch as the FIRST parent and master (holding our export,
+      // which landed BEFORE the window) as the second. The merge's `.diff` is
+      // against the human's branch, so it shows only our export's change
+      // (48:4) and hides the human's own edit (48:2), whose commit predates
+      // the window and so is not listed on its own. The window has no `ours`
+      // commit, so #1351's check never ran.
+      const OLD_EXPORT = "0ec0000000000000000000000000000000000000";
+      const OLD_HUMAN = "01d0000000000000000000000000000000000000";
+      const oldExportListed = gc(OLD_EXPORT, "bible-editor: EZK ust → master (#4800)", "2026-11-11T19:18:36Z", [OLD_HUMAN]);
+      // A human commit older than the export (in its render): not a reason to refuse.
+      const oldHumanListed = gc(OLD_HUMAN, "Older fix", "2026-11-10T08:00:00Z", [BASE], "someone@example.org");
+      // The human's local commit, made before our export and pushed later.
+      const localHumanListed = gc(HUMAN, "Fixes for \\b markers", "2026-11-11T10:00:00Z", [BASE], "rich.mahn@unfoldingword.org");
+      const pullMerge = () => mergeCommit([HUMAN, TIP]);
+      const noOursFiles = () => [...files(), raw(OLD_EXPORT, EXPORT_TEXT), raw(TIP, EXPORT_TEXT)];
+      {
+        serve([...noOursFiles(), listing(TIP, [oldExportListed, oldHumanListed]), listing(HUMAN, [localHumanListed])]);
+        const ev = await fetchHumanTouchedRefs(env, "en_ust", EZK, [pullMerge()], [], SHAPE1);
+        assert(ev.complete === true && ev.refs.includes("48:2"),
+          `#1502: a pull merge with our export before the window credits the human's own edit (48:2) [got ${ev.complete}: ${ev.refs}]`);
+        assert(!ev.refs.includes("48:4"), "  ...and not our export's verse (48:4)");
+        assert(!asked.some((u) => u.includes(`${MERGE}.diff`)), "  ...without the first-parent diff");
+        assert(asked.length === 4, "  ...for four subrequests: two parent listings, the merge's file, our export's file");
+      }
+      {
+        // Every case where that export cannot be proven credits the union of
+        // the merge's differences from each parent: a superset holding 48:2.
+        const H3 = "4a3d000000000000000000000000000000000000";
+        const unprovable = [
+          ["no export in the second parent's history",
+            [listing(TIP, [gc(TIP, "Fixes markers", "2026-11-12T09:00:00Z", [BASE], "someone@example.org")])]],
+          ["a failed second-parent listing", [[`commits?sha=${TIP}&path=`, () => res({ ok: false })]]],
+          ["the export in the first parent's history too",
+            [listing(TIP, [oldExportListed]), listing(HUMAN, [gc(HUMAN, "Fix", "2026-11-11T20:00:00Z", [OLD_EXPORT]), oldExportListed])]],
+          ["a first-parent listing cut short",
+            [listing(TIP, [oldExportListed]), listing(HUMAN, [localHumanListed], { hasMore: true })]],
+          ["an unlisted human commit in the window below the export",
+            [listing(TIP, [oldExportListed, gc(H3, "Fixes a typo", "2026-11-12T10:00:00Z", [BASE], "someone@example.org")]),
+              listing(HUMAN, [localHumanListed])]],
+        ];
+        for (const [what, routes] of unprovable) {
+          serve([...routes, ...noOursFiles()]);
+          const ev = await fetchHumanTouchedRefs(env, "en_ust", EZK, [pullMerge()], [], SHAPE1);
+          assert(ev.complete === true && ev.refs.includes("48:2") && ev.refs.includes("48:4") && ev.refs.includes("48:6")
+            && !asked.some((u) => u.includes(`${MERGE}.diff`)),
+            `#1502: ${what} credits the union of both parents' differences`);
+        }
+      }
+      {
+        // A parent file that cannot be read in the union is incomplete, never
+        // a retreat to the first-parent diff.
+        serve([[`raw/${EZK}?ref=${TIP}`, () => res({ ok: false })], listing(TIP, []), ...noOursFiles()]);
+        const ev = await fetchHumanTouchedRefs(env, "en_ust", EZK, [pullMerge()], [], SHAPE1);
+        assert(ev.complete === false && ev.reason === "parent_revision_fetch_failed",
+          "#1502: an unreadable parent file in the union fallback is incomplete");
+      }
+
       // ── A merge byte-identical to our export (#1351 shape 2) ──────────────
       // Measured read-only on Door43 2026-11-13: Gitea lists a merge's `files`
       // against its FIRST parent (en_ust 245ed073: the human side touched
