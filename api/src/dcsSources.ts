@@ -495,9 +495,13 @@ export async function listMasterCommitsSince(
   repo: string,
   path: string | null,
   sinceSha: string | null,
-  opts: { pageLimit?: number; sinceTime?: number | null; files?: boolean; timeoutMs?: number; fromSha?: string } = {},
+  opts: { pageLimit?: number; sinceTime?: number | null; files?: boolean; timeoutMs?: number; fromSha?: string; startPage?: number } = {},
 ): Promise<MasterCommitPage> {
   const pageLimit = opts.pageLimit ?? 5;
+  // #1506 item 3: resume an unbounded listing (sinceTime 0) at a later page,
+  // so reading one more page costs one fetch. Only meaningful from a fixed
+  // `fromSha`, whose history cannot shift between reads.
+  const startPage = opts.startPage ?? 1;
   // The watermark bound, in unix seconds. When present it REPLACES the sha as
   // the boundary (see "WHICH BOUNDARY" above): a sha bound can sit newer than the
   // ancestor and cut the range short, and the range is what has to be right.
@@ -521,7 +525,7 @@ export async function listMasterCommitsSince(
   const walkFrom = opts.fromSha ?? "master";
 
   const out: MasterCommit[] = [];
-  for (let page = 1; page <= pageLimit; page++) {
+  for (let page = startPage; page < startPage + pageLimit; page++) {
     const url =
       `${base}/api/v1/repos/${DCS_OWNER}/${encodeURIComponent(repo)}` +
       `/commits?sha=${encodeURIComponent(walkFrom)}` +
@@ -820,7 +824,8 @@ async function exportAncestorForMerge(
 // pushes as human (adopt_conflict lets AI text beat a later app edit, against
 // #540) and a long feature branch blows LINEAGE_REF_CAP.
 //
-// Both parent listings are path-scoped, unbounded, one page. Like the
+// Both parent listings are path-scoped, unbounded, one page (since #1506
+// item 3, up to LINEAGE_MERGE_LISTING_MAX_PAGES when the walk needs it). Like the
 // window's own walk (listMasterCommitsSince under a time bound), this relies
 // on Gitea listing a file's history newest-first by committer date: a commit
 // whose committer date is older than its own parent's (clock skew, a
@@ -851,19 +856,30 @@ async function exportBeforeWindowForMerge(
   if (side.incomplete && side.incompleteReason !== "page_cap") {
     return { sha: null, reason: `second_parent_listing_${side.incompleteReason}` };
   }
-  const at = side.commits.findIndex((x) => classifyMasterCommit(x).kind === "ours");
+  let at = side.commits.findIndex((x) => classifyMasterCommit(x).kind === "ours");
   if (at < 0) return { sha: null, reason: "no_export_in_second_parent" };
-  const exportCommit = side.commits[at];
-  const exportSha = exportCommit.sha.toLowerCase();
-  if (!FULL_SHA_RE.test(exportSha)) return { sha: null, reason: "export_sha_unusable" };
+  // Commits the first parent must not hold: our export, and (#1506 item 2)
+  // the branch commit a landing merge brought to master.
+  const exportShas = new Set<string>();
   // Only the squash merge of our export PR into master ("bible-editor: EZK
   // ust → master (#4886)") is known to have landed on master. The branch
   // commit ("bible-editor export: EZK ust → EZK-be-… (export-…)") may never
   // have: a PR merge of that branch into master would then "prove" it here
   // and credit every master-side change since the branch point (#540).
-  if (!MASTER_EXPORT_SUBJECT.test((exportCommit.message ?? "").split("\n", 1)[0].trim())) {
-    return { sha: null, reason: "export_not_on_master" };
+  // #1506 item 2: unless this page also lists Gitea's merge commit landing
+  // that branch on master, with the branch commit as its real second parent
+  // (landingMergeAbove). That merge is then the export: master's own commit,
+  // whose tree holds the branch commit and master's side up to it.
+  if (!MASTER_EXPORT_SUBJECT.test(subjectLine(side.commits[at].message))) {
+    const landing = landingMergeAbove(side.commits, at);
+    if (landing < 0) return { sha: null, reason: "export_not_on_master" };
+    exportShas.add(side.commits[at].sha.toLowerCase());
+    at = landing;
   }
+  const exportCommit = side.commits[at];
+  const exportSha = exportCommit.sha.toLowerCase();
+  if (!FULL_SHA_RE.test(exportSha)) return { sha: null, reason: "export_sha_unusable" };
+  exportShas.add(exportSha);
   // The export must predate the window. One that landed inside it could sit
   // above an in-window commit on a page this listing never read.
   const exportLanded = Date.parse(exportCommit.committerDate ?? "");
@@ -923,12 +939,17 @@ async function exportBeforeWindowForMerge(
   // landed before the window are older than the window the caller already
   // confirmed; our export, which predates the window, proves the page
   // reached past it.
-  for (const below of side.commits.slice(baseAt + 1)) {
-    const landed = Date.parse(below.committerDate ?? "");
-    if (!Number.isFinite(landed)) return { sha: null, reason: "below_base_time_unknown" };
-    if (Math.floor(landed / 1000) < sinceTime) continue;
-    if (!listedHuman(below)) return { sha: null, reason: "unlisted_in_window_below_base" };
-  }
+  const belowBase = (rows: MasterCommit[]): string | null => {
+    for (const below of rows) {
+      const landed = Date.parse(below.committerDate ?? "");
+      if (!Number.isFinite(landed)) return "below_base_time_unknown";
+      if (Math.floor(landed / 1000) < sinceTime) continue;
+      if (!listedHuman(below)) return "unlisted_in_window_below_base";
+    }
+    return null;
+  };
+  const belowRefusal = belowBase(side.commits.slice(baseAt + 1));
+  if (belowRefusal) return { sha: null, reason: belowRefusal };
   // The first parent's side. Walk its listing down to the first commit the
   // second parent's listing also holds (where the two sides of this file's
   // history meet). Every commit above that point is on the first parent's
@@ -937,28 +958,136 @@ async function exportBeforeWindowForMerge(
   // parent at all. The meeting point must lie BELOW the export: a meeting at
   // or above it means the first parent already holds the export. A page that
   // ends before the meeting point proves nothing about what lies below.
+  const sideRows = [...side.commits];
   const otherSide = new Map<string, number>();
-  side.commits.forEach((x, i) => otherSide.set(x.sha.toLowerCase(), i));
+  sideRows.forEach((x, i) => otherSide.set(x.sha.toLowerCase(), i));
   const mine = await listMasterCommitsSince(env, repo, path, null, { ...opts, fromSha: first });
   if (mine.incomplete && mine.incompleteReason !== "page_cap") {
     return { sha: null, reason: `first_parent_listing_${mine.incompleteReason}` };
   }
-  let met = false;
-  for (const c of mine.commits) {
-    const s = c.sha.toLowerCase();
-    if (s === exportSha) return { sha: null, reason: "export_in_first_parent" };
-    const i = otherSide.get(s);
-    if (i !== undefined) {
-      if (i <= at) return { sha: null, reason: "first_parent_meets_above_export" };
-      met = true;
-      break;
+  const mineRows = [...mine.commits];
+  // #1506 item 3: a branch cut more than a page of this file's history ago.
+  // The walk then reaches shared history the second parent's page does not
+  // hold (a non-human row it cannot place, or the page's end with no
+  // meeting). Only on that path, read one more page of a listing that was
+  // cut short and walk again, up to LINEAGE_MERGE_LISTING_MAX_PAGES each:
+  // the second parent's first (the meeting point is usually deep there),
+  // then the first parent's (a long branch of its own). Extra rows of the
+  // second parent are older than its first page, so they lie below the
+  // base and pass the same in-window check as the rest.
+  let sideMore = side.incomplete;
+  let mineMore = mine.incomplete;
+  let sidePages = 1;
+  let minePages = 1;
+  for (;;) {
+    let met = false;
+    let unplaced: MasterCommit | null = null;
+    for (const c of mineRows) {
+      const s = c.sha.toLowerCase();
+      if (exportShas.has(s)) return { sha: null, reason: "export_in_first_parent" };
+      const i = otherSide.get(s);
+      if (i !== undefined) {
+        if (i <= at) return { sha: null, reason: "first_parent_meets_above_export" };
+        met = true;
+        break;
+      }
+      if (classifyMasterCommit(c).kind !== "human") {
+        unplaced = c;
+        break;
+      }
     }
-    if (classifyMasterCommit(c).kind !== "human") return { sha: null, reason: "non_human_on_first_parent" };
+    if (met) return { sha: baseSha, reason: "" };
+    // A complete listing that never meets the second parent's page saw
+    // every commit of this file on the first parent: all human, export
+    // absent.
+    if (!unplaced && !mineMore) return { sha: baseSha, reason: "" };
+    // By date order, the second parent's next page holds only rows no newer
+    // than the oldest one already read: a row newer than that is not on it,
+    // so its read is skipped (a pull request's merge, whose first parent is
+    // master, refuses here for its master-side AI push as before, at no
+    // extra cost). An unknown date reads nothing.
+    const sideCouldHold = (row: MasterCommit | undefined) => {
+      const t = Date.parse(row?.committerDate ?? "");
+      const oldest = Date.parse(sideRows[sideRows.length - 1]?.committerDate ?? "");
+      return Number.isFinite(t) && Number.isFinite(oldest) && t <= oldest;
+    };
+    const canSide =
+      sideMore && sidePages < LINEAGE_MERGE_LISTING_MAX_PAGES && sideCouldHold(unplaced ?? mineRows[mineRows.length - 1]);
+    // Only the second parent's history can place a non-human row.
+    const canMine = !unplaced && mineMore && minePages < LINEAGE_MERGE_LISTING_MAX_PAGES;
+    if (!canSide && !canMine) {
+      return { sha: null, reason: unplaced ? "non_human_on_first_parent" : "first_parent_meeting_point_unseen" };
+    }
+    if (canSide) {
+      const next = await listMasterCommitsSince(env, repo, path, null, { ...opts, fromSha: second, startPage: ++sidePages });
+      if (next.incomplete && next.incompleteReason !== "page_cap") {
+        return { sha: null, reason: `second_parent_listing_${next.incompleteReason}` };
+      }
+      const nextRefusal = belowBase(next.commits);
+      if (nextRefusal) return { sha: null, reason: nextRefusal };
+      for (const x of next.commits) {
+        const s = x.sha.toLowerCase();
+        if (!otherSide.has(s)) otherSide.set(s, sideRows.length);
+        sideRows.push(x);
+      }
+      sideMore = next.incomplete;
+    } else {
+      const next = await listMasterCommitsSince(env, repo, path, null, { ...opts, fromSha: first, startPage: ++minePages });
+      if (next.incomplete && next.incompleteReason !== "page_cap") {
+        return { sha: null, reason: `first_parent_listing_${next.incompleteReason}` };
+      }
+      mineRows.push(...next.commits);
+      mineMore = next.incomplete;
+    }
   }
-  // A complete listing that never meets the second parent's page saw every
-  // commit of this file on the first parent: all human, export absent.
-  if (!met && mine.incomplete) return { sha: null, reason: "first_parent_meeting_point_unseen" };
-  return { sha: baseSha, reason: "" };
+}
+
+// #1506 item 3: how many pages (50 commits each) of one parent's path-scoped
+// listing a pull merge may read. Pages past the first are read only when the
+// walk above would otherwise refuse, so the usual merge still costs two
+// listings; the worst case adds one page per parent, two subrequests per
+// merge, LINEAGE_REFINE_MAX_HUMAN_COMMITS merges per file.
+const LINEAGE_MERGE_LISTING_MAX_PAGES = 2;
+
+function subjectLine(message: string | null | undefined): string {
+  return (message ?? "").split("\n", 1)[0].trim();
+}
+
+// Our export's branch commit (exportWorkflow.ts: `bible-editor export:
+// ${book} ${resource} → ${branch} (${instanceId})`), and Gitea's merge
+// commit of its PR (measured on Door43 2026-09-01, dcsCommitPoll.ts:
+// `Merge pull request 'bible-editor: LAM ult → master' (#6555) from LAM-be
+// into master`; the PR title may end ` (review requested)`).
+const BRANCH_EXPORT_SUBJECT = /^bible-editor export:\s(.+?)\s→\s(\S+)\s\([^()]*\)$/;
+const LANDING_MERGE_SUBJECT = /^Merge pull request '(bible-editor:\s(.+?)\s→ master(?:\s\([^()']*\))?)' \(#\d+\) from (\S+) into master$/;
+
+// #1506 item 2: the index of the row above `at` (a branch commit of ours)
+// that is Gitea's merge landing it on master, or -1. All of: a pull-request
+// merge into master of the same branch and the same book and resource, a
+// whole two-entry parent list, and the branch commit as its SECOND parent
+// (the merged branch's tip; as first parent it would be master merged into
+// the branch). The parent link is the commit's real parents, not listing
+// order. A path-scoped listing shows the merge only when the file differs
+// from both its parents (measured read-only on Door43 2026-12-02, en_ult
+// 0cdf96ea0a: a merge identical to one parent for a file is not in that
+// file's listing), so this proof is found only when master also changed the
+// file between the branch point and the landing; otherwise -1 and the
+// first-parent diff stands.
+function landingMergeAbove(rows: MasterCommit[], at: number): number {
+  const branchCommit = BRANCH_EXPORT_SUBJECT.exec(subjectLine(rows[at].message));
+  if (!branchCommit) return -1;
+  const [, what, branch] = branchCommit;
+  const branchSha = rows[at].sha.toLowerCase();
+  for (let i = at - 1; i >= 0; i--) {
+    const row = rows[i];
+    const m = LANDING_MERGE_SUBJECT.exec(subjectLine(row.message));
+    if (!m || m[2] !== what || m[3] !== branch) continue;
+    const parents = row.allParentShas ?? [];
+    if (row.parentsCheck !== "complete" || parents.length !== 2) continue;
+    if (parents[1].toLowerCase() !== branchSha) continue;
+    return i;
+  }
+  return -1;
 }
 
 export async function fetchHumanTouchedRefs(
