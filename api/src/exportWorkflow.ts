@@ -291,6 +291,30 @@ export interface ExportParams {
   // edit_log.user_id can finally tell "an operator triggered this sync" apart
   // from "nobody was watching" instead of both reading as the same NULL.
   userId?: number | null;
+  // Issue #1503: re-send mode, started on the 10:00 UTC tick when that day's
+  // nightly run died part way (nightlyResend.ts). Skips the Door43→D1 sync
+  // (the step that ran out of requests) and keeps every export gate: the
+  // locked-books step, the lock gate, freshness, shrink and alignment guards.
+  // Two differences in exportOne: a (book, resource) with no sync watermark is
+  // refused rather than passed (nothing proves D1 holds what Door43 has), and
+  // a freshness skip raises no per-book stale alert (the next nightly syncs
+  // and exports it; the skip is in the run ledger). See exportOnlyParams for
+  // the params such a run keeps.
+  exportOnly?: boolean;
+}
+
+// Issue #1503: an exportOnly run always covers every book and resource with
+// every guard on, so it keeps only the flags that cannot widen it. Dropping
+// book/resource/resources also keeps every narrow override (allowLocked,
+// allowShrink, branchName, ...) off, since each needs a single named book and
+// resource. reimportOnly would contradict it. validateAndMerge is dropped
+// because runPostExport reimports a resource after a merge, which is a sync;
+// it is dormant today (VALIDATORS is empty), so nothing changes now.
+export function exportOnlyParams(params: ExportParams): ExportParams {
+  return {
+    exportOnly: true,
+    ...(params.dryDcs === true ? { dryDcs: true } : {}),
+  };
 }
 
 export interface StepResult {
@@ -360,6 +384,7 @@ export class ExportWorkflow extends WorkflowEntrypoint<Env, ExportParams> {
           resource: params.resource ?? null,
           resources: params.resources ?? null,
           reimportOnly: params.reimportOnly === true,
+          exportOnly: params.exportOnly === true,
           validateAndMerge: params.validateAndMerge === true,
           dryDcs: params.dryDcs === true,
         },
@@ -559,7 +584,8 @@ export class ExportWorkflow extends WorkflowEntrypoint<Env, ExportParams> {
     reimport: ReimportSummary;
     exportSkipped?: string | null;
   }> {
-    const params = event.payload ?? {};
+    const rawParams = event.payload ?? {};
+    const params = rawParams.exportOnly === true ? exportOnlyParams(rawParams) : rawParams;
 
     // 1. Resolve the books list.
     const books = await step.do("list-books", async () => {
@@ -650,7 +676,9 @@ export class ExportWorkflow extends WorkflowEntrypoint<Env, ExportParams> {
     // ledger would report a clean "completed" and the dashboard's Items/Failed
     // columns (derived from item_terminal events) would show 0/0.
     const reimportOutcomes: Array<{ book: string; status: "success" | "skip" | "failure" }> = [];
-    if (dcsAllowed || params.reimportOnly) {
+    // Issue #1503: an exportOnly re-send skips this whole block, the stale
+    // review-flag sweep included (it walks Door43 too).
+    if (!params.exportOnly && (dcsAllowed || params.reimportOnly)) {
       // Scope the reimport to `resources` when the caller named specific ones
       // (the admin "Pull from Door43" control), else fall back to the
       // export/render step's singular `resource`, else every resource. Filter
@@ -904,6 +932,7 @@ export class ExportWorkflow extends WorkflowEntrypoint<Env, ExportParams> {
             lockOverride,
             branchOverride,
             alertObservedAt,
+            params.exportOnly === true,
           ),
         );
         results.push(itemResult);
@@ -1050,6 +1079,7 @@ export class ExportWorkflow extends WorkflowEntrypoint<Env, ExportParams> {
     allowLocked: boolean,
     branchOverride: string | null = null,
     alertObservedAt = Date.now(),
+    exportOnly = false,
   ): Promise<StepResult> {
     // Clear any undismissed banner the removed blank-field HOLD gate left behind
     // (see the long note further down for why that gate is gone). Its text says
@@ -1239,9 +1269,18 @@ export class ExportWorkflow extends WorkflowEntrypoint<Env, ExportParams> {
     // unixepoch() seconds).
     const gateStartedAt = Math.floor(Date.now() / 1000);
     const fresh = dcsAllowed ? await this.checkMasterFreshness(book, resource) : { ok: true as const, detail: "dry", masterSha: null, watermark: null, headIsOurExport: false };
-    if (!fresh.ok) {
-      await this.recordStaleSkipAlert(book, resource, fresh.detail, fresh.masterSha, fresh.watermark, instanceId);
-      const reason = `stale_master:${fresh.detail}`;
+    // Issue #1503: a re-send skipped the sync, so a pair that has never been
+    // synced has nothing proving D1 holds what Door43 has. Refused here; the
+    // gate itself (and the nightly's pass for a fresh book) is unchanged.
+    const resendNoWatermark = exportOnly && fresh.ok && fresh.detail === "no_watermark";
+    if (!fresh.ok || resendNoWatermark) {
+      // Issue #1503: a re-send's skip raises no per-book stale alert. The next
+      // nightly syncs and exports the pair, and the run ledger records the
+      // skip (recordLedgerItem, from dcsSkippedReason below).
+      if (!exportOnly) {
+        await this.recordStaleSkipAlert(book, resource, fresh.detail, fresh.masterSha, fresh.watermark, instanceId);
+      }
+      const reason = resendNoWatermark ? "resend_refused:no_watermark" : `stale_master:${fresh.detail}`;
       await this.recordSnapshot(book, resource, null, null, built.rowCount, reason);
       return {
         book,

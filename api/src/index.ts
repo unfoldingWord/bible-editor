@@ -29,6 +29,7 @@ import { serveHashedAsset } from "./staticAssets";
 import { EDIT_LOG_SWEEP_SQL, EDIT_LOG_RETENTION_SECONDS, raiseEditLogSweepBoundaryAlerts } from "./editLogSweep";
 import { PUBLISHED_BOOKS } from "./publishedGuard";
 import { runNightlyWatch } from "./nightlyRunWatch";
+import { runNightlyResend } from "./nightlyResend";
 import { DCS_COMMITS_SWEEP_SQL, DCS_COMMITS_SWEEP_COVERAGE_SQL, DCS_COMMITS_RETENTION_SECONDS } from "./dcsCommitsSweep";
 import { attachAuth, requireAuth, requireCsrf, mintDevToken, startDcsAuth, callbackDcsAuth, authMe, authLogout, refreshToken, updateLastLocation, currentUserId, verifyToken } from "./auth";
 
@@ -429,6 +430,17 @@ export default {
         }
       } catch (e) {
         console.error("nightly run watch failed", e instanceof Error ? e.message : String(e));
+      }
+      // Issue #1503: on the 10:00 UTC tick, if today's nightly run is recorded
+      // failed (by the check just above or by the run itself), start one
+      // export-only re-send (see nightlyResend.ts). After the watch so a death
+      // it records this tick counts; its own try/catch so it runs even if the
+      // watch threw.
+      try {
+        const res = await runNightlyResend(env, controller.scheduledTime);
+        if (res.action !== "not_due") console.log(JSON.stringify({ job: "nightly_resend", ...res }));
+      } catch (e) {
+        console.error("nightly re-send failed", e instanceof Error ? e.message : String(e));
       }
       await pollAllNonTerminal(env);
       // Stale-lock sweep for book_import_locks. Imports take 5-60s in
