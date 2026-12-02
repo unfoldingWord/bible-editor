@@ -27,9 +27,10 @@
 // sync; every export gate kept, see ExportParams.exportOnly) and the fixed id
 // `resend-<day>`. It starts at most once a day: a `run_started` row for that
 // id means it already started, so no create is attempted; and a create for
-// the same id fails on the duplicate as a second guard. The id is outside the
-// detector's `nightly-%` query, so a re-send that itself dies starts nothing
-// further.
+// the same id fails on the duplicate as a second guard. A re-send that itself
+// dies is recorded by the detector under its own alert source (#1518), and
+// its failed `run_completed` sits under `resend-<day>`, which the "dead" test
+// below never reads, so it starts nothing further.
 //
 // Unverified: the exact error text Workflows throws on a duplicate id in
 // production (matched loosely below), and that the new instance gets a fresh
