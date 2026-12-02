@@ -156,10 +156,12 @@ binding = "EXPORT_WORKFLOW"
 class_name = "ExportWorkflow"
 
 [env.production.triggers]
-# Export cron retimed to 05:30 UTC (was "0 6 * * *") so the -be- branches land
-# ~30 min before Rich's 06:00 UTC DCS-side validate-and-merge job (sequence:
-# export -> per-push validation -> 06:00 merge). The */5 pipeline-poll cron is
-# unrelated (AI auto-apply).
+# Export cron retimed to 05:30 UTC (was "0 6 * * *"). Door43 merges each -be-
+# pull request within minutes of its validation (validate-be-branch on
+# pull_request, then merge-be-pr on workflow_run), so the export time is not
+# tied to a Door43 merge job. The only fixed-time Door43 job is a safety-net
+# sweep at 09:00 UTC (merge-be-prs.yaml); avoid scheduling exports at 09:00.
+# The */5 pipeline-poll cron is unrelated (AI auto-apply).
 # Future: nightly DCS re-import is wired up in src/index.ts (REIMPORT_CRON
 # branch) but deliberately not registered yet. Add "0 8 * * *" once the
 # export → DCS git-action merge loop is verified end-to-end.
