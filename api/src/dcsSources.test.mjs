@@ -1147,6 +1147,62 @@ async function run() {
         assert(!ev.refs.includes("40:2"), "  ...and not the row our export changed");
       }
 
+      // ── A malformed parent list that still names our export (#1509) ──
+      // parentsCheck "malformed": an entry of Gitea's (or the ledger's) parent
+      // list was unusable. The ledger keeps such an entry as a bad string, so
+      // its length is exact; the live walk drops it, so a third parent may be
+      // missing. A dropped parent's content is credited on every fallback (the
+      // first-parent `.diff` and the file-level answer credit it too), so the
+      // export comparison stays: it is the only one that does not also credit
+      // our export's own verses (the #1348 bug).
+      {
+        // Ledger shape: the bad entry is kept, so the list is provably two.
+        serve(files());
+        const ev = await fetchHumanTouchedRefs(env, "en_ust", EZK, [{ ...mergeCommit(["", EXPORT]), parentsCheck: "malformed" }], OURS);
+        assert(ev.complete === true && ev.refs.includes("48:6") && !ev.refs.includes("48:4"),
+          "#1509: a malformed two-entry list naming our export is compared against the export");
+        assert(!asked.some((u) => u.includes(`${MERGE}.diff`)), "  ...not sent to the first-parent diff");
+      }
+      {
+        // Live shape: a third parent may have been dropped; [HUMAN, EXPORT]
+        // survive. Same answer as the well-formed merge.
+        serve(files());
+        const ev = await fetchHumanTouchedRefs(env, "en_ust", EZK, [{ ...mergeCommit(), parentsCheck: "malformed" }], OURS);
+        assert(ev.complete === true && ev.refs.includes("48:2") && ev.refs.includes("48:6") && !ev.refs.includes("48:4"),
+          "#1509: a malformed list with our export among its survivors keeps the export comparison");
+        assert(!asked.some((u) => u.includes(`${MERGE}.diff`)), "  ...without the first-parent diff");
+      }
+      {
+        // Live shape, one survivor: Gitea's [<bad>, {sha: EXPORT}] reads as
+        // [EXPORT]. Malformed plus a usable entry proves a merge, and its
+        // `.diff` is against the dropped first parent: our export's own diff.
+        serve(files());
+        const ev = await fetchHumanTouchedRefs(env, "en_ust", EZK,
+          [{ ...mergeCommit([EXPORT]), parentsCheck: "malformed" }], OURS);
+        assert(ev.complete === true && ev.refs.includes("48:6"),
+          "#1509: a malformed list whose only survivor is our export maps completely");
+        assert(!ev.refs.includes("48:4"), "  ...and does NOT credit the export's verse (48:4)");
+        assert(!asked.some((u) => u.includes(`${MERGE}.diff`)), "  ...without the first-parent diff");
+      }
+      {
+        // A malformed merge byte-identical to our export is export-equal: that
+        // rests on the two files and Gitea's blob ids, not on the parent list.
+        serve(files(EXPORT_TEXT));
+        const ev = await fetchHumanTouchedRefs(env, "en_ust", EZK,
+          [{ ...mergeCommit(), parentsCheck: "malformed" }, humanCommit], OURS);
+        assert(ev.complete === true && ev.refs.includes("48:2") && !ev.refs.includes("48:4"),
+          "#1509: a malformed merge identical to our export adds no refs");
+      }
+      {
+        // No change for a well-formed single-parent commit on our export: an
+        // ordinary edit, mapped from its `.diff` as before.
+        serve(files());
+        const ev = await fetchHumanTouchedRefs(env, "en_ust", EZK,
+          [{ ...mergeCommit([EXPORT]), parentsCheck: "complete" }], OURS);
+        assert(ev.complete === true, "#1509: a complete single-parent list maps completely");
+        assert(asked.some((u) => u.includes(`${MERGE}.diff`)), "  ...from its `.diff`, unchanged");
+      }
+
       // ── Our export is an ANCESTOR of the merge's second parent (#1351) ──
       // Exports land per book. When an editor runs "Merge branch 'master'",
       // the second parent is master's tip at that moment (another book's
