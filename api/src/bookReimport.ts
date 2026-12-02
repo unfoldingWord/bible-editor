@@ -218,7 +218,8 @@ export { REIMPORT_CHAPTER_CHUNK, reimportChunkBoundaries };
 // the per-invocation subrequest cap — DO NOT revert them to a per-row loop. That
 // exact regression (PR #180 batched them → a later refactor un-batched them →
 // PR #195 re-batched) silently reintroduced the cap once. See bookReimport's
-// section header + the nightly-sync-subrequest-cap memory.
+// section header + the nightly-sync-subrequest-cap entry in STATE.md
+// (Lessons learned).
 // Row table per TSV kind. Every other statement in this file hard-codes its
 // table inside a per-kind branch; the flag clear (issue #588) is identical for
 // all three, so it interpolates from here rather than repeating itself.
@@ -1887,7 +1888,8 @@ export function masterOrderRows(rawTsv: string, kind: "tn" | "tq"): IncomingOrde
 // rows). New rows are rare in a reimport, so inserts stay a per-row path. The
 // old per-row UPDATE loop issued ~5 D1 calls per row and blew the 10k cap on
 // large books — DO NOT revert it (PR #180 batched this; a later refactor
-// reverted it; PR #195 re-batched). See the nightly-sync-subrequest-cap memory.
+// reverted it; PR #195 re-batched). See the nightly-sync-subrequest-cap entry
+// in STATE.md (Lessons learned).
 //
 // sort_order: for tn/tq, a whole-verse plan made before any write
 // (planVerseSortOrders, tsvVerseOrder.ts, issue #1404): a verse whose D1 order
@@ -3879,7 +3881,9 @@ function sweptHistoryCut(
 //
 // SUBREQUEST BUDGET (Codex P2.5): this adds ONE batched read per chapter that has
 // edited candidates, and only when a watermark exists. The nightly path is
-// chunked (reimportStagedChunk, 8 chapters/step) so it is safely bounded. The
+// chunked (reimportStagedChunk, 8 chapters/step), which bounds each step, but
+// every step's reads count against the one budget the whole Workflow run shares
+// (#1500; STATE.md nightly-sync-subrequest-cap). The
 // UNCHUNKED full-book paths — user-triggered runReimport and the post-export
 // reimport (postExport.ts submits every chapter to reimportBookFromDcs) — were
 // already near the ~1000-subrequest cap for the largest books (PSA ~151 ch)
@@ -6184,10 +6188,11 @@ export const clearResolvedMergeNoBaseForTest = (
 // So a full sweep is bounded at roughly 50 D1 reads, a handful of write batches,
 // and up to 80 Gitea fetches (10 pairs x 8) however many books hold flags. Plus the three
 // DISTINCT-book queries that find the pairs in the first place. The nightly has
-// already died once on Cloudflare's ~1000-subrequest cap, and this runs in its
-// own Workflow step (exportWorkflow.ts) so none of it is spent from a book's
-// budget. (Whether a step.do gets its own fresh subrequest budget is not
-// verified in this repo; the totals above are small either way.)
+// already died once on Cloudflare's ~1000-subrequest cap. This runs in its own
+// Workflow step (exportWorkflow.ts), but a step does not get a fresh budget: one
+// Workflow run shares one subrequest budget across all its steps (#1500; STATE.md
+// nightly-sync-subrequest-cap), so these totals are spent from the same budget
+// as every book's steps. The totals above are small.
 //
 // The cap is a per-night ration, not a permanent ceiling: the start offset
 // advances by a WHOLE CAP per day (see the sweep), so N flagged pairs are fully
@@ -6634,7 +6639,8 @@ function reconcileEditedVerseSourceAttrs(
 // original-language fix isn't reverted by re-exporting stale source bytes.
 // DO NOT revert this to a per-row loop: that regression silently reintroduced
 // the subrequest cap once (PR #180 batched it → a refactor un-batched it → PR
-// #195 re-batched). See the nightly-sync-subrequest-cap memory.
+// #195 re-batched). See the nightly-sync-subrequest-cap entry in STATE.md
+// (Lessons learned).
 // Issue #609: is this master-vs-D1 difference on a PRISTINE or AI-ONLY verse
 // provably a no-op — invisible in D1 AND invisible in what we publish?
 //
@@ -10878,8 +10884,10 @@ export interface LockedMirrorResult {
 
 // Per-step bound on the mirror's writes. A batch is one subrequest; 45 rows
 // (up to 90 statements, a write plus its audit row) match the merge's
-// WRITE_BATCH of 90. 2000 rows is 45 batches, so a step's whole cost (about
-// six reads plus 45 batches) stays far under the ~1000-subrequest cap.
+// WRITE_BATCH of 90. 2000 rows is 45 batches, so a step costs about six reads
+// plus 45 batches. That cost is not isolated per step: it counts against the
+// ~1000-subrequest budget the whole Workflow run shares across all its steps
+// (#1500; STATE.md nightly-sync-subrequest-cap).
 const MIRROR_ROWS_PER_BATCH = Math.floor(WRITE_BATCH / 2);
 let MIRROR_ROWS_PER_STEP = 2000;
 // Test-only (lockedMirrorJourney.test.mjs): shrink the per-step cap so a
@@ -11168,7 +11176,8 @@ async function mirrorLockedTsv(
   }
   out.skippedLocked = lockedChapters.size;
 
-  // Bounded per step (the ~1000-subrequest cap, STATE.md): at most
+  // Bounded per step (the ~1000-subrequest budget, shared by the whole Workflow
+  // run, STATE.md nightly-sync-subrequest-cap): at most
   // MIRROR_ROWS_PER_STEP rows, MIRROR_ROWS_PER_BATCH to a batch (one
   // subrequest each). The caller re-runs this step, re-planning from fresh D1,
   // while rows remain; whatever is left after its last step is reported
@@ -12150,7 +12159,9 @@ export async function bookLockedForAlert(
 // plan staged one for, after the ordinary apply and prune. Each kind runs as up
 // to MIRROR_MAX_STEPS steps; each step re-plans from fresh D1 and writes at
 // most MIRROR_ROWS_PER_STEP rows, so a whole-book drift spreads over steps
-// instead of one step meeting the subrequest cap.
+// instead of landing in one step. Every step still spends from the one
+// subrequest budget the whole Workflow run shares (#1500; STATE.md
+// nightly-sync-subrequest-cap).
 //
 // A mirror that did not finish leaves the (book, kind) watermark uncertified:
 // a pipeline-held chapter, a write batch that threw, a write that lost its

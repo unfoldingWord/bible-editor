@@ -22,7 +22,7 @@ export interface TnRow {
   /**
    * Visible, restorable soft-delete. Set via /trash (the delete button),
    * cleared via /restore. Distinct from deleted_at: a trashed note stays in
-   * the chapter read (grayed, sorted last) until the 06:00 UTC nightly job
+   * the chapter read (grayed, sorted last) until the 05:30 UTC nightly job
    * promotes it to a permanent deleted_at tombstone. NULL means "not trashed".
    */
   trashed_at: number | null;
