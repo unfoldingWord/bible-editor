@@ -12,9 +12,13 @@ import { DatabaseSync } from "node:sqlite";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-const { checkNightlyRun, nightlyWatchDue, runNightlyWatch, NIGHTLY_RUN_ALERT_SOURCE_PREFIX } = await import(
-  "./nightlyRunWatch.ts"
-);
+const {
+  checkNightlyRun,
+  nightlyWatchDue,
+  runNightlyWatch,
+  NIGHTLY_RUN_ALERT_SOURCE_PREFIX,
+  NIGHTLY_RESEND_ALERT_SOURCE_PREFIX,
+} = await import("./nightlyRunWatch.ts");
 
 let failed = 0;
 function eq(actual, expected, msg) {
@@ -82,10 +86,10 @@ const completeRun = (sqlite, runId) =>
       `INSERT INTO sync_run_log (run_id, event_key, event_type, status, occurred_at) VALUES (?, ?, 'run_completed', 'completed', ?)`,
     )
     .run(runId, `${runId}:run_completed`, T_RUN + 1000);
-const completedRows = (sqlite) =>
-  sqlite.prepare(`SELECT status, details_json FROM sync_run_log WHERE run_id = ? AND event_type = 'run_completed'`).all(RUN_ID);
-const alertRows = (sqlite) =>
-  sqlite.prepare(`SELECT severity, kind, message, dismissed_at FROM system_alerts WHERE source = ?`).all(SOURCE);
+const completedRows = (sqlite, runId = RUN_ID) =>
+  sqlite.prepare(`SELECT status, details_json FROM sync_run_log WHERE run_id = ? AND event_type = 'run_completed'`).all(runId);
+const alertRows = (sqlite, source = SOURCE) =>
+  sqlite.prepare(`SELECT severity, kind, message, dismissed_at FROM system_alerts WHERE source = ?`).all(source);
 
 console.log("\n[#1500 detector: time gate]");
 {
@@ -329,6 +333,68 @@ console.log("\n[#1500 detector: a ledger write that keeps failing never re-stack
   eq([healed.action, healed.ledgerWritten], ["recorded_failure", true], "the ledger write is still retried and lands");
   eq(completedRows(sqlite).length, 1, "one run_completed");
   eq(alertRows(sqlite).length, 1, "still one alert");
+}
+
+console.log("\n[#1518 detector: a dead resend-<day> run gets its own alert source, once]");
+{
+  const RESEND = `resend-${DAY}`;
+  const RESEND_SOURCE = `${NIGHTLY_RESEND_ALERT_SOURCE_PREFIX}${DAY}`;
+  eq(RESEND_SOURCE.startsWith(NIGHTLY_RUN_ALERT_SOURCE_PREFIX), false, "the resend source is not under the nightly prefix");
+  const { sqlite, env, gets } = freshEnv(
+    instanceWith("errored", { name: "Error", message: "Too many API requests by single Worker invocation" }),
+  );
+  startRun(sqlite, RESEND, Date.parse(`${DAY}T10:00:05Z`));
+  const first = await runNightlyWatch(env, Date.parse(`${DAY}T11:00:00Z`));
+  eq(gets, [RESEND], "the resend instance is looked up by its own id");
+  eq(
+    first.map((r) => [r.runId, r.day, r.action]),
+    [[RESEND, DAY, "recorded_failure"]],
+    "the result names the resend run and its day",
+  );
+  const rows = completedRows(sqlite, RESEND);
+  eq(rows.map((r) => r.status), ["failed"], "one failed run_completed for the resend");
+  eq(JSON.parse(rows[0]?.details_json ?? "{}").recordedBy, "nightly-run-watch", "written by the detector");
+  const alerts = alertRows(sqlite, RESEND_SOURCE);
+  eq(alerts.length, 1, "one alert under the resend source");
+  eq(alerts[0]?.kind, "review", "the resend alert is a banner (review) alert like the nightly one");
+  eq(alerts[0]?.message.includes(DAY), true, "the alert names the day");
+  eq(alerts[0]?.message.includes(RESEND), true, "the alert names the resend instance to describe");
+  eq(alertRows(sqlite).length, 0, "nothing written under the nightly source");
+  gets.length = 0;
+  await runNightlyWatch(env, Date.parse(`${DAY}T12:00:00Z`));
+  eq(gets, [], "a second tick looks nothing up");
+  eq(completedRows(sqlite, RESEND).length, 1, "still one run_completed");
+  eq(alertRows(sqlite, RESEND_SOURCE).length, 1, "still one alert");
+}
+
+console.log("\n[#1518 detector: nightly and re-send both dead the same day → two alerts, one per source]");
+{
+  const RESEND = `resend-${DAY}`;
+  const RESEND_SOURCE = `${NIGHTLY_RESEND_ALERT_SOURCE_PREFIX}${DAY}`;
+  const { sqlite, env } = freshEnv(instanceWith("errored"));
+  startRun(sqlite);
+  await runNightlyWatch(env, Date.parse(`${DAY}T06:00:00Z`));
+  eq(alertRows(sqlite).length, 1, "the nightly death raised its alert");
+  startRun(sqlite, RESEND, Date.parse(`${DAY}T10:00:05Z`));
+  const res = await runNightlyWatch(env, Date.parse(`${DAY}T11:00:00Z`));
+  eq(res.map((r) => [r.runId, r.action]), [[RESEND, "recorded_failure"]], "the resend is recorded");
+  eq(alertRows(sqlite, RESEND_SOURCE).length, 1, "the resend alert is not swallowed by the nightly one");
+  eq(alertRows(sqlite).length, 1, "still one nightly alert");
+  eq(completedRows(sqlite, RESEND).length + completedRows(sqlite).length, 2, "one failed run_completed per run");
+}
+
+console.log("\n[#1518 detector: a full week of open nightly and re-send runs is all checked, none starved by the cap]");
+{
+  const { sqlite, env, gets } = freshEnv(instanceWith("running"));
+  const ids = [];
+  for (let d = 1; d <= 7; d++) {
+    const day = `2026-12-0${d}`;
+    startRun(sqlite, `nightly-${day}`, Date.parse(`${day}T05:30:00Z`));
+    startRun(sqlite, `resend-${day}`, Date.parse(`${day}T10:00:05Z`));
+    ids.push(`nightly-${day}`, `resend-${day}`);
+  }
+  await runNightlyWatch(env, Date.parse("2026-12-08T00:00:00Z"));
+  eq([...gets].sort(), [...ids].sort(), "all 14 open runs in the 7-day window are looked up");
 }
 
 if (failed) {

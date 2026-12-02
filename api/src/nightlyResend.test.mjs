@@ -290,7 +290,7 @@ console.log("\n[#1503 re-send: a death recorded on a later day does not start a 
   eq(created.length, 0, "no create");
 }
 
-console.log("\n[#1503 re-send: a re-send that itself dies starts no other]");
+console.log("\n[#1503/#1518 re-send: a re-send that itself dies is recorded once and starts no other]");
 {
   const { sqlite, env, created, gets } = freshEnv(() => "errored");
   startRun(sqlite, NIGHTLY, Date.parse(`${DAY}T05:30:00Z`));
@@ -298,14 +298,44 @@ console.log("\n[#1503 re-send: a re-send that itself dies starts no other]");
   // The re-send writes its own run_started (ExportWorkflow.run uses the
   // instance id as run_id), then dies without a run_completed.
   startRun(sqlite, `resend-${DAY}`, Date.parse(`${DAY}T10:00:05Z`));
+  let createCalls = 0;
+  const realCreate = env.EXPORT_WORKFLOW.create;
+  env.EXPORT_WORKFLOW.create = async (o) => {
+    createCalls++;
+    return realCreate(o);
+  };
   gets.length = 0;
-  for (const iso of [`${DAY}T11:00:00Z`, `${DAY}T12:00:00Z`, "2026-12-03T06:00:00Z"]) await tick(env, iso);
-  eq(gets.includes(`resend-${DAY}`), false, "the detector never looks up the resend-* instance");
-  // Even with a failed run_completed on the re-send, the next 10:00 looks only
-  // for nightly-2026-12-03 (absent here).
-  endRun(sqlite, `resend-${DAY}`, "failed", Date.parse(`${DAY}T10:30:00Z`));
+  const results = [];
+  for (const h of ["11", "12", "20"]) results.push((await tick(env, `${DAY}T${h}:00:00Z`)).action);
+  eq(gets, [`resend-${DAY}`], "the detector looks up the dead resend instance once, then it is recorded");
+  eq(
+    sqlite
+      .prepare(`SELECT status FROM sync_run_log WHERE run_id = ? AND event_type = 'run_completed'`)
+      .all(`resend-${DAY}`)
+      .map((r) => r.status),
+    ["failed"],
+    "one failed run_completed for the re-send",
+  );
+  eq(
+    sqlite.prepare(`SELECT COUNT(*) AS n FROM system_alerts WHERE source = ?`).get(`nightly_resend_failed:${DAY}`).n,
+    1,
+    "one re-send alert",
+  );
+  eq(results, ["already_dispatched", "already_dispatched", "already_dispatched"], "later ticks that day start nothing");
   eq((await tick(env, "2026-12-03T10:00:00Z")).action, "nightly_not_failed", "next day's 10:00 starts nothing");
+  eq(createCalls, 0, "no create was attempted after the re-send died");
   eq(created.length, 1, "only the one re-send was ever created");
+}
+
+console.log("\n[#1518 re-send: a failed resend-<day> row alone never counts as a dead nightly]");
+{
+  const { sqlite, env, created } = freshEnv(() => "complete");
+  startRun(sqlite, NIGHTLY, Date.parse(`${DAY}T05:30:00Z`));
+  endRun(sqlite, NIGHTLY, "completed", Date.parse(`${DAY}T06:30:00Z`));
+  startRun(sqlite, `resend-${DAY}`, Date.parse(`${DAY}T10:00:05Z`));
+  endRun(sqlite, `resend-${DAY}`, "failed", Date.parse(`${DAY}T10:30:00Z`));
+  eq((await runNightlyResend(env, Date.parse(`${DAY}T11:00:00Z`))).action, "nightly_not_failed", "only nightly-<day> is read");
+  eq(created.length, 0, "no create");
 }
 
 console.log("\n[#1503 re-send: a create failure other than a duplicate is reported, not thrown]");
