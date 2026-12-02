@@ -1350,7 +1350,7 @@ async function run() {
         const AI_MERGE_TEXT = lines({ ...H, ...E, 7: "\\v 6 six by the AI" });
         for (const [when, date] of [["inside the window", "2026-11-12T08:00:00Z"], ["before the window", "2026-11-11T22:00:00Z"]]) {
           const aiListed = gc(AI, "UST: EZK 48 [v6]", date, [OLD_EXPORT], "bot@unfoldingword.org");
-          serve([...noOursFiles(), raw(MERGE, AI_MERGE_TEXT), raw(AI, AI_TEXT),
+          serve([raw(MERGE, AI_MERGE_TEXT), raw(AI, AI_TEXT), ...noOursFiles(),
             listing(TIP, [aiListed, oldExportListed, oldHumanListed]), listing(HUMAN, [localHumanListed])]);
           const ev = await fetchHumanTouchedRefs(env, "en_ust", EZK, [pullMerge()], [], SHAPE1);
           assert(ev.complete === true && ev.refs.includes("48:2"),
@@ -1391,10 +1391,11 @@ async function run() {
       }
       {
         // #1506: a pull request merging an AI-tipped branch into master
-        // (first parent = master). The branch was cut after our export, so
-        // master's side holds the export too: the AI commit is not proven to
-        // be master's side, and comparing against it would hide the branch's
-        // pre-window human edit (48:2) that the first-parent diff credits.
+        // (first parent = master). Comparing against the AI tip would hide
+        // the branch's pre-window human edit (48:2, HB), which the
+        // first-parent diff credits: HB is not one of the window's commits,
+        // so it refuses (and master's side holds our export too, which would
+        // refuse next).
         const PRM = "9e93000000000000000000000000000000000000";
         const MTIP = "a173000000000000000000000000000000000000";
         const AIB = "a1b0000000000000000000000000000000000000";

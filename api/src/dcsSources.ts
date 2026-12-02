@@ -867,25 +867,49 @@ async function exportBeforeWindowForMerge(
   const exportLanded = Date.parse(exportCommit.committerDate ?? "");
   if (!Number.isFinite(exportLanded)) return { sha: null, reason: "export_time_unknown" };
   if (Math.floor(exportLanded / 1000) >= sinceTime) return { sha: null, reason: "export_in_window" };
-  // Commits listed above the export changed the file after it, so the
-  // comparison credits them. Only the window's own human commits may sit
-  // there: an AI push or any other commit would be credited as human (#540).
-  for (const above of side.commits.slice(0, at)) {
-    if (classifyMasterCommit(above).kind !== "human" || !humanShas.has(above.sha.toLowerCase())) {
-      return { sha: null, reason: "non_human_above_export" };
+  // #1506: the comparison base is the NEWEST listed commit that is not one
+  // of the window's own human commits: our export, or an AI push above it.
+  // The comparison credits only what the base's tree lacks: the first
+  // parent's side (proven all human below) and the commits listed above the
+  // base, which by this choice are all the window's own humans. An AI push
+  // as base keeps its own change and our export uncredited (#540), where
+  // comparing against the export would credit the AI's verses as human.
+  // The export stays required below it: it is what proves the second parent
+  // is master's side (a first parent holding it refuses below), so an AI
+  // branch's tip merged into master by a pull request is never a base.
+  // Before #1506 any AI push above the export refused here.
+  const listedHuman = (x: MasterCommit) => classifyMasterCommit(x).kind === "human" && humanShas.has(x.sha.toLowerCase());
+  let baseAt = at;
+  for (let i = 0; i < at; i++) {
+    if (!listedHuman(side.commits[i])) {
+      baseAt = i;
+      break;
     }
   }
-  // A commit listed below the export that landed inside the window (out of
-  // date order) refuses it unless it is one of the window's own human
-  // commits, whatever its kind. Below-export commits that landed before the
-  // window are older than the window the caller already confirmed.
-  for (const below of side.commits.slice(at + 1)) {
-    const landed = Date.parse(below.committerDate ?? "");
-    if (!Number.isFinite(landed)) return { sha: null, reason: "below_export_time_unknown" };
-    if (Math.floor(landed / 1000) < sinceTime) continue;
-    if (classifyMasterCommit(below).kind !== "human" || !humanShas.has(below.sha.toLowerCase())) {
-      return { sha: null, reason: "unlisted_in_window_below_export" };
+  // Between the base and our export, only the window's own humans (each
+  // credited by its own diff) and AI pushes may sit. Any other commit there
+  // is a human one the window does not list: it may have reached master only
+  // through this merge, and the base's tree would hide its edit.
+  for (const mid of side.commits.slice(baseAt, at)) {
+    if (!listedHuman(mid) && classifyMasterCommit(mid).kind !== "ai") {
+      return { sha: null, reason: "unlisted_human_above_export" };
     }
+  }
+  const baseSha = side.commits[baseAt].sha.toLowerCase();
+  if (!FULL_SHA_RE.test(baseSha)) return { sha: null, reason: "base_sha_unusable" };
+  // A commit listed below the base that landed inside the window refuses it
+  // unless it is one of the window's own human commits, whatever its kind.
+  // A listing is in date order, not ancestry: a commit below the base may
+  // sit on a side line the base's tree does not hold, and the comparison
+  // would then credit it (two in-window AI pushes refuse here). Commits that
+  // landed before the window are older than the window the caller already
+  // confirmed; our export, which predates the window, proves the page
+  // reached past it.
+  for (const below of side.commits.slice(baseAt + 1)) {
+    const landed = Date.parse(below.committerDate ?? "");
+    if (!Number.isFinite(landed)) return { sha: null, reason: "below_base_time_unknown" };
+    if (Math.floor(landed / 1000) < sinceTime) continue;
+    if (!listedHuman(below)) return { sha: null, reason: "unlisted_in_window_below_base" };
   }
   // The first parent's side. Walk its listing down to the first commit the
   // second parent's listing also holds (where the two sides of this file's
@@ -916,7 +940,7 @@ async function exportBeforeWindowForMerge(
   // A complete listing that never meets the second parent's page saw every
   // commit of this file on the first parent: all human, export absent.
   if (!met && mine.incomplete) return { sha: null, reason: "first_parent_meeting_point_unseen" };
-  return { sha: exportSha, reason: "" };
+  return { sha: baseSha, reason: "" };
 }
 
 export async function fetchHumanTouchedRefs(
