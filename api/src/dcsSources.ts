@@ -805,7 +805,9 @@ async function exportAncestorForMerge(
   return { sha: exportSha, reason: "" };
 }
 
-// Issue #1502: the same question for a window with NO export of ours. A
+// Issue #1502: the same question for a window with NO export of ours. (Since
+// #1506 the comparison base may be an AI push above that export; see the
+// base choice inside.) A
 // `git pull` on a local branch makes "Merge branch 'master'" with the human's
 // branch as the first parent and master (holding our export, landed before
 // the window) as the second, so the first-parent `.diff` shows only our
@@ -952,8 +954,9 @@ export async function fetchHumanTouchedRefs(
   // a merge with one of these as a parent, or (#1351) as a proven ancestor of
   // its second parent, is mapped against that export. Empty (#1502): a
   // two-parent merge whose second parent holds an export of ours from before
-  // the window, absent from its first parent, is mapped against it; anything
-  // else keeps the first-parent diff path.
+  // the window, absent from its first parent, is mapped against it, or
+  // (#1506) against an AI push above it; anything else keeps the
+  // first-parent diff path.
   oursShas: Iterable<string> = [],
   // #1351: the window's lower bound (unix seconds, the caller's confirmedAt),
   // which bounds the parent listings. Absent skips the ancestor check.
@@ -984,7 +987,9 @@ export async function fetchHumanTouchedRefs(
   const humanShas = new Set(humanCommits.map((c) => (c.sha ?? "").toLowerCase()));
   const sinceTime = typeof opts.sinceTime === "number" && Number.isFinite(opts.sinceTime) ? opts.sinceTime : null;
   // #1351 shape 2: how many human commits were merges whose file is
-  // byte-identical to one of our export commits they contain.
+  // byte-identical to one of our export commits they contain (or, #1506, to
+  // the AI push on master's side chosen as the comparison base: either way
+  // the merge brought no human edit to the file).
   let exportEqualMerges = 0;
   for (const c of humanCommits) {
     const sha = (c.sha ?? "").toLowerCase();
@@ -1043,7 +1048,9 @@ export async function fetchHumanTouchedRefs(
     // #1502: a two-parent merge in a window with no export of ours. Its
     // first-parent `.diff` hides the first parent's side, which for a
     // `git pull` merge is the human's own branch. Compare against our export
-    // only when that shape is proven; otherwise the `.diff` below stands. A
+    // (or, #1506, an AI push above it on master's side) only when that shape
+    // is proven; otherwise the `.diff` below stands. A merge byte-identical to
+    // that AI push counts as export-equal below: it holds no human edit. A
     // parent list Gitea or the ledger returned malformed (parentsCheck) may
     // have lost an entry, so its "two parents" prove nothing.
     if (exportParents.length === 0 && parentShas.length === 2 && ours.size === 0 && sinceTime != null && c.parentsCheck !== "malformed") {

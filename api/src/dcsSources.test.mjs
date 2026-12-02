@@ -1361,6 +1361,17 @@ async function run() {
             "  ...compared against the AI commit, not the export, without the first-parent diff");
           assert(asked.length === 4, "  ...for the same four subrequests as #1502");
         }
+        {
+          // A pull merge byte-identical to the AI base (an editor who never
+          // touched this book pulled master): no human edit, flagged like a
+          // merge identical to our export (#1351 shape 2).
+          const aiListed = gc(AI, "UST: EZK 48 [v6]", "2026-11-12T08:00:00Z", [OLD_EXPORT], "bot@unfoldingword.org");
+          serve([raw(MERGE, AI_TEXT), raw(AI, AI_TEXT), tree(AI, SAME_BLOB), ...noOursFiles(),
+            listing(TIP, [aiListed, oldExportListed]), listing(HUMAN, [localHumanListed])]);
+          const ev = await fetchHumanTouchedRefs(env, "en_ust", EZK, [pullMerge()], [], SHAPE1);
+          assert(ev.complete === false && ev.refs.length === 0 && ev.exportEqualMergesOnly === true,
+            "#1506: a pull merge identical to the AI base, alone in the window, is flagged as holding no human edit");
+        }
         // Refusals that keep the first-parent diff (#1506).
         const AI0 = "a1a0000000000000000000000000000000000000";
         const HP = "4a6d000000000000000000000000000000000000";
