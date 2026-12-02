@@ -1388,6 +1388,50 @@ async function run() {
           "#1502: a branch export (not on master) is not compared against; master's AI verse is not credited");
       }
       {
+        // Round 3: an in-window commit of ANY kind listed below the export
+        // that the window does not list as human refuses (an AI push here
+        // would be credited as human by the comparison).
+        const AI2 = "a1a2000000000000000000000000000000000000";
+        serve([...noOursFiles(),
+          listing(TIP, [oldExportListed, gc(AI2, "UST: EZK 48 [v6]", "2026-11-12T10:00:00Z", [BASE], "bot@unfoldingword.org")]),
+          listing(HUMAN, [localHumanListed])]);
+        const ev = await fetchHumanTouchedRefs(env, "en_ust", EZK, [pullMerge()], [], SHAPE1);
+        assert(diffKept(ev), "#1502: an in-window AI commit below the export keeps the first-parent diff answer");
+      }
+      {
+        // Round 3: an AI commit on the FIRST parent's side (an AI branch a
+        // human pulled master into) would be credited as human by the
+        // comparison, even one older than our export. Refuse.
+        const AIP = "a1a3000000000000000000000000000000000000";
+        serve([...noOursFiles(), listing(TIP, [oldExportListed, oldHumanListed]),
+          listing(HUMAN, [localHumanListed, gc(AIP, "UST: EZK 48 [v6]", "2026-11-11T09:00:00Z", [OLD_HUMAN], "bot@unfoldingword.org"), oldHumanListed])]);
+        const ev = await fetchHumanTouchedRefs(env, "en_ust", EZK, [pullMerge()], [], SHAPE1);
+        assert(diffKept(ev), "#1502: an AI commit on the first parent's side, older than our export, keeps the first-parent diff answer");
+      }
+      {
+        // A cut-short first-parent page that reaches the point where both
+        // sides meet (below the export) is enough: everything above it was
+        // human.
+        serve([...noOursFiles(), listing(TIP, [oldExportListed, oldHumanListed]),
+          listing(HUMAN, [localHumanListed, oldHumanListed], { hasMore: true })]);
+        const ev = await fetchHumanTouchedRefs(env, "en_ust", EZK, [pullMerge()], [], SHAPE1);
+        assert(ev.complete === true && ev.refs.includes("48:2") && !ev.refs.includes("48:4")
+          && !asked.some((u) => u.includes(`${MERGE}.diff`)),
+          "#1502: a cut-short first-parent page that meets the second parent below the export keeps the export path");
+      }
+      {
+        // The two sides meet ABOVE the export (the first parent already
+        // merged master past it): the first parent may hold the export, refuse.
+        const H5 = "4a5d000000000000000000000000000000000000";
+        const h5Listed = gc(H5, "Fixes verse 6", "2026-11-12T08:00:00Z", [OLD_EXPORT], "someone@example.org");
+        const h5Diff = [...hdr, "@@ -8 +8 @@", "-\\v 6 six", "+\\v 6 six merged", ""].join("\n");
+        serve([...noOursFiles(), listing(TIP, [h5Listed, oldExportListed, oldHumanListed]), listing(HUMAN, [localHumanListed, h5Listed]),
+          [`git/commits/${H5}.diff`, () => res({ body: h5Diff })], raw(H5, lines({ ...E, 7: "\\v 6 six merged" }))]);
+        const h5 = { sha: H5, message: "Fixes verse 6", authorEmail: "someone@example.org", parentSha: OLD_EXPORT, allParentShas: [OLD_EXPORT] };
+        const ev = await fetchHumanTouchedRefs(env, "en_ust", EZK, [pullMerge(), h5], [], SHAPE1);
+        assert(diffKept(ev), "#1502: parents that meet above the export keep the first-parent diff answer");
+      }
+      {
         // A pull request's merge: first parent = master, second = a feature
         // branch cut after our export (so the export is in both histories).
         // Master's side carries an in-window AI push at 48:6. The first-parent

@@ -809,17 +809,22 @@ async function exportAncestorForMerge(
 // `git pull` on a local branch makes "Merge branch 'master'" with the human's
 // branch as the first parent and master (holding our export, landed before
 // the window) as the second, so the first-parent `.diff` shows only our
-// export's change and hides the human's own edit. Only that shape is
-// changed: our export (found by its message, classifyMasterCommit) must be
-// the newest one in the second parent's listing, must have landed BEFORE the
-// window, and must be absent from the first parent's listing (bounded by the
-// export's own landing time, and complete). Every other outcome returns null
-// and keeps the first-parent `.diff`, which is right for a pull request's
-// merge (first parent = master) and is today's answer. A union of both
-// single-parent comparisons was tried and rejected in review: on a PR merge
-// it credits master's in-window AI pushes as human (adopt_conflict lets AI
-// text beat a later app edit, against #540) and a long feature branch blows
-// LINEAGE_REF_CAP.
+// export's change and hides the human's own edit. Only that shape is changed,
+// and only when every commit the merge-vs-export comparison would credit is
+// a human's. Every other outcome returns null and keeps the first-parent
+// `.diff`, which is right for a pull request's merge (first parent = master)
+// and is today's answer. A union of both single-parent comparisons was tried
+// and rejected in review: on a PR merge it credits master's in-window AI
+// pushes as human (adopt_conflict lets AI text beat a later app edit, against
+// #540) and a long feature branch blows LINEAGE_REF_CAP.
+//
+// Both parent listings are path-scoped, unbounded, one page. Like the
+// window's own walk (listMasterCommitsSince under a time bound), this relies
+// on Gitea listing a file's history newest-first by committer date: a commit
+// whose committer date is older than its own parent's (clock skew, a
+// hand-set GIT_COMMITTER_DATE) can be listed out of place, and nothing here
+// can detect it. That residual risk is the same one the window walk carries.
+//
 // Our export PR's title, which the squash merge into master keeps as its
 // subject (exportWorkflow.ts's ensureDcsPr titles; measured on Door43 as
 // `bible-editor: JER tq → master (#864)`).
@@ -835,10 +840,12 @@ async function exportBeforeWindowForMerge(
 ): Promise<{ sha: string | null; reason: string }> {
   const [first, second] = parents;
   if (!FULL_SHA_RE.test(first) || !FULL_SHA_RE.test(second)) return { sha: null, reason: "parent_sha_unusable" };
-  const opts = { pageLimit: 1, timeoutMs: LINEAGE_ANCESTRY_TIMEOUT_MS };
-  // sinceTime 0: no lower bound. A page cut short still lists every commit
-  // above the newest export it holds, which is all the check below needs.
-  const side = await listMasterCommitsSince(env, repo, path, null, { ...opts, fromSha: second, sinceTime: 0 });
+  // sinceTime 0: no lower bound, one page. A page cut short is accepted on
+  // the date-order assumption above: the export it lists landed before the
+  // window, so every in-window commit of this file was listed above it or
+  // just below it on this page.
+  const opts = { pageLimit: 1, timeoutMs: LINEAGE_ANCESTRY_TIMEOUT_MS, sinceTime: 0 };
+  const side = await listMasterCommitsSince(env, repo, path, null, { ...opts, fromSha: second });
   if (side.incomplete && side.incompleteReason !== "page_cap") {
     return { sha: null, reason: `second_parent_listing_${side.incompleteReason}` };
   }
@@ -856,8 +863,7 @@ async function exportBeforeWindowForMerge(
     return { sha: null, reason: "export_not_on_master" };
   }
   // The export must predate the window. One that landed inside it could sit
-  // above an in-window human commit on a page this listing never read, and
-  // comparing against the export would hide that human's refs.
+  // above an in-window commit on a page this listing never read.
   const exportLanded = Date.parse(exportCommit.committerDate ?? "");
   if (!Number.isFinite(exportLanded)) return { sha: null, reason: "export_time_unknown" };
   if (Math.floor(exportLanded / 1000) >= sinceTime) return { sha: null, reason: "export_in_window" };
@@ -869,26 +875,47 @@ async function exportBeforeWindowForMerge(
       return { sha: null, reason: "non_human_above_export" };
     }
   }
-  // Listed commits below the export that landed inside the window and are not
-  // the window's own human commits refuse it, as in #1351. Commits below it
-  // that landed before the window are skipped: the listing is ordered by
-  // date, so this does not prove they are its ancestors, only that they are
-  // older than the window the caller already confirmed.
+  // A commit listed below the export that landed inside the window (out of
+  // date order) refuses it unless it is one of the window's own human
+  // commits, whatever its kind. Below-export commits that landed before the
+  // window are older than the window the caller already confirmed.
   for (const below of side.commits.slice(at + 1)) {
     const landed = Date.parse(below.committerDate ?? "");
     if (!Number.isFinite(landed)) return { sha: null, reason: "below_export_time_unknown" };
     if (Math.floor(landed / 1000) < sinceTime) continue;
-    if (classifyMasterCommit(below).kind === "human" && !humanShas.has(below.sha.toLowerCase())) {
-      return { sha: null, reason: "unlisted_human_below_export" };
+    if (classifyMasterCommit(below).kind !== "human" || !humanShas.has(below.sha.toLowerCase())) {
+      return { sha: null, reason: "unlisted_in_window_below_export" };
     }
   }
-  const mine = await listMasterCommitsSince(env, repo, path, null, {
-    ...opts,
-    fromSha: first,
-    sinceTime: Math.floor(exportLanded / 1000),
-  });
-  if (mine.incomplete) return { sha: null, reason: `first_parent_listing_${mine.incompleteReason}` };
-  if (mine.commits.some((x) => x.sha.toLowerCase() === exportSha)) return { sha: null, reason: "export_in_first_parent" };
+  // The first parent's side. Walk its listing down to the first commit the
+  // second parent's listing also holds (where the two sides of this file's
+  // history meet). Every commit above that point is on the first parent's
+  // side only, and the comparison credits each of them, so each must be a
+  // human's; our export there means the export is not missing from the first
+  // parent at all. The meeting point must lie BELOW the export: a meeting at
+  // or above it means the first parent already holds the export. A page that
+  // ends before the meeting point proves nothing about what lies below.
+  const otherSide = new Map<string, number>();
+  side.commits.forEach((x, i) => otherSide.set(x.sha.toLowerCase(), i));
+  const mine = await listMasterCommitsSince(env, repo, path, null, { ...opts, fromSha: first });
+  if (mine.incomplete && mine.incompleteReason !== "page_cap") {
+    return { sha: null, reason: `first_parent_listing_${mine.incompleteReason}` };
+  }
+  let met = false;
+  for (const c of mine.commits) {
+    const s = c.sha.toLowerCase();
+    if (s === exportSha) return { sha: null, reason: "export_in_first_parent" };
+    const i = otherSide.get(s);
+    if (i !== undefined) {
+      if (i <= at) return { sha: null, reason: "first_parent_meets_above_export" };
+      met = true;
+      break;
+    }
+    if (classifyMasterCommit(c).kind !== "human") return { sha: null, reason: "non_human_on_first_parent" };
+  }
+  // A complete listing that never meets the second parent's page saw every
+  // commit of this file on the first parent: all human, export absent.
+  if (!met && mine.incomplete) return { sha: null, reason: "first_parent_meeting_point_unseen" };
   return { sha: exportSha, reason: "" };
 }
 
