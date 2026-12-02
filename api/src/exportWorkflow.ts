@@ -365,25 +365,35 @@ export class ExportWorkflow extends WorkflowEntrypoint<Env, ExportParams> {
         },
       }),
     );
+    let result: Awaited<ReturnType<ExportWorkflow["runCore"]>>;
+    let ledgerWritten: boolean;
     try {
-      const result = await this.runCore(event, step, instanceId, observedAt, workflowRunId);
+      result = await this.runCore(event, step, instanceId, observedAt, workflowRunId);
       const counts = this.ledgerCounts(result.results);
       // A reimport-only self-heal run produces no export results, so its per-book
       // sync failures are caught inside runCore and surfaced only via this
       // summary — fold them into the terminal status so the dashboard never
       // reports a failed self-heal as a clean "completed" (#827 review).
       const failureCount = counts.failureCount + result.reimport.failureCount;
-      await step.do("ledger-run-completed", async () =>
+      // #1500: a run that skipped its export phase (locked-books failed) is
+      // never a clean "completed", even with zero failed items.
+      const exportSkipped = result.exportSkipped ?? null;
+      const r = result;
+      ledgerWritten = await step.do("ledger-run-completed", async () =>
         appendSyncRunEvent(this.env, {
           runId: workflowRunId,
           eventKey: syncRunEventKey(workflowRunId, "run_completed"),
           eventType: "run_completed",
           occurredAt: Date.now(),
-          status: failureCount ? "completed_with_failures" : "completed",
-          details: { ...counts, reimport: result.reimport, totalSteps: result.totalSteps },
+          status: failureCount || exportSkipped ? "completed_with_failures" : "completed",
+          details: {
+            ...counts,
+            reimport: r.reimport,
+            totalSteps: r.totalSteps,
+            ...(exportSkipped ? { exportSkipped } : {}),
+          },
         }),
       );
-      return result;
     } catch (error) {
       await step.do("ledger-run-completed", async () =>
         appendSyncRunEvent(this.env, {
@@ -397,6 +407,19 @@ export class ExportWorkflow extends WorkflowEntrypoint<Env, ExportParams> {
       );
       throw error;
     }
+    // #1500: over the per-invocation request cap every D1 write in this run
+    // fails quietly (appendSyncRunEvent returns false), so a run that cannot
+    // record its own end must not finish as `complete`: the poll cron's
+    // detector (nightlyRunWatch.ts) acts only on an errored/terminated
+    // instance with run_started and no run_completed. This covers the case
+    // where the ledger step RETURNED false; it is thrown outside the try above
+    // so that case does not reach the catch's "failed" ledger step. If the
+    // ledger step itself THROWS inside the try, the catch still runs and
+    // attempts a second, "failed" ledger-run-completed step before rethrowing.
+    if (!ledgerWritten) {
+      throw new Error(`run_completed ledger write failed for ${workflowRunId}; the run may have hit the request cap`);
+    }
+    return result;
   }
 
   // One (book, resource) export as its own retried step. A failure after the
@@ -534,6 +557,7 @@ export class ExportWorkflow extends WorkflowEntrypoint<Env, ExportParams> {
     totalSteps: number;
     results: StepResult[];
     reimport: ReimportSummary;
+    exportSkipped?: string | null;
   }> {
     const params = event.payload ?? {};
 
@@ -793,11 +817,52 @@ export class ExportWorkflow extends WorkflowEntrypoint<Env, ExportParams> {
     //     Step results are JSON-serialized: a Set would round-trip as `{}`, so
     //     this returns a plain sorted array and is converted back to a Set
     //     below, outside the step.
-    const lockedBooksArr = await step.do("locked-books", async () => {
-      const locked = await lockedBooksIn(this.env, books);
-      return [...locked].sort();
-    });
-    const lockedBooks = new Set(lockedBooksArr);
+    //
+    //     Issue #1500: if this step fails after its retries (on 2026-12-01 it
+    //     hit the per-invocation request cap), the run cannot know which books
+    //     are locked. Treating the set as empty would export published books;
+    //     treating every book as locked would dress the failure up as ordinary
+    //     lock skips. So the whole export phase (section 2, validators
+    //     included) is skipped, the run goes on to its end, and run_completed
+    //     carries `exportSkipped` with a non-clean status.
+    let lockedBooks: Set<string>;
+    let exportSkipped: string | null = null;
+    try {
+      const lockedBooksArr = await step.do("locked-books", async () => {
+        const locked = await lockedBooksIn(this.env, books);
+        return [...locked].sort();
+      });
+      lockedBooks = new Set(lockedBooksArr);
+      // The lock set was read this run, so a banner a past run raised for
+      // failing to read it is stale. Its own best-effort step (not inside
+      // locked-books), so a failed clear can never skip the export phase.
+      try {
+        await step.do("locked-books-alert-clear", async () =>
+          this.clearExportAlert("export_locked_books_failed"),
+        );
+      } catch {
+        /* best-effort */
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      exportSkipped = `locked-books failed: ${msg.slice(0, 160)}`;
+      // Every book counts as locked, as a second guard should section 2 ever
+      // run anyway; the loop below runs over no resources when exportSkipped.
+      lockedBooks = new Set(books);
+      console.error("export locked-books failed; skipping the export phase", { error: msg });
+      try {
+        await step.do("locked-books-fail-alert", async () =>
+          this.writeAlert(
+            "export_locked_books_failed",
+            `Benjamin — ${workflowRunId}: could not read which books are locked (${msg.slice(0, 160)}), ` +
+              `so no book was exported this run. Edits are safe in the editor; the next run retries.`,
+            `${this.env.DCS_BASE_URL}/unfoldingWord`,
+          ),
+        );
+      } catch {
+        /* best-effort, like the other failure alerts */
+      }
+    }
 
     // 1d. Non-blocking published-release drift detector. Compares DCS's live
     // "latest stable release" listing across all five resource repos against
@@ -825,7 +890,7 @@ export class ExportWorkflow extends WorkflowEntrypoint<Env, ExportParams> {
     //    on. Without this, a transient failure on TQ/TWL/ULT/UST would block
     //    TN validation from ever firing even after TN successfully pushed.
     const results: StepResult[] = [];
-    for (const resource of resources) {
+    for (const resource of exportSkipped ? [] : resources) {
       for (const book of books) {
         const stepName = `export-${book}-${resource}`;
         const itemResult = await this.runExportStep(step, book, resource, () =>
@@ -916,6 +981,7 @@ export class ExportWorkflow extends WorkflowEntrypoint<Env, ExportParams> {
       totalSteps: results.length,
       results,
       reimport: summarizeReimport(reimportOutcomes),
+      exportSkipped,
     };
   }
 
