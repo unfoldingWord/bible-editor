@@ -7,11 +7,12 @@
 // Run from api/:
 //   node --experimental-strip-types --no-warnings src/nightlyRunWatch.test.mjs
 
+import "./tsResolveHook.mjs";
 import { DatabaseSync } from "node:sqlite";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkNightlyRun, nightlyWatchDue, NIGHTLY_RUN_ALERT_SOURCE_PREFIX } from "./nightlyRunWatch.ts";
+const { checkNightlyRun, nightlyWatchDue, NIGHTLY_RUN_ALERT_SOURCE_PREFIX } = await import("./nightlyRunWatch.ts");
 
 let failed = 0;
 function eq(actual, expected, msg) {
