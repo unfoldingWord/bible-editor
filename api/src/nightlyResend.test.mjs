@@ -1,5 +1,6 @@
-// Issue #1503: when today's nightly run died part way, the 10:00 UTC tick of
-// the */5 poll cron starts one export-only re-send, `resend-<day>`. Driven
+// Issue #1503: when today's nightly run died part way, a :00 tick of the */5
+// poll cron between 10:00 and 20:00 UTC starts one export-only re-send,
+// `resend-<day>`. Driven
 // the way index.ts drives it: the dead-run detector first, then the re-send,
 // on the same tick, against the real migration schema.
 //
@@ -95,15 +96,31 @@ async function tick(env, iso) {
   return runNightlyResend(env, t);
 }
 
-console.log("\n[#1503 re-send: time gate]");
+console.log("\n[#1503 re-send: time gate — :00 ticks 10:00 through 20:00 UTC]");
 {
-  eq(nightlyResendDue(Date.parse("2026-12-02T10:00:00Z")), true, "10:00 UTC tick is due");
-  eq(nightlyResendDue(Date.parse("2026-12-02T10:05:00Z")), false, "10:05 is not due");
-  eq(nightlyResendDue(Date.parse("2026-12-02T09:00:00Z")), false, "09:00 (Door43's merge sweep) is not due");
-  eq(nightlyResendDue(Date.parse("2026-12-02T11:00:00Z")), false, "11:00 is not due");
+  for (const h of ["10", "11", "13", "20"]) {
+    eq(nightlyResendDue(Date.parse(`2026-12-02T${h}:00:00Z`)), true, `${h}:00 UTC tick is due`);
+  }
+  eq(nightlyResendDue(Date.parse("2026-12-02T10:04:59Z")), true, "10:04:59 is still the :00 tick");
+  for (const t of ["10:05", "13:30", "20:05", "11:55"]) {
+    eq(nightlyResendDue(Date.parse(`2026-12-02T${t}:00Z`)), false, `${t} (minutes >= 5) is not due`);
+  }
+  for (const t of ["09:00", "09:55", "21:00", "06:00", "00:00"]) {
+    eq(nightlyResendDue(Date.parse(`2026-12-02T${t}:00Z`)), false, `${t} is not due`);
+  }
 }
 
-console.log("\n[#1503 re-send: a dead nightly run gets exactly one re-send at 10:00]");
+// The re-send's own first step writes run_started under its instance id.
+const resendStarted = (sqlite) => startRun(sqlite, `resend-${DAY}`, Date.parse(`${DAY}T10:00:05Z`));
+const insertCompleted = (sqlite, status, details, at) =>
+  sqlite
+    .prepare(
+      `INSERT INTO sync_run_log (run_id, event_key, event_type, status, details_json, occurred_at)
+       VALUES (?, ?, 'run_completed', ?, ?, ?)`,
+    )
+    .run(NIGHTLY, `${NIGHTLY}:run_completed`, status, JSON.stringify(details), at);
+
+console.log("\n[#1503 re-send: a dead nightly run gets exactly one re-send]");
 {
   const { sqlite, env, created } = freshEnv();
   startRun(sqlite, NIGHTLY, Date.parse(`${DAY}T05:30:00Z`));
@@ -115,11 +132,98 @@ console.log("\n[#1503 re-send: a dead nightly run gets exactly one re-send at 10
   const res = await tick(env, `${DAY}T10:00:00Z`);
   eq(res, { action: "dispatched", day: DAY, id: `resend-${DAY}` }, "10:00 tick dispatches resend-<day>");
   eq(created, [{ id: `resend-${DAY}`, params: { exportOnly: true } }], "one create, exportOnly, fixed id");
+  resendStarted(sqlite);
   eq((await tick(env, `${DAY}T10:05:00Z`)).action, "not_due", "10:05 tick starts nothing");
-  eq((await tick(env, `${DAY}T11:00:00Z`)).action, "not_due", "11:00 tick starts nothing");
-  const dup = await runNightlyResend(env, Date.parse(`${DAY}T10:00:00Z`));
-  eq(dup.action, "already_dispatched", "a repeated 10:00 tick hits the duplicate id and reads as already done");
+  // Count create() calls, not just successes: the run_started guard must stop
+  // the create before the duplicate-id guard is reached.
+  let createCalls = 0;
+  const realCreate = env.EXPORT_WORKFLOW.create;
+  env.EXPORT_WORKFLOW.create = async (o) => {
+    createCalls++;
+    return realCreate(o);
+  };
+  for (const h of ["11", "12", "20"]) {
+    eq((await tick(env, `${DAY}T${h}:00:00Z`)).action, "already_dispatched", `${h}:00 sees the re-send's run_started`);
+  }
+  eq(createCalls, 0, "no create was attempted once the re-send had started");
+  eq((await tick(env, `${DAY}T21:00:00Z`)).action, "not_due", "21:00 tick starts nothing");
   eq(created.length, 1, "still exactly one re-send");
+}
+
+console.log("\n[#1503 re-send: before its run_started lands, the duplicate id is the second guard]");
+{
+  const { sqlite, env, created } = freshEnv();
+  startRun(sqlite, NIGHTLY, Date.parse(`${DAY}T05:30:00Z`));
+  eq((await tick(env, `${DAY}T10:00:00Z`)).action, "dispatched", "10:00 dispatches");
+  const dup = await runNightlyResend(env, Date.parse(`${DAY}T11:00:00Z`));
+  eq(dup.action, "already_dispatched", "11:00 with no run_started yet hits the duplicate id, read as already done");
+  eq(created.length, 1, "still exactly one re-send");
+}
+
+console.log("\n[#1503 re-send: a create that fails at 10:00 is retried at 11:00]");
+{
+  const { sqlite, env, created } = freshEnv();
+  startRun(sqlite, NIGHTLY, Date.parse(`${DAY}T05:30:00Z`));
+  const realCreate = env.EXPORT_WORKFLOW.create;
+  env.EXPORT_WORKFLOW.create = async () => {
+    throw new Error("internal error");
+  };
+  const realError = console.error;
+  console.error = () => {};
+  let first;
+  try {
+    first = await tick(env, `${DAY}T10:00:00Z`);
+  } finally {
+    console.error = realError;
+  }
+  eq(first.action, "dispatch_failed", "10:00 create fails");
+  env.EXPORT_WORKFLOW.create = realCreate;
+  eq((await tick(env, `${DAY}T11:00:00Z`)).action, "dispatched", "11:00 dispatches");
+  eq(created.length, 1, "one re-send");
+}
+
+console.log("\n[#1503 re-send: a death recorded at 13:00 is re-sent at 13:00]");
+{
+  let status = "running";
+  const { sqlite, env, created } = freshEnv(() => status);
+  startRun(sqlite, NIGHTLY, Date.parse(`${DAY}T05:30:00Z`));
+  for (const h of ["10", "11", "12"]) {
+    eq((await tick(env, `${DAY}T${h}:00:00Z`)).action, "nightly_not_failed", `${h}:00: still running, nothing`);
+  }
+  status = "errored";
+  eq((await tick(env, `${DAY}T13:00:00Z`)).action, "dispatched", "13:00: the detector records it and the re-send starts");
+  eq(created.length, 1, "one re-send");
+}
+
+console.log("\n[#1503 re-send: a nightly that skipped its export phase (#1500 locked-books failure) counts as dead]");
+{
+  // ExportWorkflow.run() records this as completed_with_failures with
+  // details.exportSkipped; the instance completes, so the detector never
+  // writes a failed row for it.
+  const { sqlite, env, created } = freshEnv(() => "complete");
+  startRun(sqlite, NIGHTLY, Date.parse(`${DAY}T05:30:00Z`));
+  insertCompleted(
+    sqlite,
+    "completed_with_failures",
+    { itemCount: 0, successCount: 0, skipCount: 0, failureCount: 0, totalSteps: 0, exportSkipped: "locked-books failed: Too many API requests by single Worker invocation" },
+    Date.parse(`${DAY}T05:50:00Z`),
+  );
+  eq((await tick(env, `${DAY}T10:00:00Z`)).action, "dispatched", "dispatched");
+  eq(created.length, 1, "one re-send");
+}
+
+console.log("\n[#1503 re-send: completed_with_failures without exportSkipped does not count]");
+{
+  const { sqlite, env, created } = freshEnv(() => "complete");
+  startRun(sqlite, NIGHTLY, Date.parse(`${DAY}T05:30:00Z`));
+  insertCompleted(
+    sqlite,
+    "completed_with_failures",
+    { itemCount: 330, successCount: 300, skipCount: 25, failureCount: 5, totalSteps: 330 },
+    Date.parse(`${DAY}T06:50:00Z`),
+  );
+  eq((await tick(env, `${DAY}T10:00:00Z`)).action, "nightly_not_failed", "nothing dispatched");
+  eq(created.length, 0, "no create");
 }
 
 console.log("\n[#1503 re-send: the detector's own record in the same 10:00 tick counts]");

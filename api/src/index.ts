@@ -431,9 +431,9 @@ export default {
       } catch (e) {
         console.error("nightly run watch failed", e instanceof Error ? e.message : String(e));
       }
-      // Issue #1503: on the 10:00 UTC tick, if today's nightly run is recorded
-      // failed (by the check just above or by the run itself), start one
-      // export-only re-send (see nightlyResend.ts). After the watch so a death
+      // Issue #1503: on the :00 ticks from 10:00 to 20:00 UTC, if today's
+      // nightly run is recorded dead (by the check just above, by the run
+      // itself, or as an exportSkipped run), start one export-only re-send (see nightlyResend.ts). After the watch so a death
       // it records this tick counts; its own try/catch so it runs even if the
       // watch threw.
       try {
