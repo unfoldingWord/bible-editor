@@ -1660,6 +1660,11 @@ async function run() {
             [xMsg(`Merge pull request 'bible-editor: JER ust → master' (#4801) from ${BRANCH} into master`), cmListed, bListed, oldHumanListed]],
           ["a human merge that is not a pull request landing",
             [xMsg(`Merge branch '${BRANCH}'`), cmListed, bListed, oldHumanListed]],
+          // The chain from an AI base down to the export runs through real
+          // parents: an AI push whose parent is the branch commit, not the
+          // landing merge, does not hold master's side (CM).
+          ["an AI push above the landing merge whose parent is the branch commit",
+            [gc(OTHER, "UST: EZK 48 [v3]", "2026-11-11T22:00:00Z", [B], "bot@unfoldingword.org"), xListed(), cmListed, bListed, oldHumanListed]],
           ["a landing merge inside the window",
             [xListed({ commit: { ...xListed().commit, committer: { date: "2026-11-12T08:00:00Z" } } }), cmListed, bListed, oldHumanListed]],
         ];
@@ -1718,6 +1723,11 @@ async function run() {
           ["page 2 of the second parent still does not hold the shared row",
             [page(TIP, 1, [oldExportListed, oldHumanListed], more), page(TIP, 2, [oldH2Listed], more),
               page(HUMAN, 1, [localHumanListed, oldAiListed], more)], 3],
+          // A row newer than the second parent's oldest listed row cannot be
+          // on its next page (date order): no read, as before #1506 item 3.
+          ["a non-human first-parent row newer than the second parent's page",
+            [page(TIP, 1, [oldExportListed, oldHumanListed], more),
+              page(HUMAN, 1, [localHumanListed, gc(IN_WIN, "UST: EZK 48 [v6]", "2026-11-11T12:00:00Z", [BASE], "bot@unfoldingword.org")], more)], 2],
           ["a complete second-parent listing (no page to read)",
             [page(TIP, 1, [oldExportListed, oldHumanListed]), page(HUMAN, 1, [localHumanListed, oldAiListed], more)], 2],
           ["a failed page-2 read",

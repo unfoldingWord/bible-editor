@@ -981,7 +981,7 @@ async function exportBeforeWindowForMerge(
   let minePages = 1;
   for (;;) {
     let met = false;
-    let unplaced = false;
+    let unplaced: MasterCommit | null = null;
     for (const c of mineRows) {
       const s = c.sha.toLowerCase();
       if (exportShas.has(s)) return { sha: null, reason: "export_in_first_parent" };
@@ -992,7 +992,7 @@ async function exportBeforeWindowForMerge(
         break;
       }
       if (classifyMasterCommit(c).kind !== "human") {
-        unplaced = true;
+        unplaced = c;
         break;
       }
     }
@@ -1001,7 +1001,18 @@ async function exportBeforeWindowForMerge(
     // every commit of this file on the first parent: all human, export
     // absent.
     if (!unplaced && !mineMore) return { sha: baseSha, reason: "" };
-    const canSide = sideMore && sidePages < LINEAGE_MERGE_LISTING_MAX_PAGES;
+    // By date order, the second parent's next page holds only rows no newer
+    // than the oldest one already read: a row newer than that is not on it,
+    // so its read is skipped (a pull request's merge, whose first parent is
+    // master, refuses here for its master-side AI push as before, at no
+    // extra cost). An unknown date reads nothing.
+    const sideCouldHold = (row: MasterCommit | undefined) => {
+      const t = Date.parse(row?.committerDate ?? "");
+      const oldest = Date.parse(sideRows[sideRows.length - 1]?.committerDate ?? "");
+      return Number.isFinite(t) && Number.isFinite(oldest) && t <= oldest;
+    };
+    const canSide =
+      sideMore && sidePages < LINEAGE_MERGE_LISTING_MAX_PAGES && sideCouldHold(unplaced ?? mineRows[mineRows.length - 1]);
     // Only the second parent's history can place a non-human row.
     const canMine = !unplaced && mineMore && minePages < LINEAGE_MERGE_LISTING_MAX_PAGES;
     if (!canSide && !canMine) {
