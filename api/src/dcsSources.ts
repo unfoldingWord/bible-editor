@@ -1174,7 +1174,20 @@ export async function fetchHumanTouchedRefs(
     const parentShas = Array.isArray(c.allParentShas)
       ? c.allParentShas.map((p) => (typeof p === "string" ? p.toLowerCase() : ""))
       : [];
-    let exportParents = parentShas.length > 1 ? parentShas.filter((p) => ours.has(p)) : [];
+    // #1509: a malformed parent list (parentsCheck) that still names our
+    // export keeps this comparison. The ledger keeps a bad entry as a string,
+    // so its length is exact; the live walk drops one, so a third parent may
+    // be missing and its content credited here. Every fallback credits that
+    // content too (the first-parent `.diff` reads the merge against its true
+    // first parent; incomplete evidence is the file-level answer), and the
+    // `.diff` also credits our export's own verses whenever the export is not
+    // the first parent (#1348). Comparing against the other surviving parents
+    // as well would drop the human side this comparison keeps (above). So
+    // only the export is compared, and a malformed list counts as a merge with
+    // a single survivor: a bad entry plus a usable one is at least two
+    // parents (Gitea's [<bad>, {sha: export}] reads as [export]).
+    const isMerge = parentShas.length > 1 || (c.parentsCheck === "malformed" && parentShas.length > 0);
+    let exportParents = isMerge ? parentShas.filter((p) => ours.has(p)) : [];
     // A malformed parent list (parentsCheck) proves no two-parent shape here
     // either, as on the #1502 path below (#1506 item 4).
     if (exportParents.length === 0 && parentShas.length === 2 && ours.size > 0 && sinceTime != null && c.parentsCheck !== "malformed") {
