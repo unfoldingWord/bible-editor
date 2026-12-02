@@ -1883,6 +1883,16 @@ async function run() {
           const ev = await fetchHumanTouchedRefs(withDb(ledgerRows()), "en_ust", EZK, [pullMerge()], [], SHAPE1);
           assert(diffKept(ev), "#1510: a first parent holding the branch commit keeps the first-parent diff answer");
         }
+        {
+          // The landing merge IS listed, but its listed row does not prove it
+          // (a malformed parent list): the ledger's good row does not
+          // override the listing's doubt.
+          const xBad = { ...gc(X, landingMsg, "2026-11-11T20:00:00Z", [P1, B], "rich.mahn@unfoldingword.org"),
+            parents: [{ sha: P1 }, { sha: B }, null] };
+          serve([...xFiles(), listing(TIP, [xBad, bListed, oldHumanListed]), listing(HUMAN, [localHumanListed])]);
+          const ev = await fetchHumanTouchedRefs(withDb(ledgerRows()), "en_ust", EZK, [pullMerge()], [], SHAPE1);
+          assert(diffKept(ev), "#1510: a listed landing merge its own row does not prove keeps the first-parent diff answer");
+        }
       }
 
       // ── #1506 item 3: a human branch deeper than one listing page ─────────
