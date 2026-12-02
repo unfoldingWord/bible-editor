@@ -10886,8 +10886,9 @@ export interface LockedMirrorResult {
 // (up to 90 statements, a write plus its audit row) match the merge's
 // WRITE_BATCH of 90. 2000 rows is 45 batches, so a step costs about six reads
 // plus 45 batches. That cost is not isolated per step: it counts against the
-// ~1000-subrequest budget the whole Workflow run shares across all its steps
-// (#1500; STATE.md nightly-sync-subrequest-cap).
+// one subrequest budget the whole Workflow run shares across all its steps
+// (#1500 died near ~1000; whether #1505's higher limit lifts that is unproven,
+// STATE.md nightly-sync-subrequest-cap).
 const MIRROR_ROWS_PER_BATCH = Math.floor(WRITE_BATCH / 2);
 let MIRROR_ROWS_PER_STEP = 2000;
 // Test-only (lockedMirrorJourney.test.mjs): shrink the per-step cap so a
@@ -11176,7 +11177,7 @@ async function mirrorLockedTsv(
   }
   out.skippedLocked = lockedChapters.size;
 
-  // Bounded per step (the ~1000-subrequest budget, shared by the whole Workflow
+  // Bounded per step (the subrequest budget is shared by the whole Workflow
   // run, STATE.md nightly-sync-subrequest-cap): at most
   // MIRROR_ROWS_PER_STEP rows, MIRROR_ROWS_PER_BATCH to a batch (one
   // subrequest each). The caller re-runs this step, re-planning from fresh D1,

@@ -756,7 +756,8 @@ export class ExportWorkflow extends WorkflowEntrypoint<Env, ExportParams> {
       //        one retryable unit, and once per run rather than per book. (Its
       //        cost is small — a handful of D1 reads and at most
       //        ~60 Gitea fetches. A step.do does not get a fresh subrequest
-      //        budget: one run shares one budget across all its steps, #1500.)
+      //        budget: one run shares one budget across all its steps, #1500;
+      //        STATE.md nightly-sync-subrequest-cap.)
       //
       //        TWO GATES beyond the enclosing one, both narrowing:
       //
