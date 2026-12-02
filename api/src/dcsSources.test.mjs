@@ -1604,6 +1604,146 @@ async function run() {
           `#1502: a long-lived feature branch's merge stays a complete, narrow answer (got ${ev.reason || ev.refs.length + " refs"})`);
       }
 
+      // ── #1506 item 2: our export landed by a MERGE commit, not a squash ──
+      // The second parent's newest `ours` row is then the branch commit B
+      // ("bible-editor export: … → EZK-be-…"), which proves nothing about
+      // master on its own (#1502 review). Measured read-only on Door43
+      // 2026-12-02 (en_ult 0cdf96ea0a): a path-scoped listing shows a merge
+      // only when the file differs from BOTH its parents, so Gitea's landing
+      // merge X ("Merge pull request 'bible-editor: … → master' (#N) from
+      // EZK-be-… into master") is listed only when master also changed the
+      // file between B's branch point and the landing (CM here). When it is
+      // listed, with B as its real second parent, X is master's own commit
+      // holding B, and X (not B) is the comparison base: comparing against B
+      // would credit CM's AI verse (48:6) as human (#540).
+      {
+        const X = "3e30000000000000000000000000000000000000";
+        const B = "b4e1000000000000000000000000000000000000";
+        const CM = "a1c0000000000000000000000000000000000000";
+        const OTHER = "0707000000000000000000000000000000000000";
+        const BRANCH = "EZK-be-Grant_Ailie";
+        const AI6 = "\\v 6 six by the AI";
+        const bListed = gc(B, `bible-editor export: EZK ust → ${BRANCH} (export-123)`, "2026-11-11T19:18:36Z", [OLD_HUMAN]);
+        const cmListed = gc(CM, "UST: EZK 48 [v6]", "2026-11-11T19:30:00Z", [OLD_HUMAN], "bot@unfoldingword.org");
+        const xListed = (over = {}) => ({
+          ...gc(X, `Merge pull request 'bible-editor: EZK ust → master' (#4801) from ${BRANCH} into master`,
+            "2026-11-11T20:00:00Z", [CM, B], "rich.mahn@unfoldingword.org"),
+          ...over,
+        });
+        const xFiles = () => [raw(MERGE, lines({ ...H, ...E, 7: AI6 })), raw(X, lines({ ...E, 7: AI6 })), ...noOursFiles()];
+        {
+          serve([...xFiles(), listing(TIP, [xListed(), cmListed, bListed, oldHumanListed]), listing(HUMAN, [localHumanListed])]);
+          const ev = await fetchHumanTouchedRefs(env, "en_ust", EZK, [pullMerge()], [], SHAPE1);
+          assert(ev.complete === true && ev.refs.includes("48:2"),
+            `#1506 item 2: a pull merge over a merge-landed export credits the editor's own edit (48:2) (got ${ev.reason || ev.refs})`);
+          assert(!ev.refs.includes("48:4") && !ev.refs.includes("48:6"), "  ...and neither our export's verse (48:4) nor master's AI verse (48:6)");
+          assert(asked.some((u) => u.includes(`raw/${EZK}?ref=${X}`)) && !asked.some((u) => u.includes(`${MERGE}.diff`)),
+            "  ...compared against the landing merge, without the first-parent diff");
+          assert(asked.length === 4, `  ...for the same four subrequests as #1502 (got ${asked.length})`);
+        }
+        const xMsg = (m) => xListed({ commit: { ...xListed().commit, message: m } });
+        const refused = [
+          ["a branch export with no landing merge listed", [cmListed, bListed, oldHumanListed]],
+          ["a landing merge whose parents do not hold the branch commit",
+            [xListed({ parents: [{ sha: CM }, { sha: OTHER }] }), cmListed, bListed, oldHumanListed]],
+          ["a landing merge with the branch commit as its FIRST parent (master merged into the branch)",
+            [xListed({ parents: [{ sha: B }, { sha: CM }] }), cmListed, bListed, oldHumanListed]],
+          ["a landing merge with three parents",
+            [xListed({ parents: [{ sha: CM }, { sha: B }, { sha: OTHER }] }), cmListed, bListed, oldHumanListed]],
+          ["a landing merge whose parent list is malformed",
+            [xListed({ parents: [{ sha: CM }, { sha: B }, null] }), cmListed, bListed, oldHumanListed]],
+          ["a merge of the export branch into a branch other than master",
+            [xMsg(`Merge pull request 'bible-editor: EZK ust → master' (#4801) from ${BRANCH} into feature`), cmListed, bListed, oldHumanListed]],
+          ["a landing merge from a different branch",
+            [xMsg("Merge pull request 'bible-editor: EZK ust → master' (#4801) from EZK-be-Someone into master"), cmListed, bListed, oldHumanListed]],
+          ["a landing merge of another book's export",
+            [xMsg(`Merge pull request 'bible-editor: JER ust → master' (#4801) from ${BRANCH} into master`), cmListed, bListed, oldHumanListed]],
+          ["a human merge that is not a pull request landing",
+            [xMsg(`Merge branch '${BRANCH}'`), cmListed, bListed, oldHumanListed]],
+          ["a landing merge inside the window",
+            [xListed({ commit: { ...xListed().commit, committer: { date: "2026-11-12T08:00:00Z" } } }), cmListed, bListed, oldHumanListed]],
+        ];
+        for (const [what, rows] of refused) {
+          serve([...xFiles(), listing(TIP, rows), listing(HUMAN, [localHumanListed])]);
+          const ev = await fetchHumanTouchedRefs(env, "en_ust", EZK, [pullMerge()], [], SHAPE1);
+          assert(diffKept(ev) && !asked.some((u) => u.includes(`raw/${EZK}?ref=${X}`)), `#1506 item 2: ${what} keeps the first-parent diff answer`);
+        }
+        {
+          // The first parent holds the branch commit (it pulled the export
+          // branch itself): the export is not missing from it. Refuse.
+          serve([...xFiles(), listing(TIP, [xListed(), cmListed, bListed, oldHumanListed]),
+            listing(HUMAN, [gc(HUMAN, "Fix", "2026-11-11T21:00:00Z", [B]), bListed, oldHumanListed])]);
+          const ev = await fetchHumanTouchedRefs(env, "en_ust", EZK, [pullMerge()], [], SHAPE1);
+          assert(diffKept(ev), "#1506 item 2: a first parent holding the branch commit keeps the first-parent diff answer");
+        }
+      }
+
+      // ── #1506 item 3: a human branch deeper than one listing page ─────────
+      // A `git pull` merge of a local branch cut long ago: master's side has
+      // more than a page (50) of this file's commits since the branch point,
+      // so the first parent's walk reaches shared history (an old AI push,
+      // OLD_AI) that the second parent's first page does not hold. Before,
+      // that refused (non_human_on_first_parent / meeting point unseen). Now
+      // ONE more page of the listing that ran out is read, only on that path.
+      {
+        const OLD_AI = "a10d000000000000000000000000000000000000";
+        const OLD_H2 = "02d0000000000000000000000000000000000000";
+        const IN_WIN = "1a1a000000000000000000000000000000000000";
+        const oldAiListed = gc(OLD_AI, "UST: EZK 48 [v5]", "2026-11-09T12:00:00Z", [BASE], "bot@unfoldingword.org");
+        const oldH2Listed = gc(OLD_H2, "Older fix 2", "2026-11-09T08:00:00Z", [BASE], "someone@example.org");
+        const page = (from, n, body, opts) => [`commits?sha=${from}&path=${encodeURIComponent(EZK)}&page=${n}&`, () => listRes(body, opts)];
+        const more = { hasMore: true };
+        const deepOk = [
+          ["the walk reaches an old AI push held only by the second parent's page 2",
+            [page(TIP, 1, [oldExportListed, oldHumanListed], more), page(TIP, 2, [oldAiListed, oldH2Listed], more),
+              page(HUMAN, 1, [localHumanListed, oldAiListed, oldH2Listed], more)],
+            `sha=${TIP}&path=${encodeURIComponent(EZK)}&page=2&`],
+          ["the meeting point (a human commit) is on the second parent's page 2",
+            [page(TIP, 1, [oldExportListed, oldHumanListed], more), page(TIP, 2, [oldH2Listed], more),
+              page(HUMAN, 1, [localHumanListed, oldH2Listed], more)],
+            `sha=${TIP}&path=${encodeURIComponent(EZK)}&page=2&`],
+          ["the meeting point is on the first parent's page 2 (a long branch, master's page complete)",
+            [page(TIP, 1, [oldExportListed, oldHumanListed]),
+              page(HUMAN, 1, [localHumanListed], more), page(HUMAN, 2, [oldHumanListed], more)],
+            `sha=${HUMAN}&path=${encodeURIComponent(EZK)}&page=2&`],
+        ];
+        for (const [what, routes, extra] of deepOk) {
+          serve([...routes, ...noOursFiles()]);
+          const ev = await fetchHumanTouchedRefs(env, "en_ust", EZK, [pullMerge()], [], SHAPE1);
+          assert(ev.complete === true && ev.refs.includes("48:2") && !ev.refs.includes("48:4") && !asked.some((u) => u.includes(`${MERGE}.diff`)),
+            `#1506 item 3: ${what}: the editor's own edit is credited (got ${ev.reason || ev.refs})`);
+          assert(asked.length === 5 && asked.some((u) => u.includes(extra)), `  ...for one extra page read (got ${asked.length})`);
+        }
+        const deepRefused = [
+          ["page 2 of the second parent still does not hold the shared row",
+            [page(TIP, 1, [oldExportListed, oldHumanListed], more), page(TIP, 2, [oldH2Listed], more),
+              page(HUMAN, 1, [localHumanListed, oldAiListed], more)], 3],
+          ["a complete second-parent listing (no page to read)",
+            [page(TIP, 1, [oldExportListed, oldHumanListed]), page(HUMAN, 1, [localHumanListed, oldAiListed], more)], 2],
+          ["a failed page-2 read",
+            [page(TIP, 1, [oldExportListed, oldHumanListed], more), [`sha=${TIP}&path=${encodeURIComponent(EZK)}&page=2&`, () => res({ ok: false })],
+              page(HUMAN, 1, [localHumanListed, oldAiListed], more)], 3],
+          ["an unlisted in-window commit on the second parent's page 2",
+            [page(TIP, 1, [oldExportListed, oldHumanListed], more),
+              page(TIP, 2, [gc(IN_WIN, "UST: EZK 48 [v3]", "2026-11-12T09:00:00Z", [BASE], "bot@unfoldingword.org"), oldAiListed], more),
+              page(HUMAN, 1, [localHumanListed, oldAiListed], more)], 3],
+          ["a non-human commit only on the first parent's page 2",
+            [page(TIP, 1, [oldExportListed, oldHumanListed]),
+              page(HUMAN, 1, [localHumanListed], more), page(HUMAN, 2, [oldAiListed, oldHumanListed], more)], 3],
+          ["two pages of each side that never meet (no third page is read)",
+            [page(TIP, 1, [oldExportListed, oldHumanListed], more), page(TIP, 2, [oldH2Listed], more),
+              page(HUMAN, 1, [localHumanListed], more), page(HUMAN, 2, [gc(OLD_AI, "Old fix", "2026-11-08T12:00:00Z", [BASE])], more)], 4],
+        ];
+        for (const [what, routes, calls] of deepRefused) {
+          serve([...routes, ...noOursFiles()]);
+          const ev = await fetchHumanTouchedRefs(env, "en_ust", EZK, [pullMerge()], [], SHAPE1);
+          assert(diffKept(ev), `#1506 item 3: ${what} keeps the first-parent diff answer`);
+          assert(!asked.some((u) => u.includes("&page=3&")), "  ...and never reads a third page");
+          // calls = listing reads; the diff path then adds three.
+          assert(asked.length === calls + 3, `  ...after ${calls} listing reads (got ${asked.length - 3})`);
+        }
+      }
+
       // ── A merge byte-identical to our export (#1351 shape 2) ──────────────
       // Measured read-only on Door43 2026-11-13: Gitea lists a merge's `files`
       // against its FIRST parent (en_ust 245ed073: the human side touched
