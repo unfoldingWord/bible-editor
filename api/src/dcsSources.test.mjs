@@ -1372,6 +1372,25 @@ async function run() {
           assert(ev.complete === false && ev.refs.length === 0 && ev.exportEqualMergesOnly === true,
             "#1506: a pull merge identical to the AI base, alone in the window, is flagged as holding no human edit");
         }
+        {
+          // Review F1: an AI commit A on a line cut from master BEFORE our
+          // export, committed after it, landed on master by a listed human
+          // merge M2. By date A sits above our export, but A's tree does not
+          // hold it: comparing against A would credit our export's verse
+          // (48:4) as human (#540). A's parents do not lead to our export
+          // through the listed rows, so refuse.
+          const M2 = "4d20000000000000000000000000000000000000";
+          const sideAi = gc(AI, "UST: EZK 48 [v6]", "2026-11-12T08:00:00Z", [OLD_HUMAN], "bot@unfoldingword.org");
+          const m2Listed = gc(M2, "Merge branch 'ai'", "2026-11-12T09:00:00Z", [OLD_EXPORT, AI], "someone@example.org");
+          const m2Diff = [...hdr, "@@ -8 +8 @@", "-\\v 6 six", "+\\v 6 six by the AI", ""].join("\n");
+          serve([raw(MERGE, AI_MERGE_TEXT), raw(AI, lines({ 7: "\\v 6 six by the AI" })), ...noOursFiles(),
+            listing(TIP, [m2Listed, sideAi, oldExportListed, oldHumanListed]), listing(HUMAN, [localHumanListed]),
+            [`git/commits/${M2}.diff`, () => res({ body: m2Diff })], raw(M2, AI_TEXT)]);
+          const m2 = { sha: M2, message: "Merge branch 'ai'", authorEmail: "someone@example.org", parentSha: OLD_EXPORT, allParentShas: [OLD_EXPORT] };
+          const ev = await fetchHumanTouchedRefs(env, "en_ust", EZK, [pullMerge(), m2], [], SHAPE1);
+          assert(diffKept(ev) && !asked.some((u) => u.includes(`raw/${EZK}?ref=${AI}`)),
+            "#1506 review F1: an AI commit on a side line (its tree lacks our export) is not compared against");
+        }
         // Refusals that keep the first-parent diff (#1506).
         const AI0 = "a1a0000000000000000000000000000000000000";
         const HP = "4a6d000000000000000000000000000000000000";
