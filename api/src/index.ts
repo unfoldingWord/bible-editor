@@ -28,7 +28,7 @@ import { bookLockGuard } from "./bookLockGuard";
 import { serveHashedAsset } from "./staticAssets";
 import { EDIT_LOG_SWEEP_SQL, EDIT_LOG_RETENTION_SECONDS, raiseEditLogSweepBoundaryAlerts } from "./editLogSweep";
 import { PUBLISHED_BOOKS } from "./publishedGuard";
-import { checkNightlyRun, nightlyWatchDue } from "./nightlyRunWatch";
+import { runNightlyWatch } from "./nightlyRunWatch";
 import { DCS_COMMITS_SWEEP_SQL, DCS_COMMITS_SWEEP_COVERAGE_SQL, DCS_COMMITS_RETENTION_SECONDS } from "./dcsCommitsSweep";
 import { attachAuth, requireAuth, requireCsrf, mintDevToken, startDcsAuth, callbackDcsAuth, authMe, authLogout, refreshToken, updateLastLocation, currentUserId, verifyToken } from "./auth";
 
@@ -412,6 +412,23 @@ export default {
       return;
     }
     if (controller.cron === POLL_CRON) {
+      // Issue #1500: a nightly run that hit the per-invocation request cap
+      // cannot record its own failure, so this tick (a fresh budget) reads the
+      // status of yesterday's and today's `nightly-<day>` instances and records
+      // a dead run once: an alert plus a failed run_completed row. On the :00
+      // tick of each hour, from `controller.scheduledTime` for the same reason
+      // as the sweeps below. It runs FIRST, in its own try/catch: the work
+      // below (pipeline poll, unguarded stale-lock sweep) can throw when D1 is
+      // unhealthy, which is exactly when this check matters.
+      try {
+        for (const res of await runNightlyWatch(env, controller.scheduledTime)) {
+          if (res.action !== "none" && res.action !== "no_instance") {
+            console.log(JSON.stringify({ job: "nightly_run_watch", ...res }));
+          }
+        }
+      } catch (e) {
+        console.error("nightly run watch failed", e instanceof Error ? e.message : String(e));
+      }
       await pollAllNonTerminal(env);
       // Stale-lock sweep for book_import_locks. Imports take 5-60s in
       // practice; anything past 10 minutes is a Worker that died mid-import
@@ -520,23 +537,6 @@ export default {
           await raiseEditLogSweepBoundaryAlerts(env, undefined, PUBLISHED_BOOKS);
         } catch (e) {
           console.error("edit_log sweep boundary alarm failed", e instanceof Error ? e.message : String(e));
-        }
-      }
-      // Issue #1500: a nightly run that hit the per-invocation request cap
-      // cannot record its own failure, so this tick (a fresh budget) reads the
-      // day's instance status and records a dead run once: a failed
-      // run_completed row plus an alert. Hourly from 06:00 UTC, gated on
-      // scheduledTime for the same reason as the sweeps above; the day is the
-      // tick's own UTC date, which matches the 05:30 cron's `nightly-<day>`.
-      if (nightlyWatchDue(controller.scheduledTime)) {
-        try {
-          const day = new Date(controller.scheduledTime).toISOString().slice(0, 10);
-          const res = await checkNightlyRun(env, day);
-          if (res.action !== "none" && res.action !== "no_instance") {
-            console.log(JSON.stringify({ job: "nightly_run_watch", day, ...res }));
-          }
-        } catch (e) {
-          console.error("nightly run watch failed", e instanceof Error ? e.message : String(e));
         }
       }
       return;

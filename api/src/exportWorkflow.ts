@@ -411,8 +411,11 @@ export class ExportWorkflow extends WorkflowEntrypoint<Env, ExportParams> {
     // fails quietly (appendSyncRunEvent returns false), so a run that cannot
     // record its own end must not finish as `complete`: the poll cron's
     // detector (nightlyRunWatch.ts) acts only on an errored/terminated
-    // instance with run_started and no run_completed. Thrown outside the try
-    // above so its catch does not attempt a second ledger step.
+    // instance with run_started and no run_completed. This covers the case
+    // where the ledger step RETURNED false; it is thrown outside the try above
+    // so that case does not reach the catch's "failed" ledger step. If the
+    // ledger step itself THROWS inside the try, the catch still runs and
+    // attempts a second, "failed" ledger-run-completed step before rethrowing.
     if (!ledgerWritten) {
       throw new Error(`run_completed ledger write failed for ${workflowRunId}; the run may have hit the request cap`);
     }

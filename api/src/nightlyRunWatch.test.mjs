@@ -148,7 +148,7 @@ console.log("\n[#1500 detector: an unexpected Workflows API error is logged, not
   startRun(sqlite);
   const logged = [];
   const realError = console.error;
-  console.error = (...a) => logged.push(a.map(String).join(" "));
+  console.error = (...a) => logged.push(a.map((x) => (typeof x === "string" ? x : JSON.stringify(x))).join(" "));
   let res;
   try {
     res = await checkNightlyRun(env, DAY);
@@ -164,7 +164,7 @@ console.log("\n[#1500 detector: an unexpected Workflows API error is logged, not
     throw new Error("instance.not_found");
   });
   const logged2 = [];
-  console.error = (...a) => logged2.push(a.map(String).join(" "));
+  console.error = (...a) => logged2.push(a.map((x) => (typeof x === "string" ? x : JSON.stringify(x))).join(" "));
   try {
     eq((await checkNightlyRun(quiet.env, DAY)).action, "no_instance", "not-found is no_instance");
   } finally {
