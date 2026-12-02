@@ -820,6 +820,11 @@ async function exportAncestorForMerge(
 // it credits master's in-window AI pushes as human (adopt_conflict lets AI
 // text beat a later app edit, against #540) and a long feature branch blows
 // LINEAGE_REF_CAP.
+// Our export PR's title, which the squash merge into master keeps as its
+// subject (exportWorkflow.ts's ensureDcsPr titles; measured on Door43 as
+// `bible-editor: JER tq → master (#864)`).
+const MASTER_EXPORT_SUBJECT = /^bible-editor:\s.+\s→ master(?:\s|$)/;
+
 async function exportBeforeWindowForMerge(
   env: Env,
   repo: string,
@@ -842,12 +847,28 @@ async function exportBeforeWindowForMerge(
   const exportCommit = side.commits[at];
   const exportSha = exportCommit.sha.toLowerCase();
   if (!FULL_SHA_RE.test(exportSha)) return { sha: null, reason: "export_sha_unusable" };
+  // Only the squash merge of our export PR into master ("bible-editor: EZK
+  // ust → master (#4886)") is known to have landed on master. The branch
+  // commit ("bible-editor export: EZK ust → EZK-be-… (export-…)") may never
+  // have: a PR merge of that branch into master would then "prove" it here
+  // and credit every master-side change since the branch point (#540).
+  if (!MASTER_EXPORT_SUBJECT.test((exportCommit.message ?? "").split("\n", 1)[0].trim())) {
+    return { sha: null, reason: "export_not_on_master" };
+  }
   // The export must predate the window. One that landed inside it could sit
   // above an in-window human commit on a page this listing never read, and
   // comparing against the export would hide that human's refs.
   const exportLanded = Date.parse(exportCommit.committerDate ?? "");
   if (!Number.isFinite(exportLanded)) return { sha: null, reason: "export_time_unknown" };
   if (Math.floor(exportLanded / 1000) >= sinceTime) return { sha: null, reason: "export_in_window" };
+  // Commits listed above the export changed the file after it, so the
+  // comparison credits them. Only the window's own human commits may sit
+  // there: an AI push or any other commit would be credited as human (#540).
+  for (const above of side.commits.slice(0, at)) {
+    if (classifyMasterCommit(above).kind !== "human" || !humanShas.has(above.sha.toLowerCase())) {
+      return { sha: null, reason: "non_human_above_export" };
+    }
+  }
   // Listed commits below the export that landed inside the window and are not
   // the window's own human commits refuse it, as in #1351. Commits below it
   // that landed before the window are skipped: the listing is ordered by
