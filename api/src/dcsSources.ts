@@ -1017,8 +1017,10 @@ export async function fetchHumanTouchedRefs(
     // #1502: a two-parent merge in a window with no export of ours. Its
     // first-parent `.diff` hides the first parent's side, which for a
     // `git pull` merge is the human's own branch. Compare against our export
-    // only when that shape is proven; otherwise the `.diff` below stands.
-    if (exportParents.length === 0 && parentShas.length === 2 && ours.size === 0 && sinceTime != null) {
+    // only when that shape is proven; otherwise the `.diff` below stands. A
+    // parent list Gitea or the ledger returned malformed (parentsCheck) may
+    // have lost an entry, so its "two parents" prove nothing.
+    if (exportParents.length === 0 && parentShas.length === 2 && ours.size === 0 && sinceTime != null && c.parentsCheck !== "malformed") {
       const found = await exportBeforeWindowForMerge(env, repo, path, parentShas, humanShas, sinceTime);
       if (found.sha) {
         exportParents = [found.sha];

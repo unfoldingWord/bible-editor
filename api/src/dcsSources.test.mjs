@@ -1432,6 +1432,15 @@ async function run() {
         assert(diffKept(ev), "#1502: parents that meet above the export keep the first-parent diff answer");
       }
       {
+        // Round 4: a merge whose parent list came back malformed (an entry may
+        // have been dropped) is not a proven two-parent merge: no listing,
+        // first-parent diff.
+        serve([...noOursFiles(), listing(TIP, [oldExportListed, oldHumanListed]), listing(HUMAN, [localHumanListed])]);
+        const ev = await fetchHumanTouchedRefs(env, "en_ust", EZK, [{ ...pullMerge(), parentsCheck: "malformed" }], [], SHAPE1);
+        assert(diffKept(ev) && !asked.some((u) => u.includes("commits?sha=")),
+          "#1502: a merge with a malformed parent list keeps the first-parent diff answer");
+      }
+      {
         // A pull request's merge: first parent = master, second = a feature
         // branch cut after our export (so the export is in both histories).
         // Master's side carries an in-window AI push at 48:6. The first-parent
