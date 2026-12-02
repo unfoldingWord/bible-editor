@@ -1300,7 +1300,7 @@ async function run() {
           ["the export in the first parent's history too",
             [listing(TIP, [oldExportListed]), listing(HUMAN, [gc(HUMAN, "Fix", "2026-11-11T20:00:00Z", [OLD_EXPORT]), oldExportListed])]],
           ["a first-parent listing cut short",
-            [listing(TIP, [oldExportListed]), listing(HUMAN, [localHumanListed], { hasMore: true })]],
+            [listing(TIP, [oldExportListed]), listing(HUMAN, [gc(HUMAN, "Fix", "2026-11-11T20:00:00Z", [BASE])], { hasMore: true })]],
           ["an unlisted human commit in the window below the export",
             [listing(TIP, [oldExportListed, gc(H3, "Fixes a typo", "2026-11-12T10:00:00Z", [BASE], "someone@example.org")]),
               listing(HUMAN, [localHumanListed])]],

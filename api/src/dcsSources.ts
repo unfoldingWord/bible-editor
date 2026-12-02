@@ -805,6 +805,60 @@ async function exportAncestorForMerge(
   return { sha: exportSha, reason: "" };
 }
 
+// Issue #1502: the same question for a window with NO export of ours. A
+// `git pull` on a local branch makes "Merge branch 'master'" with the human's
+// branch as the first parent and master (holding our export, landed before
+// the window) as the second, so the first-parent `.diff` shows only our
+// export's change and hides the human's own edit. Our export is found by its
+// message (classifyMasterCommit), as the newest one in the second parent's
+// history, with no lower bound but one page. Human commits below it count
+// against it only when they landed inside the window: older ones were in the
+// file our export rendered. The first parent's listing, bounded by the
+// export's own landing time, must be complete and must not hold it. A null
+// here sends the caller to the union of both single-parent comparisons, never
+// to the `.diff`.
+async function exportBeforeWindowForMerge(
+  env: Env,
+  repo: string,
+  path: string,
+  parents: string[],
+  humanShas: Set<string>,
+  sinceTime: number,
+): Promise<{ sha: string | null; reason: string }> {
+  const [first, second] = parents;
+  if (!FULL_SHA_RE.test(first) || !FULL_SHA_RE.test(second)) return { sha: null, reason: "parent_sha_unusable" };
+  const opts = { pageLimit: 1, timeoutMs: LINEAGE_ANCESTRY_TIMEOUT_MS };
+  // sinceTime 0: no lower bound. A page cut short still lists every commit
+  // above the newest export it holds, which is all the check below needs.
+  const side = await listMasterCommitsSince(env, repo, path, null, { ...opts, fromSha: second, sinceTime: 0 });
+  if (side.incomplete && side.incompleteReason !== "page_cap") {
+    return { sha: null, reason: `second_parent_listing_${side.incompleteReason}` };
+  }
+  const at = side.commits.findIndex((x) => classifyMasterCommit(x).kind === "ours");
+  if (at < 0) return { sha: null, reason: "no_export_in_second_parent" };
+  const exportCommit = side.commits[at];
+  const exportSha = exportCommit.sha.toLowerCase();
+  if (!FULL_SHA_RE.test(exportSha)) return { sha: null, reason: "export_sha_unusable" };
+  for (const below of side.commits.slice(at + 1)) {
+    const landed = Date.parse(below.committerDate ?? "");
+    if (!Number.isFinite(landed)) return { sha: null, reason: "below_export_time_unknown" };
+    if (Math.floor(landed / 1000) < sinceTime) continue;
+    if (classifyMasterCommit(below).kind === "human" && !humanShas.has(below.sha.toLowerCase())) {
+      return { sha: null, reason: "unlisted_human_below_export" };
+    }
+  }
+  const exportLanded = Date.parse(exportCommit.committerDate ?? "");
+  if (!Number.isFinite(exportLanded)) return { sha: null, reason: "export_time_unknown" };
+  const mine = await listMasterCommitsSince(env, repo, path, null, {
+    ...opts,
+    fromSha: first,
+    sinceTime: Math.floor(exportLanded / 1000),
+  });
+  if (mine.incomplete) return { sha: null, reason: `first_parent_listing_${mine.incompleteReason}` };
+  if (mine.commits.some((x) => x.sha.toLowerCase() === exportSha)) return { sha: null, reason: "export_in_first_parent" };
+  return { sha: exportSha, reason: "" };
+}
+
 export async function fetchHumanTouchedRefs(
   env: Env,
   repo: string,
@@ -895,6 +949,43 @@ export async function fetchHumanTouchedRefs(
           sha,
           reason: ancestor.reason,
         });
+      }
+    }
+    // #1502: a two-parent merge in a window with no export of ours. Its
+    // first-parent `.diff` hides the first parent's side, which for a
+    // `git pull` merge is the human's own branch. Compare against our export
+    // when one is proven; otherwise credit every ref that differs from either
+    // parent (the union, NOT one call with both parents, which intersects).
+    if (exportParents.length === 0 && parentShas.length === 2 && ours.size === 0 && sinceTime != null) {
+      const found = await exportBeforeWindowForMerge(env, repo, path, parentShas, humanShas, sinceTime);
+      if (found.sha) {
+        exportParents = [found.sha];
+      } else {
+        console.log("lineage: merge has no proven export before the window; union of both parents credited (#1502)", {
+          repo,
+          path,
+          sha,
+          reason: found.reason,
+        });
+        const mergeText = await fetchCappedText(env, dcsRawUrl(env, repo, path, sha), MAX_REVISION_FILE_BYTES);
+        if (mergeText == null) {
+          parts.push({ complete: false, refs: [], reason: "revision_fetch_failed" });
+          break;
+        }
+        const sides: HumanRefEvidence[] = [];
+        for (const p of parentShas) {
+          const t = FULL_SHA_RE.test(p) ? await fetchCappedText(env, dcsRawUrl(env, repo, path, p), MAX_REVISION_FILE_BYTES) : null;
+          if (t == null) break;
+          sides.push(refsDifferingFromEveryParent(isUsfm ? "usfm" : "tsv", mergeText, [t]));
+        }
+        if (sides.length !== parentShas.length) {
+          parts.push({ complete: false, refs: [], reason: "parent_revision_fetch_failed" });
+          break;
+        }
+        const mapped = mergeRefEvidence(sides);
+        parts.push(mapped);
+        if (mapped.complete !== true) break;
+        continue;
       }
     }
     if (exportParents.length > 0) {
