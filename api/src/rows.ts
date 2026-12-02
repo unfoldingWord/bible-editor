@@ -1674,7 +1674,7 @@ rows.post("/tn/:id/keep", requireEditor, async (c) => {
 // POST /api/rows/tn/:id/trash — the note delete button. Moves the note to the
 // visible "trash" state: the card grays out, drops to the bottom of the verse,
 // and gains a Restore button. Reversible via /restore; finalized to a
-// permanent deleted_at tombstone by the nightly 06:00 UTC job. Lock-exempt and
+// permanent deleted_at tombstone by the nightly 05:30 UTC job. Lock-exempt and
 // non-version-bumping, like /preserve. No If-Match — idempotent state flip.
 rows.post("/tn/:id/trash", requireEditor, async (c) => {
   const id = c.req.param("id");

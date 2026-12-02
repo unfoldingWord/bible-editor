@@ -754,9 +754,10 @@ export class ExportWorkflow extends WorkflowEntrypoint<Env, ExportParams> {
       //
       //        Its own step.do, at the same altitude as "locked-books" below:
       //        one retryable unit, and once per run rather than per book. (Its
-      //        cost is small either way — a handful of D1 reads and at most
-      //        ~60 Gitea fetches; whether a step.do gets a fresh subrequest
-      //        budget is not something this repo has verified.)
+      //        cost is small — a handful of D1 reads and at most
+      //        ~60 Gitea fetches. A step.do does not get a fresh subrequest
+      //        budget: one run shares one budget across all its steps, #1500;
+      //        STATE.md nightly-sync-subrequest-cap.)
       //
       //        TWO GATES beyond the enclosing one, both narrowing:
       //
