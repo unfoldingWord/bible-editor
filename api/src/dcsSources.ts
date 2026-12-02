@@ -899,6 +899,22 @@ async function exportBeforeWindowForMerge(
   }
   const baseSha = side.commits[baseAt].sha.toLowerCase();
   if (!FULL_SHA_RE.test(baseSha)) return { sha: null, reason: "base_sha_unusable" };
+  // Review F1: listing order is date order, not ancestry. An AI commit on a
+  // line cut from master before our export, committed after it, lists above
+  // the export but its tree lacks it, and comparing against it would credit
+  // our export's verses as human (#540). Prove the base's tree holds every
+  // row down to the export by real parents: each listed row from the base to
+  // the export must have the next listed row as a direct parent. A row whose
+  // parent did not touch this file (so is not listed) breaks the chain and
+  // refuses; that is conservative, never over-crediting.
+  for (let i = baseAt; i < at; i++) {
+    const row = side.commits[i];
+    if (row.parentsCheck === "malformed") return { sha: null, reason: "base_chain_parents_malformed" };
+    const next = side.commits[i + 1].sha.toLowerCase();
+    if (!(row.allParentShas ?? []).some((p) => p.toLowerCase() === next)) {
+      return { sha: null, reason: "base_not_proven_to_hold_export" };
+    }
+  }
   // A commit listed below the base that landed inside the window refuses it
   // unless it is one of the window's own human commits, whatever its kind.
   // A listing is in date order, not ancestry: a commit below the base may

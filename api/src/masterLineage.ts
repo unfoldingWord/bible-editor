@@ -877,8 +877,9 @@ export interface MasterLineageSummary {
   refsReason?: string;
   /**
    * #1351: TRUE only when every human commit in the window is a merge whose
-   * file is byte-identical to one of our export commits it contains
-   * (HumanRefEvidence.exportEqualMergesOnly). `refsComplete` stays false, so
+   * file is byte-identical to one of our export commits it contains, or
+   * (#1506) to the AI push proven to hold that export that was chosen as its
+   * comparison base (HumanRefEvidence.exportEqualMergesOnly). `refsComplete` stays false, so
    * only masterMayHoldHumanEditForVerse reads this. ABSENT otherwise, and on
    * every summary built before #1351, which reads as "not proven".
    */
@@ -1041,7 +1042,8 @@ export interface HumanRefEvidence {
   /**
    * #1351: set (with `complete: false`, `refs: []`) only when EVERY human
    * commit in the window is a merge whose file is byte-identical to one of our
-   * export commits it contains. Read only by masterMayHoldHumanEditForVerse;
+   * export commits it contains, or (#1506) to a proven AI base holding that
+   * export. Read only by masterMayHoldHumanEditForVerse;
    * every other reader sees incomplete evidence, the fail-closed answer.
    */
   exportEqualMergesOnly?: boolean;
@@ -1652,7 +1654,8 @@ function refsFrom(lineage: MasterLineage | MasterLineageSummary): HumanRefEviden
 }
 
 // #1351: the window's EVERY human commit is a merge byte-identical to an export
-// of ours it contains, so per verse no human edit is held. Only a literal true
+// of ours it contains (or, #1506, to a proven AI base holding that export), so
+// per verse no human edit is held. Only a literal true
 // beside an empty ref set counts, and the evidence must not also claim to be a
 // complete ref map; anything else is "not proven".
 function exportEqualMergesOnly(lineage: MasterLineage | MasterLineageSummary): boolean {
