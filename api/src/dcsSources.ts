@@ -1076,15 +1076,28 @@ export const LANDING_LEDGER_WALK_MAX = 3000;
 // line of the walk. The ledger is repo-scoped and holds every commit on
 // master, merges and merged branches included (migration 0059), with every
 // parent since migration 0078.
+// A ledger row's parent list when every entry is a full lower-case sha in a
+// JSON array, else '[]', so a row with any doubtful entry ends its line of the
+// walk instead of being followed through its good entries. The same trust
+// rule as dcsCommitPoll.ts's wellFormedParentsSql (which this module cannot
+// import: dcsCommitPoll imports it) plus the 40-hex check; nested CASEs keep
+// json_type/json_each away from text that is not valid JSON or not an array.
+const LEDGER_TRUSTED_PARENTS_SQL = `(CASE WHEN c.parent_shas_json IS NOT NULL AND json_valid(c.parent_shas_json) THEN
+      CASE WHEN json_type(c.parent_shas_json) = 'array' THEN
+        CASE WHEN NOT EXISTS (SELECT 1 FROM json_each(c.parent_shas_json) bad
+                               WHERE bad.type != 'text' OR length(bad.value) != 40 OR bad.value GLOB '*[^0-9a-f]*')
+             THEN c.parent_shas_json ELSE '[]' END
+      ELSE '[]' END
+    ELSE '[]' END)`;
+
 const LANDING_LEDGER_SQL = `WITH RECURSIVE anc(sha) AS (
   SELECT ?2
   UNION
-  SELECT lower(j.value)
+  SELECT j.value
     FROM anc
     JOIN dcs_commits c ON c.repo = ?1 AND c.sha = anc.sha
-    JOIN json_each(CASE WHEN json_valid(c.parent_shas_json) AND json_type(c.parent_shas_json) = 'array'
-                        THEN c.parent_shas_json ELSE '[]' END) j
-   WHERE c.committed_at >= ?3 AND j.type = 'text'
+    JOIN json_each(${LEDGER_TRUSTED_PARENTS_SQL}) j
+   WHERE c.committed_at >= ?3
    LIMIT ?4
 )
 SELECT c.sha AS sha, c.message AS message, c.parent_shas_json AS parent_shas_json, c.committed_at AS committed_at,
