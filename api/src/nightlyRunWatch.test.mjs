@@ -12,7 +12,7 @@ import { DatabaseSync } from "node:sqlite";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-const { checkNightlyRun, nightlyWatchDays, runNightlyWatch, NIGHTLY_RUN_ALERT_SOURCE_PREFIX } = await import(
+const { checkNightlyRun, nightlyWatchDue, runNightlyWatch, NIGHTLY_RUN_ALERT_SOURCE_PREFIX } = await import(
   "./nightlyRunWatch.ts"
 );
 
@@ -69,53 +69,88 @@ function freshEnv(statusImpl) {
 }
 
 const instanceWith = (status, error) => () => ({ status: async () => ({ status, ...(error ? { error } : {}) }) });
-const startRun = (sqlite) =>
+const T_RUN = Date.parse("2026-12-01T05:30:00Z");
+const startRun = (sqlite, runId = RUN_ID, occurredAt = T_RUN) =>
   sqlite
     .prepare(
-      `INSERT INTO sync_run_log (run_id, event_key, event_type, status, occurred_at) VALUES (?, ?, 'run_started', 'started', 1)`,
+      `INSERT INTO sync_run_log (run_id, event_key, event_type, status, occurred_at) VALUES (?, ?, 'run_started', 'started', ?)`,
     )
-    .run(RUN_ID, `${RUN_ID}:run_started`);
+    .run(runId, `${runId}:run_started`, occurredAt);
+const completeRun = (sqlite, runId) =>
+  sqlite
+    .prepare(
+      `INSERT INTO sync_run_log (run_id, event_key, event_type, status, occurred_at) VALUES (?, ?, 'run_completed', 'completed', ?)`,
+    )
+    .run(runId, `${runId}:run_completed`, T_RUN + 1000);
 const completedRows = (sqlite) =>
   sqlite.prepare(`SELECT status, details_json FROM sync_run_log WHERE run_id = ? AND event_type = 'run_completed'`).all(RUN_ID);
 const alertRows = (sqlite) =>
   sqlite.prepare(`SELECT severity, kind, message, dismissed_at FROM system_alerts WHERE source = ?`).all(SOURCE);
 
-console.log("\n[#1500 detector: which nightly runs each tick checks]");
+console.log("\n[#1500 detector: time gate]");
 {
-  const at = (iso) => nightlyWatchDays(Date.parse(iso));
-  eq(at("2026-12-01T06:05:00Z"), [], "06:05 UTC checks nothing (hourly, on the :00 tick)");
-  eq(at("2026-12-01T00:00:00Z"), ["2026-11-30"], "00:00 UTC checks yesterday's run only");
-  eq(at("2026-12-01T05:00:00Z"), ["2026-11-30"], "05:00 UTC (before today's 05:30 run) checks yesterday's only");
-  eq(at("2026-12-01T06:00:00Z"), ["2026-12-01", "2026-11-30"], "06:00 UTC checks today's and yesterday's");
-  eq(at("2026-12-01T23:00:00Z"), ["2026-12-01", "2026-11-30"], "23:00 UTC checks today's and yesterday's");
-  eq(at("2026-01-01T03:00:00Z"), ["2025-12-31"], "yesterday crosses a year boundary");
+  eq(nightlyWatchDue(Date.parse("2026-12-01T06:00:00Z")), true, ":00 tick is due");
+  eq(nightlyWatchDue(Date.parse("2026-12-01T00:00:00Z")), true, "00:00 UTC is due (any hour)");
+  eq(nightlyWatchDue(Date.parse("2026-12-01T06:05:00Z")), false, ":05 tick is not due (hourly)");
 }
 
-console.log("\n[#1500 detector: day rollover — yesterday's dead run is recorded on a next-day tick, once]");
+console.log("\n[#1500 detector: candidates come from the ledger — a run started 3 days ago that errors now is recorded]");
 {
-  // nightly-2026-12-01 was still running at 23:00 UTC and died after it.
+  // nightly-2026-12-01 stayed running/waiting for days and errored now.
+  const OLD_DONE = "nightly-2026-11-30";
+  const TOO_OLD = "nightly-2026-11-20";
   const { sqlite, env, gets } = freshEnv((id) =>
-    id === RUN_ID ? { status: async () => ({ status: "errored" }) } : { status: async () => ({ status: "complete" }) },
+    id === RUN_ID ? { status: async () => ({ status: "errored" }) } : { status: async () => ({ status: "running" }) },
   );
   startRun(sqlite);
-  const first = await runNightlyWatch(env, Date.parse("2026-12-02T00:00:00Z"));
-  eq(gets, [RUN_ID], "a 00:00 tick on the next day asks for yesterday's instance");
-  eq(first.map((r) => [r.day, r.action]), [["2026-12-01", "recorded_failure"]], "yesterday's run is recorded");
-  await runNightlyWatch(env, Date.parse("2026-12-02T06:00:00Z"));
-  await runNightlyWatch(env, Date.parse("2026-12-02T07:00:00Z"));
-  eq(completedRows(sqlite).length, 1, "still one run_completed after later next-day ticks");
-  eq(alertRows(sqlite).length, 1, "still one alert after later next-day ticks");
+  startRun(sqlite, OLD_DONE, Date.parse("2026-11-30T05:30:00Z"));
+  completeRun(sqlite, OLD_DONE);
+  startRun(sqlite, TOO_OLD, Date.parse("2026-11-20T05:30:00Z"));
+  // A manual (non-nightly) run with no run_completed is not the detector's.
+  startRun(sqlite, "export-2026-12-01T10-00-00-000Z-x", Date.parse("2026-12-01T10:00:00Z"));
+  const first = await runNightlyWatch(env, Date.parse("2026-12-04T09:00:00Z"));
+  eq(gets, [RUN_ID], "only the open nightly run inside 7 days is looked up (not completed, not older, not manual)");
+  eq(first.map((r) => [r.day, r.action]), [["2026-12-01", "recorded_failure"]], "the 3-day-old run is recorded");
+  gets.length = 0;
+  await runNightlyWatch(env, Date.parse("2026-12-04T10:00:00Z"));
+  await runNightlyWatch(env, Date.parse("2026-12-04T11:00:00Z"));
+  eq(gets, [], "once recorded, later ticks look nothing up");
+  eq(completedRows(sqlite).length, 1, "still one run_completed after later ticks");
+  eq(alertRows(sqlite).length, 1, "still one alert after later ticks");
 }
 
-console.log("\n[#1500 detector: one day's check failing does not stop the other]");
+console.log("\n[#1500 detector: off the :00 tick nothing is looked up]");
+{
+  const { sqlite, env, gets } = freshEnv(instanceWith("errored"));
+  startRun(sqlite);
+  eq(await runNightlyWatch(env, Date.parse("2026-12-02T06:05:00Z")), [], "no results");
+  eq(gets, [], "no lookups");
+}
+
+console.log("\n[#1500 detector: one run's check failing does not stop the other]");
 {
   const { sqlite, env } = freshEnv((id) => {
     if (id === "nightly-2026-12-02") throw new Error("boom");
     return { status: async () => ({ status: "errored" }) };
   });
   startRun(sqlite);
-  const res = await runNightlyWatch(env, Date.parse("2026-12-02T06:00:00Z"));
-  eq(res.map((r) => r.action), ["lookup_failed", "recorded_failure"], "today's lookup fails, yesterday's is still recorded");
+  startRun(sqlite, "nightly-2026-12-02", Date.parse("2026-12-02T05:30:00Z"));
+  const realError = console.error;
+  console.error = () => {};
+  let res;
+  try {
+    res = await runNightlyWatch(env, Date.parse("2026-12-02T06:00:00Z"));
+  } finally {
+    console.error = realError;
+  }
+  eq(
+    res.map((r) => [r.day, r.action]),
+    [
+      ["2026-12-02", "lookup_failed"],
+      ["2026-12-01", "recorded_failure"],
+    ],
+    "the newer run's lookup fails, the older one is still recorded",
+  );
 }
 
 console.log("\n[#1500 detector: no instance for the day → no crash, no write]");

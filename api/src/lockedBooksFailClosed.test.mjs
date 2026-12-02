@@ -183,6 +183,20 @@ console.log("\n[#1500: over the cap, a run that cannot write run_completed must 
   );
 }
 
+console.log("\n[#1500: a later run whose locked-books step works clears the alert]");
+{
+  const { sqlite, env } = freshEnv();
+  await new ExportWorkflow({}, env).run(event, fakeStep(new Set(["locked-books"])));
+  const count = () =>
+    sqlite
+      .prepare(`SELECT COUNT(*) AS n FROM system_alerts WHERE source = 'export_locked_books_failed' AND dismissed_at IS NULL`)
+      .get().n;
+  eq(count(), 1, "setup: the failed run raised the alert");
+  const nextEvent = { ...event, instanceId: "nightly-2026-12-02", timestamp: new Date("2026-12-02T05:30:00Z") };
+  await new ExportWorkflow({}, env).run(nextEvent, fakeStep(new Set())).catch(() => {});
+  eq(count(), 0, "the next run with a working locked-books step cleared it");
+}
+
 console.log("\n[control: a working locked-books step still exports]");
 {
   const { env } = freshEnv();
