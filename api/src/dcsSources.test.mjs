@@ -1284,10 +1284,20 @@ async function run() {
         serve([...noOursFiles(), listing(TIP, [oldExportListed, oldHumanListed]), listing(HUMAN, [localHumanListed])]);
         const ev = await fetchHumanTouchedRefs(env, "en_ust", EZK, [pullMerge()], [], SHAPE1);
         assert(ev.complete === true && ev.refs.includes("48:2"),
-          `#1502: a pull merge with our export before the window credits the human's own edit (48:2) [got ${ev.complete}: ${ev.refs}]`);
+          `#1502: a pull merge with our export before the window credits the human's own edit (48:2)`);
         assert(!ev.refs.includes("48:4"), "  ...and not our export's verse (48:4)");
         assert(!asked.some((u) => u.includes(`${MERGE}.diff`)), "  ...without the first-parent diff");
         assert(asked.length === 4, "  ...for four subrequests: two parent listings, the merge's file, our export's file");
+      }
+      {
+        // A real book file has more than one page of history, so the
+        // unbounded one-page listing is usually cut short. An export in that
+        // page is still proven: every commit above it was listed.
+        serve([...noOursFiles(), listing(TIP, [oldExportListed, oldHumanListed], { hasMore: true }), listing(HUMAN, [localHumanListed])]);
+        const ev = await fetchHumanTouchedRefs(env, "en_ust", EZK, [pullMerge()], [], SHAPE1);
+        assert(ev.complete === true && ev.refs.includes("48:2") && !ev.refs.includes("48:4")
+          && !asked.some((u) => u.includes(`${MERGE}.diff`)),
+          "#1502: an export in a cut-short second-parent page is still compared against");
       }
       {
         // Every case where that export cannot be proven credits the union of
@@ -1297,6 +1307,8 @@ async function run() {
           ["no export in the second parent's history",
             [listing(TIP, [gc(TIP, "Fixes markers", "2026-11-12T09:00:00Z", [BASE], "someone@example.org")])]],
           ["a failed second-parent listing", [[`commits?sha=${TIP}&path=`, () => res({ ok: false })]]],
+          ["a cut-short second-parent page without an export",
+            [listing(TIP, [gc(TIP, "Fixes markers", "2026-11-12T09:00:00Z", [BASE], "someone@example.org")], { hasMore: true })]],
           ["the export in the first parent's history too",
             [listing(TIP, [oldExportListed]), listing(HUMAN, [gc(HUMAN, "Fix", "2026-11-11T20:00:00Z", [OLD_EXPORT]), oldExportListed])]],
           ["a first-parent listing cut short",

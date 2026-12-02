@@ -866,8 +866,10 @@ export async function fetchHumanTouchedRefs(
   humanCommits: MasterCommit[],
   // The shas of the window's commits classified `ours` (our own exports). Only
   // a merge with one of these as a parent, or (#1351) as a proven ancestor of
-  // its second parent, is mapped against that export; empty keeps every
-  // commit on the first-parent diff path.
+  // its second parent, is mapped against that export. Empty (#1502): a
+  // two-parent merge looks for an export of ours before the window, and
+  // without one credits what differs from either parent; with no window bound
+  // every commit keeps the first-parent diff path.
   oursShas: Iterable<string> = [],
   // #1351: the window's lower bound (unix seconds, the caller's confirmedAt),
   // which bounds the parent listings. Absent skips the ancestor check.
@@ -933,7 +935,8 @@ export async function fetchHumanTouchedRefs(
     // unless (#1351) one of our exports is a proven ancestor of its second
     // parent and not of its first (exportAncestorForMerge). That check costs
     // one listing per parent, so it runs only for a two-parent merge in a
-    // window holding an export of ours.
+    // window holding an export of ours. A window with none takes the #1502
+    // path below instead (exportBeforeWindowForMerge, or the union).
     const parentShas = Array.isArray(c.allParentShas)
       ? c.allParentShas.map((p) => (typeof p === "string" ? p.toLowerCase() : ""))
       : [];
