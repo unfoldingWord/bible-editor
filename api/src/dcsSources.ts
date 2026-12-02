@@ -805,7 +805,9 @@ async function exportAncestorForMerge(
   return { sha: exportSha, reason: "" };
 }
 
-// Issue #1502: the same question for a window with NO export of ours. A
+// Issue #1502: the same question for a window with NO export of ours. (Since
+// #1506 the comparison base may be an AI push above that export; see the
+// base choice inside.) A
 // `git pull` on a local branch makes "Merge branch 'master'" with the human's
 // branch as the first parent and master (holding our export, landed before
 // the window) as the second, so the first-parent `.diff` shows only our
@@ -867,25 +869,65 @@ async function exportBeforeWindowForMerge(
   const exportLanded = Date.parse(exportCommit.committerDate ?? "");
   if (!Number.isFinite(exportLanded)) return { sha: null, reason: "export_time_unknown" };
   if (Math.floor(exportLanded / 1000) >= sinceTime) return { sha: null, reason: "export_in_window" };
-  // Commits listed above the export changed the file after it, so the
-  // comparison credits them. Only the window's own human commits may sit
-  // there: an AI push or any other commit would be credited as human (#540).
-  for (const above of side.commits.slice(0, at)) {
-    if (classifyMasterCommit(above).kind !== "human" || !humanShas.has(above.sha.toLowerCase())) {
-      return { sha: null, reason: "non_human_above_export" };
+  // #1506: the comparison base is the NEWEST listed commit that is not one
+  // of the window's own human commits: our export, or an AI push above it.
+  // The comparison credits only what the base's tree lacks: the first
+  // parent's side (proven all human below) and the commits listed above the
+  // base, which by this choice are all the window's own humans. An AI push
+  // as base keeps its own change and our export uncredited (#540), where
+  // comparing against the export would credit the AI's verses as human.
+  // The export stays required below it: it is what proves the second parent
+  // is master's side (a first parent holding it refuses below), so an AI
+  // branch's tip merged into master by a pull request is never a base.
+  // Before #1506 any AI push above the export refused here.
+  const listedHuman = (x: MasterCommit) => classifyMasterCommit(x).kind === "human" && humanShas.has(x.sha.toLowerCase());
+  let baseAt = at;
+  for (let i = 0; i < at; i++) {
+    if (!listedHuman(side.commits[i])) {
+      baseAt = i;
+      break;
     }
   }
-  // A commit listed below the export that landed inside the window (out of
-  // date order) refuses it unless it is one of the window's own human
-  // commits, whatever its kind. Below-export commits that landed before the
-  // window are older than the window the caller already confirmed.
-  for (const below of side.commits.slice(at + 1)) {
-    const landed = Date.parse(below.committerDate ?? "");
-    if (!Number.isFinite(landed)) return { sha: null, reason: "below_export_time_unknown" };
-    if (Math.floor(landed / 1000) < sinceTime) continue;
-    if (classifyMasterCommit(below).kind !== "human" || !humanShas.has(below.sha.toLowerCase())) {
-      return { sha: null, reason: "unlisted_in_window_below_export" };
+  // Between the base and our export, only the window's own humans (each
+  // credited by its own diff) and AI pushes may sit. Any other commit there
+  // is a human one the window does not list: it may have reached master only
+  // through this merge, and the base's tree would hide its edit.
+  for (const mid of side.commits.slice(baseAt, at)) {
+    if (!listedHuman(mid) && classifyMasterCommit(mid).kind !== "ai") {
+      return { sha: null, reason: "unlisted_human_above_export" };
     }
+  }
+  const baseSha = side.commits[baseAt].sha.toLowerCase();
+  if (!FULL_SHA_RE.test(baseSha)) return { sha: null, reason: "base_sha_unusable" };
+  // Review F1: listing order is date order, not ancestry. An AI commit on a
+  // line cut from master before our export, committed after it, lists above
+  // the export but its tree lacks it, and comparing against it would credit
+  // our export's verses as human (#540). Prove the base's tree holds every
+  // row down to the export by real parents: each listed row from the base to
+  // the export must have the next listed row as a direct parent. A row whose
+  // parent did not touch this file (so is not listed) breaks the chain and
+  // refuses; that is conservative, never over-crediting.
+  for (let i = baseAt; i < at; i++) {
+    const row = side.commits[i];
+    if (row.parentsCheck === "malformed") return { sha: null, reason: "base_chain_parents_malformed" };
+    const next = side.commits[i + 1].sha.toLowerCase();
+    if (!(row.allParentShas ?? []).some((p) => p.toLowerCase() === next)) {
+      return { sha: null, reason: "base_not_proven_to_hold_export" };
+    }
+  }
+  // A commit listed below the base that landed inside the window refuses it
+  // unless it is one of the window's own human commits, whatever its kind.
+  // A listing is in date order, not ancestry: a commit below the base may
+  // sit on a side line the base's tree does not hold, and the comparison
+  // would then credit it (two in-window AI pushes refuse here). Commits that
+  // landed before the window are older than the window the caller already
+  // confirmed; our export, which predates the window, proves the page
+  // reached past it.
+  for (const below of side.commits.slice(baseAt + 1)) {
+    const landed = Date.parse(below.committerDate ?? "");
+    if (!Number.isFinite(landed)) return { sha: null, reason: "below_base_time_unknown" };
+    if (Math.floor(landed / 1000) < sinceTime) continue;
+    if (!listedHuman(below)) return { sha: null, reason: "unlisted_in_window_below_base" };
   }
   // The first parent's side. Walk its listing down to the first commit the
   // second parent's listing also holds (where the two sides of this file's
@@ -916,7 +958,7 @@ async function exportBeforeWindowForMerge(
   // A complete listing that never meets the second parent's page saw every
   // commit of this file on the first parent: all human, export absent.
   if (!met && mine.incomplete) return { sha: null, reason: "first_parent_meeting_point_unseen" };
-  return { sha: exportSha, reason: "" };
+  return { sha: baseSha, reason: "" };
 }
 
 export async function fetchHumanTouchedRefs(
@@ -928,8 +970,9 @@ export async function fetchHumanTouchedRefs(
   // a merge with one of these as a parent, or (#1351) as a proven ancestor of
   // its second parent, is mapped against that export. Empty (#1502): a
   // two-parent merge whose second parent holds an export of ours from before
-  // the window, absent from its first parent, is mapped against it; anything
-  // else keeps the first-parent diff path.
+  // the window, absent from its first parent, is mapped against it, or
+  // (#1506) against an AI push above it; anything else keeps the
+  // first-parent diff path.
   oursShas: Iterable<string> = [],
   // #1351: the window's lower bound (unix seconds, the caller's confirmedAt),
   // which bounds the parent listings. Absent skips the ancestor check.
@@ -960,7 +1003,9 @@ export async function fetchHumanTouchedRefs(
   const humanShas = new Set(humanCommits.map((c) => (c.sha ?? "").toLowerCase()));
   const sinceTime = typeof opts.sinceTime === "number" && Number.isFinite(opts.sinceTime) ? opts.sinceTime : null;
   // #1351 shape 2: how many human commits were merges whose file is
-  // byte-identical to one of our export commits they contain.
+  // byte-identical to one of our export commits they contain (or, #1506, to
+  // the AI push on master's side chosen as the comparison base: either way
+  // the merge brought no human edit to the file).
   let exportEqualMerges = 0;
   for (const c of humanCommits) {
     const sha = (c.sha ?? "").toLowerCase();
@@ -1001,7 +1046,9 @@ export async function fetchHumanTouchedRefs(
       ? c.allParentShas.map((p) => (typeof p === "string" ? p.toLowerCase() : ""))
       : [];
     let exportParents = parentShas.length > 1 ? parentShas.filter((p) => ours.has(p)) : [];
-    if (exportParents.length === 0 && parentShas.length === 2 && ours.size > 0 && sinceTime != null) {
+    // A malformed parent list (parentsCheck) proves no two-parent shape here
+    // either, as on the #1502 path below (#1506 item 4).
+    if (exportParents.length === 0 && parentShas.length === 2 && ours.size > 0 && sinceTime != null && c.parentsCheck !== "malformed") {
       const ancestor = await exportAncestorForMerge(env, repo, path, parentShas, ours, humanShas, sinceTime);
       if (ancestor.sha) {
         exportParents = [ancestor.sha];
@@ -1017,7 +1064,9 @@ export async function fetchHumanTouchedRefs(
     // #1502: a two-parent merge in a window with no export of ours. Its
     // first-parent `.diff` hides the first parent's side, which for a
     // `git pull` merge is the human's own branch. Compare against our export
-    // only when that shape is proven; otherwise the `.diff` below stands. A
+    // (or, #1506, an AI push above it on master's side) only when that shape
+    // is proven; otherwise the `.diff` below stands. A merge byte-identical to
+    // that AI push counts as export-equal below: it holds no human edit. A
     // parent list Gitea or the ledger returned malformed (parentsCheck) may
     // have lost an entry, so its "two parents" prove nothing.
     if (exportParents.length === 0 && parentShas.length === 2 && ours.size === 0 && sinceTime != null && c.parentsCheck !== "malformed") {

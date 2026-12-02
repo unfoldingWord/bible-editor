@@ -1262,6 +1262,16 @@ async function run() {
         assert(ev.refs.includes("48:4") && !asked.some((u) => u.includes("commits?sha=")),
           "#1351: without a window bound no listing is made and the first-parent diff stands");
       }
+      {
+        // #1506 item 4: a merge whose parent list came back malformed (an
+        // entry may have been dropped) is not a proven two-parent merge here
+        // either, as on the #1502 path: no listing, first-parent diff.
+        serve([...files(), listing(TIP, [exportListed]), listing(HUMAN, [humanListed])]);
+        const ev = await fetchHumanTouchedRefs(env, "en_ust", EZK, [{ ...ancestorMerge(), parentsCheck: "malformed" }], OURS, SHAPE1);
+        assert(ev.complete === true && ev.refs.includes("48:4") && asked.some((u) => u.includes(`${MERGE}.diff`))
+          && !asked.some((u) => u.includes("commits?sha=")),
+          "#1351: a merge with a malformed parent list keeps the first-parent diff answer (#1506)");
+      }
 
       // ── No export of ours in the window at all (#1502) ──────────────────
       // `git pull` on a local branch makes "Merge branch 'master'" with the
@@ -1329,21 +1339,122 @@ async function run() {
         }
       }
       {
-        // Round-2 review: a commit ABOVE our export on master's side changed
-        // the file after it, so comparing against the export credits it. An
-        // AI push there must not be compared against: refuse, keep today's
-        // first-parent diff (which, as on main, still carries master's side).
+        // #1506 item 1 (this case refused before #1506): an AI push ABOVE our
+        // export on master's side. Comparing against the export would credit
+        // the AI's verse (48:6) as human (#540), so the comparison base moves
+        // up to the AI commit itself: its tree holds the AI change and our
+        // export, so only the editor's own edit (48:2) differs. Both an AI
+        // push inside the window and one between our export and the window.
         const AI = "a1a1000000000000000000000000000000000000";
-        const aiListed = gc(AI, "UST: EZK 48 [v6]", "2026-11-12T08:00:00Z", [OLD_EXPORT], "bot@unfoldingword.org");
-        serve([...noOursFiles(), listing(TIP, [aiListed, oldExportListed]), listing(HUMAN, [localHumanListed])]);
-        const ev = await fetchHumanTouchedRefs(env, "en_ust", EZK, [pullMerge()], [], SHAPE1);
-        assert(diffKept(ev) && !asked.some((u) => u.includes(`raw/${EZK}?ref=${OLD_EXPORT}`)),
-          "#1502: an AI push above our export on the second parent is not compared against; the first-parent diff stands");
-        // An unlisted human commit above it refuses too.
-        serve([...noOursFiles(), listing(TIP, [gc(AI, "Fix", "2026-11-12T08:00:00Z", [OLD_EXPORT], "someone@example.org"), oldExportListed]),
+        const AI_TEXT = lines({ ...E, 7: "\\v 6 six by the AI" });
+        const AI_MERGE_TEXT = lines({ ...H, ...E, 7: "\\v 6 six by the AI" });
+        for (const [when, date] of [["inside the window", "2026-11-12T08:00:00Z"], ["before the window", "2026-11-11T22:00:00Z"]]) {
+          const aiListed = gc(AI, "UST: EZK 48 [v6]", date, [OLD_EXPORT], "bot@unfoldingword.org");
+          serve([raw(MERGE, AI_MERGE_TEXT), raw(AI, AI_TEXT), ...noOursFiles(),
+            listing(TIP, [aiListed, oldExportListed, oldHumanListed]), listing(HUMAN, [localHumanListed])]);
+          const ev = await fetchHumanTouchedRefs(env, "en_ust", EZK, [pullMerge()], [], SHAPE1);
+          assert(ev.complete === true && ev.refs.includes("48:2"),
+            `#1506: a pull merge with an AI push after our export (${when}) credits the editor's own edit (48:2)`);
+          assert(!ev.refs.includes("48:6") && !ev.refs.includes("48:4"), "  ...and neither the AI's verse (48:6) nor our export's (48:4)");
+          assert(asked.some((u) => u.includes(`raw/${EZK}?ref=${AI}`)) && !asked.some((u) => u.includes(`raw/${EZK}?ref=${OLD_EXPORT}`))
+            && !asked.some((u) => u.includes(`${MERGE}.diff`)),
+            "  ...compared against the AI commit, not the export, without the first-parent diff");
+          assert(asked.length === 4, "  ...for the same four subrequests as #1502");
+        }
+        {
+          // A pull merge byte-identical to the AI base (an editor who never
+          // touched this book pulled master): no human edit, flagged like a
+          // merge identical to our export (#1351 shape 2).
+          const aiListed = gc(AI, "UST: EZK 48 [v6]", "2026-11-12T08:00:00Z", [OLD_EXPORT], "bot@unfoldingword.org");
+          serve([raw(MERGE, AI_TEXT), raw(AI, AI_TEXT), tree(AI, SAME_BLOB), ...noOursFiles(),
+            listing(TIP, [aiListed, oldExportListed]), listing(HUMAN, [localHumanListed])]);
+          const ev = await fetchHumanTouchedRefs(env, "en_ust", EZK, [pullMerge()], [], SHAPE1);
+          assert(ev.complete === false && ev.refs.length === 0 && ev.exportEqualMergesOnly === true,
+            "#1506: a pull merge identical to the AI base, alone in the window, is flagged as holding no human edit");
+        }
+        {
+          // Review F1: an AI commit A on a line cut from master BEFORE our
+          // export, committed after it, landed on master by a listed human
+          // merge M2. By date A sits above our export, but A's tree does not
+          // hold it: comparing against A would credit our export's verse
+          // (48:4) as human (#540). A's parents do not lead to our export
+          // through the listed rows, so refuse.
+          const M2 = "4d20000000000000000000000000000000000000";
+          const sideAi = gc(AI, "UST: EZK 48 [v6]", "2026-11-12T08:00:00Z", [OLD_HUMAN], "bot@unfoldingword.org");
+          const m2Listed = gc(M2, "Merge branch 'ai'", "2026-11-12T09:00:00Z", [OLD_EXPORT, AI], "someone@example.org");
+          const m2Diff = [...hdr, "@@ -8 +8 @@", "-\\v 6 six", "+\\v 6 six by the AI", ""].join("\n");
+          serve([raw(MERGE, AI_MERGE_TEXT), raw(AI, lines({ 7: "\\v 6 six by the AI" })), ...noOursFiles(),
+            listing(TIP, [m2Listed, sideAi, oldExportListed, oldHumanListed]), listing(HUMAN, [localHumanListed]),
+            [`git/commits/${M2}.diff`, () => res({ body: m2Diff })], raw(M2, AI_TEXT)]);
+          const m2 = { sha: M2, message: "Merge branch 'ai'", authorEmail: "someone@example.org", parentSha: OLD_EXPORT, allParentShas: [OLD_EXPORT] };
+          const ev = await fetchHumanTouchedRefs(env, "en_ust", EZK, [pullMerge(), m2], [], SHAPE1);
+          assert(diffKept(ev) && !asked.some((u) => u.includes(`raw/${EZK}?ref=${AI}`)),
+            "#1506 review F1: an AI commit on a side line (its tree lacks our export) is not compared against");
+        }
+        // Refusals that keep the first-parent diff (#1506).
+        const AI0 = "a1a0000000000000000000000000000000000000";
+        const HP = "4a6d000000000000000000000000000000000000";
+        const refused = [
+          // Two in-window AI pushes: the older one, listed below the base by
+          // date, may sit on a side line the base's tree does not hold.
+          ["two in-window AI pushes above our export",
+            [gc(AI, "UST: EZK 48 [v6]", "2026-11-12T08:00:00Z", [AI0], "bot@unfoldingword.org"),
+              gc(AI0, "UST: EZK 48 [v5]", "2026-11-12T07:00:00Z", [OLD_EXPORT], "bot@unfoldingword.org"), oldExportListed]],
+          // An unlisted human commit between the AI base and our export: it
+          // might have reached master only through this merge.
+          ["an unlisted pre-window human commit between the AI push and our export",
+            [gc(AI, "UST: EZK 48 [v6]", "2026-11-12T08:00:00Z", [HP], "bot@unfoldingword.org"),
+              gc(HP, "Fix", "2026-11-11T22:00:00Z", [OLD_EXPORT], "someone@example.org"), oldExportListed]],
+          // No export of ours on the page: nothing proves the AI commit's side
+          // is master (an AI branch's tip), and a cut-short page whose last
+          // row is in the window proves nothing about the rows below it.
+          ["an in-window AI push with no export on a cut-short page",
+            [gc(AI, "UST: EZK 48 [v6]", "2026-11-12T08:00:00Z", [BASE], "bot@unfoldingword.org")], { hasMore: true }],
+          ["an AI push with no export on a complete page",
+            [gc(AI, "UST: EZK 48 [v6]", "2026-11-12T08:00:00Z", [BASE], "bot@unfoldingword.org")]],
+        ];
+        for (const [what, rows, listOpts] of refused) {
+          serve([...noOursFiles(), listing(TIP, rows, listOpts), listing(HUMAN, [localHumanListed])]);
+          const ev = await fetchHumanTouchedRefs(env, "en_ust", EZK, [pullMerge()], [], SHAPE1);
+          assert(diffKept(ev), `#1506: ${what} keeps the first-parent diff answer`);
+        }
+      }
+      {
+        // #1506: a pull request merging an AI-tipped branch into master
+        // (first parent = master). Comparing against the AI tip would hide
+        // the branch's pre-window human edit (48:2, HB), which the
+        // first-parent diff credits: HB is not one of the window's commits,
+        // so it refuses (and master's side holds our export too, which would
+        // refuse next).
+        const PRM = "9e93000000000000000000000000000000000000";
+        const MTIP = "a173000000000000000000000000000000000000";
+        const AIB = "a1b0000000000000000000000000000000000000";
+        const HB = "4b00000000000000000000000000000000000000";
+        const prDiff = [...hdr, "@@ -4 +4 @@", "-\\v 2 two", "+\\v 2 two \\b fixed",
+          "@@ -8 +8 @@", "-\\v 6 six", "+\\v 6 six by the AI", ""].join("\n");
+        serve([
+          listing(AIB, [gc(AIB, "UST: EZK 48 [v6]", "2026-11-12T08:00:00Z", [HB], "bot@unfoldingword.org"),
+            gc(HB, "Fixes for \\b markers", "2026-11-11T21:00:00Z", [OLD_EXPORT], "someone@example.org"), oldExportListed]),
+          listing(MTIP, [gc(MTIP, "Fix verse 1", "2026-11-11T23:00:00Z", [OLD_EXPORT], "someone@example.org"), oldExportListed]),
+          [`git/commits/${PRM}.diff`, () => res({ body: prDiff })],
+          raw(PRM, lines({ ...H, ...E, 7: "\\v 6 six by the AI" })),
+          raw(MTIP, EXPORT_TEXT),
+          raw(AIB, lines({ ...H, ...E, 7: "\\v 6 six by the AI" })),
+        ]);
+        const pr = { sha: PRM, message: "Merge pull request 'ai' (#15) from ai-branch into master", authorEmail: "rich.mahn@unfoldingword.org",
+          parentSha: MTIP, allParentShas: [MTIP, AIB] };
+        const ev = await fetchHumanTouchedRefs(env, "en_ust", EZK, [pr], [], SHAPE1);
+        assert(ev.complete === true && ev.refs.includes("48:2") && asked.some((u) => u.includes(`${PRM}.diff`)),
+          "#1506: a PR merge of an AI-tipped branch is not compared against the AI commit; the first-parent diff stands");
+      }
+      {
+        // An unlisted human commit above our export refuses (it would be the
+        // comparison base, and a human base hides its own edit).
+        const HA = "a1a1000000000000000000000000000000000000";
+        serve([...noOursFiles(), listing(TIP, [gc(HA, "Fix", "2026-11-12T08:00:00Z", [OLD_EXPORT], "someone@example.org"), oldExportListed]),
           listing(HUMAN, [localHumanListed])]);
         const unlisted = await fetchHumanTouchedRefs(env, "en_ust", EZK, [pullMerge()], [], SHAPE1);
-        assert(diffKept(unlisted), "  ...and so does a human commit above it that the window does not list");
+        assert(diffKept(unlisted), "#1502: a human commit above our export that the window does not list keeps the first-parent diff answer");
       }
       {
         // A human commit above the export that the window DOES list keeps the
