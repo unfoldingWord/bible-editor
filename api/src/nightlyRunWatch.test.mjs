@@ -383,6 +383,20 @@ console.log("\n[#1518 detector: nightly and re-send both dead the same day → t
   eq(completedRows(sqlite, RESEND).length + completedRows(sqlite).length, 2, "one failed run_completed per run");
 }
 
+console.log("\n[#1518 detector: a full week of open nightly and re-send runs is all checked, none starved by the cap]");
+{
+  const { sqlite, env, gets } = freshEnv(instanceWith("running"));
+  const ids = [];
+  for (let d = 1; d <= 7; d++) {
+    const day = `2026-12-0${d}`;
+    startRun(sqlite, `nightly-${day}`, Date.parse(`${day}T05:30:00Z`));
+    startRun(sqlite, `resend-${day}`, Date.parse(`${day}T10:00:05Z`));
+    ids.push(`nightly-${day}`, `resend-${day}`);
+  }
+  await runNightlyWatch(env, Date.parse("2026-12-08T00:00:00Z"));
+  eq([...gets].sort(), [...ids].sort(), "all 14 open runs in the 7-day window are looked up");
+}
+
 if (failed) {
   console.error(`\n${failed} failure(s)`);
   process.exit(1);

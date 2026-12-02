@@ -53,7 +53,9 @@ export type WatchedRunKind = keyof typeof RUN_KINDS;
 const FAILED_STATES = new Set(["errored", "terminated"]);
 
 const LOOKBACK_MS = 7 * 86_400_000;
-const MAX_CANDIDATES = 10;
+// At most one nightly and one re-send per day can be open in the 7-day
+// window (14); the cap must not starve the oldest of them (#1518 review).
+const MAX_CANDIDATES = 16;
 
 /** The :00 tick of every hour, from the tick's scheduled time (not wall clock). */
 export function nightlyWatchDue(scheduledTime: number): boolean {
