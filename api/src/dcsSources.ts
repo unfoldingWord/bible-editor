@@ -1049,6 +1049,8 @@ async function exportBeforeWindowForMerge(
 // merge, LINEAGE_REFINE_MAX_HUMAN_COMMITS merges per file.
 const LINEAGE_MERGE_LISTING_MAX_PAGES = 2;
 
+export const LANDING_LEDGER_WALK_MAX = 3000;
+
 function subjectLine(message: string | null | undefined): string {
   return (message ?? "").split("\n", 1)[0].trim();
 }
