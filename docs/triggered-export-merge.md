@@ -2,6 +2,8 @@
 
 **Status:** Proposal · **Owners:** Benjamin (bible-editor / uW), Rich (DCS) · **Drafted:** 2026-06-09
 
+> **Update 2026-12-02:** the 06:00 UTC Door43 merge job described below no longer exists. Door43 now merges each `-be-` pull request within minutes of its validation (`validate-be-branch.yaml` on `pull_request`, then `merge-be-pr.yaml` on `workflow_run`). The only fixed-time Door43 job is a safety-net sweep at 09:00 UTC (`merge-be-prs.yaml`), so avoid scheduling exports at 09:00. The text below is the historical proposal.
+
 ## Why move
 
 Today the nightly flow is **two independent cron jobs racing a clock**:
