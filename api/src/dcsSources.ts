@@ -805,6 +805,120 @@ async function exportAncestorForMerge(
   return { sha: exportSha, reason: "" };
 }
 
+// Issue #1502: the same question for a window with NO export of ours. A
+// `git pull` on a local branch makes "Merge branch 'master'" with the human's
+// branch as the first parent and master (holding our export, landed before
+// the window) as the second, so the first-parent `.diff` shows only our
+// export's change and hides the human's own edit. Only that shape is changed,
+// and only when every commit the merge-vs-export comparison would credit is
+// a human's. Every other outcome returns null and keeps the first-parent
+// `.diff`, which is right for a pull request's merge (first parent = master)
+// and is today's answer. A union of both single-parent comparisons was tried
+// and rejected in review: on a PR merge it credits master's in-window AI
+// pushes as human (adopt_conflict lets AI text beat a later app edit, against
+// #540) and a long feature branch blows LINEAGE_REF_CAP.
+//
+// Both parent listings are path-scoped, unbounded, one page. Like the
+// window's own walk (listMasterCommitsSince under a time bound), this relies
+// on Gitea listing a file's history newest-first by committer date: a commit
+// whose committer date is older than its own parent's (clock skew, a
+// hand-set GIT_COMMITTER_DATE) can be listed out of place, and nothing here
+// can detect it. That residual risk is the same one the window walk carries.
+//
+// Our export PR's title, which the squash merge into master keeps as its
+// subject (exportWorkflow.ts's ensureDcsPr titles; measured on Door43 as
+// `bible-editor: JER tq → master (#864)`).
+const MASTER_EXPORT_SUBJECT = /^bible-editor:\s.+\s→ master(?:\s|$)/;
+
+async function exportBeforeWindowForMerge(
+  env: Env,
+  repo: string,
+  path: string,
+  parents: string[],
+  humanShas: Set<string>,
+  sinceTime: number,
+): Promise<{ sha: string | null; reason: string }> {
+  const [first, second] = parents;
+  if (!FULL_SHA_RE.test(first) || !FULL_SHA_RE.test(second)) return { sha: null, reason: "parent_sha_unusable" };
+  // sinceTime 0: no lower bound, one page. A page cut short is accepted on
+  // the date-order assumption above: the export it lists landed before the
+  // window, so every in-window commit of this file was listed above it or
+  // just below it on this page.
+  const opts = { pageLimit: 1, timeoutMs: LINEAGE_ANCESTRY_TIMEOUT_MS, sinceTime: 0 };
+  const side = await listMasterCommitsSince(env, repo, path, null, { ...opts, fromSha: second });
+  if (side.incomplete && side.incompleteReason !== "page_cap") {
+    return { sha: null, reason: `second_parent_listing_${side.incompleteReason}` };
+  }
+  const at = side.commits.findIndex((x) => classifyMasterCommit(x).kind === "ours");
+  if (at < 0) return { sha: null, reason: "no_export_in_second_parent" };
+  const exportCommit = side.commits[at];
+  const exportSha = exportCommit.sha.toLowerCase();
+  if (!FULL_SHA_RE.test(exportSha)) return { sha: null, reason: "export_sha_unusable" };
+  // Only the squash merge of our export PR into master ("bible-editor: EZK
+  // ust → master (#4886)") is known to have landed on master. The branch
+  // commit ("bible-editor export: EZK ust → EZK-be-… (export-…)") may never
+  // have: a PR merge of that branch into master would then "prove" it here
+  // and credit every master-side change since the branch point (#540).
+  if (!MASTER_EXPORT_SUBJECT.test((exportCommit.message ?? "").split("\n", 1)[0].trim())) {
+    return { sha: null, reason: "export_not_on_master" };
+  }
+  // The export must predate the window. One that landed inside it could sit
+  // above an in-window commit on a page this listing never read.
+  const exportLanded = Date.parse(exportCommit.committerDate ?? "");
+  if (!Number.isFinite(exportLanded)) return { sha: null, reason: "export_time_unknown" };
+  if (Math.floor(exportLanded / 1000) >= sinceTime) return { sha: null, reason: "export_in_window" };
+  // Commits listed above the export changed the file after it, so the
+  // comparison credits them. Only the window's own human commits may sit
+  // there: an AI push or any other commit would be credited as human (#540).
+  for (const above of side.commits.slice(0, at)) {
+    if (classifyMasterCommit(above).kind !== "human" || !humanShas.has(above.sha.toLowerCase())) {
+      return { sha: null, reason: "non_human_above_export" };
+    }
+  }
+  // A commit listed below the export that landed inside the window (out of
+  // date order) refuses it unless it is one of the window's own human
+  // commits, whatever its kind. Below-export commits that landed before the
+  // window are older than the window the caller already confirmed.
+  for (const below of side.commits.slice(at + 1)) {
+    const landed = Date.parse(below.committerDate ?? "");
+    if (!Number.isFinite(landed)) return { sha: null, reason: "below_export_time_unknown" };
+    if (Math.floor(landed / 1000) < sinceTime) continue;
+    if (classifyMasterCommit(below).kind !== "human" || !humanShas.has(below.sha.toLowerCase())) {
+      return { sha: null, reason: "unlisted_in_window_below_export" };
+    }
+  }
+  // The first parent's side. Walk its listing down to the first commit the
+  // second parent's listing also holds (where the two sides of this file's
+  // history meet). Every commit above that point is on the first parent's
+  // side only, and the comparison credits each of them, so each must be a
+  // human's; our export there means the export is not missing from the first
+  // parent at all. The meeting point must lie BELOW the export: a meeting at
+  // or above it means the first parent already holds the export. A page that
+  // ends before the meeting point proves nothing about what lies below.
+  const otherSide = new Map<string, number>();
+  side.commits.forEach((x, i) => otherSide.set(x.sha.toLowerCase(), i));
+  const mine = await listMasterCommitsSince(env, repo, path, null, { ...opts, fromSha: first });
+  if (mine.incomplete && mine.incompleteReason !== "page_cap") {
+    return { sha: null, reason: `first_parent_listing_${mine.incompleteReason}` };
+  }
+  let met = false;
+  for (const c of mine.commits) {
+    const s = c.sha.toLowerCase();
+    if (s === exportSha) return { sha: null, reason: "export_in_first_parent" };
+    const i = otherSide.get(s);
+    if (i !== undefined) {
+      if (i <= at) return { sha: null, reason: "first_parent_meets_above_export" };
+      met = true;
+      break;
+    }
+    if (classifyMasterCommit(c).kind !== "human") return { sha: null, reason: "non_human_on_first_parent" };
+  }
+  // A complete listing that never meets the second parent's page saw every
+  // commit of this file on the first parent: all human, export absent.
+  if (!met && mine.incomplete) return { sha: null, reason: "first_parent_meeting_point_unseen" };
+  return { sha: exportSha, reason: "" };
+}
+
 export async function fetchHumanTouchedRefs(
   env: Env,
   repo: string,
@@ -812,8 +926,10 @@ export async function fetchHumanTouchedRefs(
   humanCommits: MasterCommit[],
   // The shas of the window's commits classified `ours` (our own exports). Only
   // a merge with one of these as a parent, or (#1351) as a proven ancestor of
-  // its second parent, is mapped against that export; empty keeps every
-  // commit on the first-parent diff path.
+  // its second parent, is mapped against that export. Empty (#1502): a
+  // two-parent merge whose second parent holds an export of ours from before
+  // the window, absent from its first parent, is mapped against it; anything
+  // else keeps the first-parent diff path.
   oursShas: Iterable<string> = [],
   // #1351: the window's lower bound (unix seconds, the caller's confirmedAt),
   // which bounds the parent listings. Absent skips the ancestor check.
@@ -879,7 +995,8 @@ export async function fetchHumanTouchedRefs(
     // unless (#1351) one of our exports is a proven ancestor of its second
     // parent and not of its first (exportAncestorForMerge). That check costs
     // one listing per parent, so it runs only for a two-parent merge in a
-    // window holding an export of ours.
+    // window holding an export of ours. A window with none takes the #1502
+    // path below instead (exportBeforeWindowForMerge).
     const parentShas = Array.isArray(c.allParentShas)
       ? c.allParentShas.map((p) => (typeof p === "string" ? p.toLowerCase() : ""))
       : [];
@@ -894,6 +1011,25 @@ export async function fetchHumanTouchedRefs(
           path,
           sha,
           reason: ancestor.reason,
+        });
+      }
+    }
+    // #1502: a two-parent merge in a window with no export of ours. Its
+    // first-parent `.diff` hides the first parent's side, which for a
+    // `git pull` merge is the human's own branch. Compare against our export
+    // only when that shape is proven; otherwise the `.diff` below stands. A
+    // parent list Gitea or the ledger returned malformed (parentsCheck) may
+    // have lost an entry, so its "two parents" prove nothing.
+    if (exportParents.length === 0 && parentShas.length === 2 && ours.size === 0 && sinceTime != null && c.parentsCheck !== "malformed") {
+      const found = await exportBeforeWindowForMerge(env, repo, path, parentShas, humanShas, sinceTime);
+      if (found.sha) {
+        exportParents = [found.sha];
+      } else {
+        console.log("lineage: merge has no proven export before the window; first-parent diff kept (#1502)", {
+          repo,
+          path,
+          sha,
+          reason: found.reason,
         });
       }
     }
