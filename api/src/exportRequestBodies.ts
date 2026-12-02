@@ -24,7 +24,7 @@ export const RunExportBody = z
     dryDcs: z.boolean().optional(),
     // Opt-in to the post-export validate-and-merge orchestrator. Defaults
     // unset (= false) so a manual single-book test export doesn't trigger
-    // the real auto-merge workflow on DCS. The 06:00 UTC cron passes true.
+    // the real auto-merge workflow on DCS. The 05:30 UTC cron passes true.
     validateAndMerge: z.boolean().optional(),
     // Override the TSV shrink guard for a verified-intentional bulk deletion.
     // Requires book + resource to be set; the workflow ignores it otherwise.

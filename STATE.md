@@ -89,6 +89,8 @@ For the full corpus, see the memory index at
 `C:\Users\benja\.claude\projects\C--Users-benja-Documents-GitHub-bible-editor\memory\MEMORY.md`.
 Highlights that bite repeatedly:
 
+- **nightly-sync-subrequest-cap: one nightly Workflow run shares one request budget across all its steps (#1500).** The pre-export DCS→D1 sync and the reimport batch their D1 upserts so a book fits under Cloudflare's ~1000-subrequest cap, but on 2026-12-01 a Door43 bulk change made the import write ~48.7k rows (~1,080 D1 batches) and every later step, even single-query ones and retries minutes later, failed with `Too many API requests by single Worker invocation`. So budget per run, not per `step.do`. #1505 raised `[env.production.limits] subrequests` to 50,000 (whether that lifts the D1 per-invocation count that was hit is unproven until a heavy night), made a failed `locked-books` step skip the export instead of killing the run, and added a poll-cron detector that alerts on a dead nightly run.
+
 - **D1's tn/tq `sort_order` can be stale for months; the export must not trust it alone (#1495).** The nightly sync skips a book whose Door43 file did not change, so numbers from an older import (ties, mixed scales) survive until some edit makes the book export, and then `ORDER BY sort_order, id` moves notes on Door43 (AMO 1:9 `piuv`, 2026-11-25). The export now reorders each verse with the sync's own `planVerseSortOrders` against master (`orderRenderedTsvLikeMaster`). Hebrew quote bytes are the other half of that incident: TN quotes stay in the UHB's exact byte order (decision on #1493), so a Door43 NFC normalization is expected to flip back on the next export.
 
 - **Curl a verse's straight quotes on the engine's RESULT tree, never on the typed text (#1273).** The typing
