@@ -1147,10 +1147,49 @@ export function usfmRevertReport(
     if (renderedText === undefined) continue; // verse absent from render — not our concern here
     if (renderedText === masterText) continue; // byte-identical, nothing overwritten
     if (base !== null && base.get(ref) === masterText) continue; // master never moved here — the difference is ours
-    const same = canonicalizeForRevertCompare(masterText) === canonicalizeForRevertCompare(renderedText);
+    const same =
+      canonicalizeForRevertCompare(masterText) === canonicalizeForRevertCompare(renderedText) ||
+      isOccurrenceRecountOnly(renderedText, masterText);
     entries.push({ ref, class: same ? "formatting" : "substantive" });
   }
   return { entries, totalVerses: master.size };
+}
+
+// #1526: the export always renumbers target `\w` x-occurrence/x-occurrences
+// (recomputeTargetOccurrences), so a master verse whose counts went stale (e.g.
+// a Door43 spelling fix that made two words identical but left both 1/1) differs
+// from our render on those attributes alone. That recount loses nobody's work,
+// so it is not substantive. Only `\w` target words are excused: `\zaln-s` source
+// occurrence is never renumbered, so a difference there stays substantive. And
+// only when our values ARE the correct recount of the verse's own words, so a
+// render carrying wrong counts is still reported.
+function isOccurrenceRecountOnly(renderedText: string, masterText: string): boolean {
+  let renderedVos: unknown[];
+  let masterVos: unknown[];
+  try {
+    renderedVos = JSON.parse(renderedText) as unknown[];
+    masterVos = JSON.parse(masterText) as unknown[];
+  } catch {
+    return false;
+  }
+  const recounted = JSON.parse(renderedText) as unknown[];
+  recomputeTargetOccurrences(recounted);
+  if (JSON.stringify(recounted) !== renderedText) return false;
+  const stripped = (vos: unknown[]) => canonicalizeForRevertCompare(JSON.stringify(stripWordOccurrences(vos)));
+  return stripped(renderedVos) === stripped(masterVos);
+}
+
+function stripWordOccurrences(nodes: unknown[]): unknown[] {
+  return nodes.map((node) => {
+    if (!node || typeof node !== "object") return node;
+    const o = { ...(node as Record<string, unknown>) };
+    if (o["type"] === "word" && o["tag"] === "w") {
+      delete o["occurrence"];
+      delete o["occurrences"];
+    }
+    if (Array.isArray(o["children"])) o["children"] = stripWordOccurrences(o["children"] as unknown[]);
+    return o;
+  });
 }
 
 export interface TsvRevertEntry {
