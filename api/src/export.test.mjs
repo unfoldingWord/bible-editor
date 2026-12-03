@@ -2381,6 +2381,54 @@ function utf8Base64(s) {
     rHebWord.entries.length === 1 && rHebWord.entries[0].class === "substantive",
     `an actual word change alongside unrelated Hebrew content still classifies as "substantive"`,
   );
+
+  // #1526: the export always recounts target \w x-occurrence/x-occurrences
+  // (recomputeTargetOccurrences). Master 1CH UST 26:25 after a Door43 spelling
+  // fix held two `\w Rehabiah` both 1/1; our render had 1/2 and 2/2. That
+  // recount alone is not an overwrite of anyone's work → "formatting".
+  const zalnW = (strong, srcOcc, srcOccs, word, occ, occs) =>
+    `\\zaln-s |x-strong="${strong}" x-lemma="L" x-morph="He,Np" x-occurrence="${srcOcc}" x-occurrences="${srcOccs}" x-content="רחביהו"\\*` +
+    `\\w ${word}|x-occurrence="${occ}" x-occurrences="${occs}"\\w*\\zaln-e\\*`;
+  const rehab = (o1, os1, o2, os2, w2 = "Rehabiah", srcOcc2 = "1") =>
+    verseUsfm("1CH", 26, 25, `${zalnW("H7345", "1", "1", "Rehabiah", o1, os1)} his son and ${zalnW("H7346", srcOcc2, "1", w2, o2, os2)} his son`);
+  const masterOcc = rehab("1", "1", "1", "1");
+  const renderedOcc = rehab("1", "2", "2", "2");
+  const rOcc = usfmRevertReport(renderedOcc, masterOcc);
+  assert(
+    rOcc.entries.length === 1 && rOcc.entries[0].class === "formatting",
+    `#1526: a \\w occurrence recount only (two Rehabiah 1/1 on master → 1/2, 2/2 rendered) classifies as "formatting", ` +
+      `got ${JSON.stringify(rOcc.entries)}`,
+  );
+  assert(
+    mechanicalOverwriteAlert(true, rOcc.entries, []).alert === false,
+    `#1526: a mechanical export whose only usfm difference is an occurrence recount raises no mechanical_overwrite alert`,
+  );
+
+  // A real word-text change on master (alongside the recount) stays substantive.
+  const masterWord = rehab("1", "1", "1", "1", "Rehebiah");
+  const rWord = usfmRevertReport(renderedOcc, masterWord);
+  assert(
+    rWord.entries.length === 1 && rWord.entries[0].class === "substantive",
+    `#1526: a \\w word-text difference still classifies as "substantive", got ${JSON.stringify(rWord.entries)}`,
+  );
+
+  // A \zaln-s SOURCE occurrence difference is a real alignment change (the
+  // export never renumbers it) → still substantive, even with \w recounted.
+  const masterSrc = rehab("1", "1", "1", "1", "Rehabiah", "2");
+  const rSrc = usfmRevertReport(renderedOcc, masterSrc);
+  assert(
+    rSrc.entries.length === 1 && rSrc.entries[0].class === "substantive",
+    `#1526: a \\zaln-s source occurrence difference still classifies as "substantive", got ${JSON.stringify(rSrc.entries)}`,
+  );
+
+  // Our render carrying a WRONG count (not the recount of its own words) is not
+  // excused: only a correct recount is treated as non-substantive.
+  const renderedBadCount = rehab("1", "3", "2", "3");
+  const rBad = usfmRevertReport(renderedBadCount, masterOcc);
+  assert(
+    rBad.entries.length === 1 && rBad.entries[0].class === "substantive",
+    `#1526: an occurrence difference whose rendered values are not a correct recount stays "substantive"`,
+  );
 }
 
 // --- tsvRevertReport: export-time "we overwrote something" report (TSV) ---
