@@ -2013,7 +2013,7 @@ function utf8Base64(s) {
     provenance: new Map([["40:6", "sync_write"]]),
   });
   assert(
-    /collateral\s+de-alignment signature/.test(mixedMsg) && /Re-sync EZK UST/.test(mixedMsg),
+    /Re-align those verse\(s\) in the editor/.test(mixedMsg) && /Re-sync EZK UST/.test(mixedMsg),
     `mixed causes report both remedies, each attached to its own verses`,
   );
 
