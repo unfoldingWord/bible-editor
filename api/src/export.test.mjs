@@ -1980,6 +1980,30 @@ function utf8Base64(s) {
     `no provenance measured → the alert names both possibilities instead of asserting one`,
   );
 
+  // #1529: an UNCHANGED-sequence offender has no provenance lookup behind it
+  // (readOffenderProvenance only runs for sequence-CHANGED offenders), so the
+  // alert must not assert collateral de-alignment as the cause. A person
+  // editing a word and typing it back (which the edit engine intentionally
+  // unaligns) produces the same measurement.
+  const unchangedOnly = buildAlignmentShrinkAlertMessage({
+    ...base,
+    offenders: [{ ref: "40:5", lostWords: ["gate"], sequenceUnchanged: true, beforeAligned: 8, afterAligned: 7 }],
+    provenance: new Map(),
+  });
+  assert(
+    !/This is the [^.]*collateral/.test(unchangedOnly),
+    `unchanged-text offender → the alert does not assert collateral de-alignment as the measured cause`,
+  );
+  assert(
+    /not checked/.test(unchangedOnly) && /typing it back/.test(unchangedOnly) && /collateral/.test(unchangedOnly),
+    `unchanged-text offender → says the cause was not checked and names both possibilities`,
+  );
+  assert(
+    /Re-align those verse\(s\) in the editor, then re-export/.test(unchangedOnly) &&
+      unchangedOnly.includes("40:5") && unchangedOnly.includes('"gate"'),
+    `unchanged-text offender → still names the verse and word and keeps the re-align remedy`,
+  );
+
   const mixedMsg = buildAlignmentShrinkAlertMessage({
     ...base,
     offenders: [
