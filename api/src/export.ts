@@ -2810,10 +2810,11 @@ export function buildAlignmentShrinkAlertMessage(args: {
   if (unchanged.length > 0) {
     parts.push(
       `${unchanged.length} verse(s) lost \\zaln word alignment on text that is UNCHANGED — ` +
-        `${describeOffenders(unchanged)}. The text matches master but those words are no longer aligned. ` +
-        `The cause was not checked: it is either a person editing a word and then typing it back ` +
-        `(the editor intentionally unaligns an edited word), or collateral loss from an edit elsewhere ` +
-        `in the verse (the 1CH 4:21 / NUM 24 / JER 36:11 signature). ` +
+        `${describeOffenders(unchanged)}. The words match master's, in the same order (punctuation and ` +
+        `markup were not compared), but those words are no longer aligned. The cause was not checked; ` +
+        `possible causes include a person editing a word and then typing it back (the editor ` +
+        `intentionally unaligns an edited word), or collateral loss from an edit elsewhere in the verse ` +
+        `(the 1CH 4:21 / NUM 24 / JER 36:11 signature). ` +
         `Re-align those verse(s) in the editor, then re-export.`,
     );
   }
