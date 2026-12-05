@@ -814,10 +814,9 @@ export interface AlignAttentionRef {
 }
 
 // GET /api/alignment-attention/:book — verses the last nightly export flagged
-// as having lost word alignment. This is a point-in-time snapshot from that
-// run, not live truth: a translator who has since fixed the verse still shows
-// up here until the badge's caller re-derives that locally (see
-// useAlignmentAttention / AlignAttentionIndicator's resolvedKeys filtering).
+// as having lost word alignment, minus refs whose lost words the server finds
+// aligned again in D1 (api/src/alignmentAttentionFilter.ts). A fix made after
+// this fetch is caught locally instead (Shell's alignAttentionResolvedKeys).
 export async function fetchAlignmentAttention(book: string): Promise<AlignAttentionRef[]> {
   try {
     const res = await request<{ refs: AlignAttentionRef[] }>(
