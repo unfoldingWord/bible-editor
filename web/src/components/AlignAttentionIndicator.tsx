@@ -128,8 +128,8 @@ export function AlignAttentionIndicator({ refs, resolvedKeys, onNavigate, book }
         <Divider />
         <Box sx={{ px: 2, py: 1 }}>
           <Typography variant="caption" color="text.secondary">
-            From the last nightly export — verses you fix disappear once you reload the
-            chapter.
+            From the last nightly export — a verse drops off this list once you
+            re-align it.
           </Typography>
         </Box>
       </Menu>

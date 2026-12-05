@@ -103,6 +103,7 @@ import { ExportUsfmButton } from "./ExportUsfmButton";
 import { PrintPreviewButton } from "./PrintPreviewButton";
 import { BookLintIndicator } from "./BookLintIndicator";
 import { AlignAttentionIndicator } from "./AlignAttentionIndicator";
+import { mergeResolvedKeys } from "../hooks/alignAttentionResolved";
 import { BookNotesIndicator } from "./BookNotesIndicator";
 import { BookTrashIndicator } from "./BookTrashIndicator";
 import { LogosSyncToggle } from "./LogosSyncToggle";
@@ -1902,36 +1903,44 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
   }, [chapter, versesForTiles, unalignedByVerse, laneIndex, checkerNames, versesWithTn, versesWithTq, meUserId, introHasResource, introHasTwl, introHasComment, heldTextVerses]);
 
   // Which alignment-attention refs (from the last nightly export) are already
-  // fixed in the currently loaded chapter — re-parsed against live verse
-  // content so the topbar badge stops nagging about verses the translator
-  // has since re-aligned. Only evaluates refs for the loaded chapter; refs in
-  // other chapters of the book stay in the badge until that chapter loads.
+  // fixed — re-parsed against live verse content so the topbar badge stops
+  // nagging about verses the translator has since re-aligned. Only the loaded
+  // chapter's refs can be re-checked here, so verdicts are kept per book in
+  // alignResolvedSticky (mergeResolvedKeys): a verse fixed in chapter 33 stays
+  // hidden after moving to chapter 34. After a reload the server's own
+  // re-check (api/src/alignmentAttentionFilter.ts) has already dropped it.
   // Keyed on versesForTiles (not `data`) for the same reason as tileSet above:
   // a note/TQ/TWL edit must not re-trigger this alignment parse.
+  const alignResolvedSticky = useRef<{ book: string; keys: Set<string> }>({ book, keys: new Set() });
   const alignAttentionResolvedKeys = useMemo(() => {
-    const keys = new Set<string>();
-    if (!versesForTiles || data?.chapter == null) return keys;
-    const getVO = (dto: VerseDto | undefined) => {
-      const vo = (dto?.content as { verseObjects?: unknown[] } | null)?.verseObjects;
-      return Array.isArray(vo) ? vo : null;
-    };
-    const sourceByVerse = versesForTiles.UHB ?? versesForTiles.UGNT ?? {};
-    const targetsByResource: Record<"ult" | "ust", Record<number, VerseDto>> = {
-      ult: versesForTiles.ULT ?? {},
-      ust: versesForTiles.UST ?? {},
-    };
-    for (const ref of alignAttention.refs) {
-      if (ref.chapter !== data.chapter) continue;
-      const target = targetsByResource[ref.resource]?.[ref.verse];
-      const targetVO = getVO(target);
-      if (!targetVO) continue;
-      const sourceVO = getVO(sourceForTargetRow(sourceByVerse, target) ?? undefined);
-      if (!verseHasUnalignedWork(targetVO, sourceVO)) {
-        keys.add(`${ref.resource}:${ref.ref}`);
+    const prev = alignResolvedSticky.current.book === book ? alignResolvedSticky.current.keys : new Set<string>();
+    const evaluated = new Map<string, boolean>();
+    if (versesForTiles && data?.chapter != null) {
+      const getVO = (dto: VerseDto | undefined) => {
+        const vo = (dto?.content as { verseObjects?: unknown[] } | null)?.verseObjects;
+        return Array.isArray(vo) ? vo : null;
+      };
+      const sourceByVerse = versesForTiles.UHB ?? versesForTiles.UGNT ?? {};
+      const targetsByResource: Record<"ult" | "ust", Record<number, VerseDto>> = {
+        ult: versesForTiles.ULT ?? {},
+        ust: versesForTiles.UST ?? {},
+      };
+      for (const ref of alignAttention.refs) {
+        if (ref.chapter !== data.chapter) continue;
+        const target = targetsByResource[ref.resource]?.[ref.verse];
+        // A chapter still loaded from the previous book must not vouch for
+        // this book's refs.
+        if (target?.book !== book) continue;
+        const targetVO = getVO(target);
+        if (!targetVO) continue;
+        const sourceVO = getVO(sourceForTargetRow(sourceByVerse, target) ?? undefined);
+        evaluated.set(`${ref.resource}:${ref.ref}`, !verseHasUnalignedWork(targetVO, sourceVO));
       }
     }
+    const keys = mergeResolvedKeys(prev, evaluated);
+    alignResolvedSticky.current = { book, keys };
     return keys;
-  }, [versesForTiles, data?.chapter, alignAttention.refs]);
+  }, [book, versesForTiles, data?.chapter, alignAttention.refs]);
 
   // Book locks: fetched once here (not per-chapter) so the read-only switch
   // below and the admin dialog both see the same list. Declared ahead of
