@@ -46,6 +46,11 @@ const fixed = json([zaln("הַ⁠פָּלִ֧יט", [w("the"), t(" "), w("fugiti
   assert(lostWordsStillBare(reworded, ["came"]) === false, "word no longer present");
 }
 {
+  console.log("[alignmentAttentionFilter] a lost word replaced by a bare word keeps the flag");
+  const rewordedBare = json([w("arrived"), t(" "), zaln("אֵלַ֨⁠י", [w("to")])]);
+  assert(lostWordsStillBare(rewordedBare, ["came"]) === true, "replacement word is unaligned");
+}
+{
   console.log("[alignmentAttentionFilter] same word aligned once and bare once keeps the flag");
   const twice = json([zaln("בָּא", [w("came")]), t(" "), w("came")]);
   assert(lostWordsStillBare(twice, ["came"]) === true, "a bare occurrence remains");

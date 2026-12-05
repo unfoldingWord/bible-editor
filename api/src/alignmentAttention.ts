@@ -31,7 +31,7 @@ interface AlignmentAttentionRow {
 // Above this many flagged rows the endpoint skips the live re-check and
 // returns the snapshot as-is: each re-checked row reads a whole verse's
 // content_json, and a blocked night can flag a large part of a book.
-const RECHECK_MAX_ROWS = 60;
+const RECHECK_MAX_ROWS = 150;
 
 alignmentAttention.get("/:book", async (c) => {
   const book = c.req.param("book");
@@ -54,6 +54,11 @@ alignmentAttention.get("/:book", async (c) => {
             AND v.bible_version = UPPER(a.resource)
             AND v.chapter = CAST(substr(a.ref, 1, instr(a.ref, ':') - 1) AS INTEGER)
             AND v.verse = CAST(substr(a.ref, instr(a.ref, ':') + 1) AS INTEGER)
+            -- Same verse shape as the ref: a bridge split or merged since the
+            -- export finds no row, which keeps the flag.
+            AND v.verse_end IS (CASE WHEN instr(a.ref, '-') > 0
+                                     THEN CAST(substr(a.ref, instr(a.ref, '-') + 1) AS INTEGER)
+                                END)
           WHERE a.book = ?1`
       : `SELECT resource, ref, lost_words, provenance
            FROM alignment_attention
