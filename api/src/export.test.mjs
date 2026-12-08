@@ -2520,6 +2520,33 @@ function utf8Base64(s) {
     rNfc.entries.length === 1 && rNfc.entries[0].class === "whitespace_only",
     `a Quote differing only by Hebrew combining-mark order classifies as "whitespace_only", not "substantive"`,
   );
+
+  // #1533 (ECC TN 2026-12-08): master moved one column (Quote), the app moved
+  // another (Note), and the render carries master's Quote. Nothing master did
+  // is undone, so nothing is reported.
+  const baseCols = `${TN_HEADER}\n${tnRow("1:7", "ab07", "", "old quote", "old note")}\n`;
+  const masterCols = `${TN_HEADER}\n${tnRow("1:7", "ab07", "", "new quote", "old note")}\n`;
+  const renderedCols = `${TN_HEADER}\n${tnRow("1:7", "ab07", "", "new quote", "our note")}\n`;
+  assert(
+    tsvRevertReport(renderedCols, masterCols, "tn", baseCols).entries.length === 0,
+    `#1533: master moved Quote, we moved Note, render keeps master's Quote -> not reported`,
+  );
+  // Control: the render also undoes master's Quote -> reported, naming Quote only.
+  const renderedColsRevert = `${TN_HEADER}\n${tnRow("1:7", "ab07", "", "old quote", "our note")}\n`;
+  const rColsRevert = tsvRevertReport(renderedColsRevert, masterCols, "tn", baseCols);
+  assert(
+    rColsRevert.entries.length === 1 &&
+      rColsRevert.entries[0].class === "substantive" &&
+      rColsRevert.entries[0].fields.join() === "Quote",
+    `#1533: render undoes master's Quote -> reported with fields [Quote] only (got ${JSON.stringify(rColsRevert.entries)})`,
+  );
+  // Control: master and the app both moved Note -> still reported.
+  const masterNote = `${TN_HEADER}\n${tnRow("1:7", "ab07", "", "old quote", "their note")}\n`;
+  const rBothNote = tsvRevertReport(renderedCols, masterNote, "tn", baseCols);
+  assert(
+    rBothNote.entries.length === 1 && rBothNote.entries[0].fields.includes("Note"),
+    `#1533: master and render both changed Note -> reported`,
+  );
 }
 
 // --- shouldRecordRevertReport: gate on the real ship signal, not "reached
