@@ -2547,6 +2547,27 @@ function utf8Base64(s) {
     rBothNote.entries.length === 1 && rBothNote.entries[0].fields.includes("Note"),
     `#1533: master and render both changed Note -> reported`,
   );
+  // Linked columns: Door43 moved Quote, the app moved Occurrence (for the old
+  // Quote). The pair may now point at the wrong word -> reported.
+  const tnRowOcc = (ref, id, quote, occ, note) => `${ref}\t${id}\t\t\t${quote}\t${occ}\t${note}`;
+  const rLinked = tsvRevertReport(
+    `${TN_HEADER}\n${tnRowOcc("1:8", "ab08", "new quote", "2", "note")}\n`,
+    `${TN_HEADER}\n${tnRowOcc("1:8", "ab08", "new quote", "1", "note")}\n`,
+    "tn",
+    `${TN_HEADER}\n${tnRowOcc("1:8", "ab08", "old quote", "1", "note")}\n`,
+  );
+  assert(
+    rLinked.entries.length === 1 && rLinked.entries[0].fields.join() === "Occurrence",
+    `#1533: master moved Quote, we moved Occurrence -> reported (got ${JSON.stringify(rLinked.entries)})`,
+  );
+  // A Reference that differs only by dash style is not a move: the column rule holds.
+  const rDash = tsvRevertReport(
+    `${TN_HEADER}\n${tnRow("1:1-3", "ab09", "", "new quote", "our note")}\n`,
+    `${TN_HEADER}\n${tnRow("1:1\u20133", "ab09", "", "new quote", "old note")}\n`,
+    "tn",
+    `${TN_HEADER}\n${tnRow("1:1-3", "ab09", "", "old quote", "old note")}\n`,
+  );
+  assert(rDash.entries.length === 0, `#1533: dash-only Reference difference keeps the per-column rule (got ${JSON.stringify(rDash.entries)})`);
 }
 
 // --- shouldRecordRevertReport: gate on the real ship signal, not "reached
