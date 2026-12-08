@@ -1241,9 +1241,17 @@ export function parseTsvRowsById(raw: string): Map<string, string[]> | null {
 //
 // `baseTsv` (#870): same three-way filter as usfmRevertReport's `baseUsfm` —
 // a differing row is reported only if master's row also differs from our last
-// publish's row (every cell, Reference included, compared exactly). A row
-// absent from base is new on master, so it counts as moved. Fails open on a
-// null or unparseable base.
+// publish's row (every cell, Reference included, compared exactly), and then
+// only at the columns master moved (#1533): a column master holds exactly as
+// base did is ours to change, unless master moved the row's Reference. A row absent from base is new on master, so it
+// counts as moved. Fails open on a null or unparseable base.
+// #1533: tsvRevertReport's per-column base filter treats each group as one
+// column (TN/TQ Quote+Occurrence; TWL OrigWords+Occurrence+TWLink).
+const LINKED_REVERT_COLUMNS: readonly (readonly string[])[] = [
+  ["Quote", "Occurrence"],
+  ["OrigWords", "Occurrence", "TWLink"],
+];
+
 export function tsvRevertReport(
   renderedTsv: string,
   masterTsv: string,
@@ -1270,11 +1278,33 @@ export function tsvRevertReport(
     if (baseCells && baseCells.join("\t") === masterCells.join("\t")) continue; // master never moved here — the difference is ours
     if (lineage && kind !== "twl" && masterMatchesLineage(masterCells, lineage.get(id), kind)) continue;
     const diffFields: string[] = [];
+    // #1533: columns master moved since base, by position; null = treat every
+    // column as moved (no base row, or master moved the row's Reference).
+    let masterMoved: Set<number> | null = null;
+    if (baseCells && refKey(masterCells[refIdx]) === refKey(baseCells[refIdx])) {
+      masterMoved = new Set();
+      for (let i = 0; i < headers.length; i++) {
+        if ((masterCells[i] ?? "") !== (baseCells[i] ?? "")) masterMoved.add(i);
+      }
+      // Columns that only mean something together move together: a new Quote
+      // on Door43 with our Occurrence for the old one can point at the wrong word.
+      for (const group of LINKED_REVERT_COLUMNS) {
+        const idxs = group.map((h) => headers.indexOf(h)).filter((i) => i >= 0);
+        if (idxs.some((i) => masterMoved!.has(i))) for (const i of idxs) masterMoved.add(i);
+      }
+    }
     const tagsIdx = headers.indexOf("Tags");
     for (let i = 0; i < headers.length; i++) {
       if (i === refIdx || i === idIdx) continue;
       // tn/tq Tags are blanked on every export by design (exportTags).
       if (i === tagsIdx && kind !== "twl") continue;
+      // #1533: the base filter applies per column too. A column master still
+      // holds exactly as base did was not touched on Door43, so a difference
+      // there is our own edit, even when master moved another column of the
+      // row (ECC TN 2026-12-08: master re-ordered Quote marks, the app edited
+      // Note, the export carried both). A row master moved to another
+      // Reference keeps the whole-row rule: the move itself is Door43's edit.
+      if (masterMoved && !masterMoved.has(i)) continue;
       if ((masterCells[i] ?? "") !== (renderedCells[i] ?? "")) diffFields.push(headers[i]);
     }
     if (diffFields.length === 0) continue; // identical row, nothing overwritten
