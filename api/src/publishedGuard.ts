@@ -3,17 +3,18 @@
 // `node --experimental-strip-types` in the unit test runner, same as
 // shrinkGuard.ts.
 //
-// Measured evidence (2026-11-18, checked directly against DCS):
+// Measured evidence (2026-12-09, checked directly against DCS):
 //   - The latest release in all five resource repos (en_ult, en_ust, en_tn,
-//     en_tq, en_twl) is tag `v92`, target branch `release_v92`, published
-//     2026-11-18 (prerelease=false, draft=false).
-//   - Listing repo contents at `?ref=v92` returns exactly 61 books in every
-//     one of the five repos (v91 had 59; ECC and NUM were added, none
-//     removed). `master` has 66 books.
-//   - The 5 books NOT yet published: 1CH 2CH ISA JER EZK.
+//     en_tq, en_twl) is tag `v93`, target branch `release_v93`, published
+//     2026-12-08 (prerelease=false, draft=false).
+//   - Listing repo contents at `?ref=v93` returns exactly 62 books in every
+//     one of the five repos (v92 had 61; 2CH was added, none removed).
+//     `master` has 66 books.
+//   - The 4 books NOT yet published: 1CH ISA JER EZK.
 //     These are exactly the books under active work in this app.
 //   - Releases happen ~3x/year (v84 shipped 2024-08, v89 shipped 2026-06,
-//     v90 shipped 2026-08, v91 shipped 2026-09, v92 shipped 2026-11).
+//     v90 shipped 2026-08, v91 shipped 2026-09, v92 shipped 2026-11,
+//     v93 shipped 2026-12).
 //
 // Why PUBLISHED_BOOKS is a hardcoded constant and not a live lookup: a failed
 // live lookup at request time cannot know WHICH books are published, so it
@@ -39,11 +40,11 @@
 import { z } from "zod";
 import { RESOURCE_TARGETS, type Resource } from "./export.ts";
 
-export const PUBLISHED_RELEASE_TAG = "v92";
+export const PUBLISHED_RELEASE_TAG = "v93";
 
 export const PUBLISHED_BOOKS: ReadonlySet<string> = new Set([
   "GEN", "EXO", "LEV", "NUM", "DEU", "JOS", "JDG", "RUT", "1SA", "2SA", "1KI", "2KI",
-  "EZR", "NEH", "EST", "JOB", "PSA", "PRO", "ECC", "SNG", "LAM", "DAN", "HOS", "JOL",
+  "2CH", "EZR", "NEH", "EST", "JOB", "PSA", "PRO", "ECC", "SNG", "LAM", "DAN", "HOS", "JOL",
   "AMO", "OBA", "JON", "MIC", "NAM", "HAB", "ZEP", "HAG", "ZEC", "MAL",
   "MAT", "MRK", "LUK", "JHN", "ACT", "ROM", "1CO", "2CO", "GAL", "EPH", "PHP",
   "COL", "1TH", "2TH", "1TI", "2TI", "TIT", "PHM", "HEB", "JAS", "1PE", "2PE",
