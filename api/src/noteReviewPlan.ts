@@ -25,6 +25,8 @@ export interface EditorRow {
 export interface ExistingReview {
   id: string;
   status: string;
+  /** draft_note IS NOT NULL: a reviewer's saved edit, which a re-import keeps. */
+  hasDraft: boolean;
 }
 
 export interface ReviewCandidate {
@@ -34,6 +36,8 @@ export interface ReviewCandidate {
   ref_raw: string;
   base_note: string;
   ai_note: string;
+  /** The editor row's note at import time (what Door43 master holds). */
+  master_note: string;
 }
 
 export interface PlanCounts {
@@ -43,6 +47,7 @@ export interface PlanCounts {
   refreshed: number;
   removed: number;
   alreadyResolved: number;
+  hasDraft: number;
   alreadyApplied: number;
   changedSinceBase: number;
   markedApplied: number;
@@ -82,7 +87,8 @@ export function planNoteReviewImport(input: {
     if (r.ID) baseById.set(coerceRowId(r.ID), r);
   }
   const editorById = new Map(input.editorRows.map((r) => [r.id, r]));
-  const existingById = new Map(input.existing.map((r) => [r.id, r.status]));
+  const existingById = new Map(input.existing.map((r) => [r.id, r]));
+  const draftedIds = new Set(input.existing.filter((r) => r.status === "pending" && r.hasDraft).map((r) => r.id));
 
   const counts: PlanCounts = {
     branchRows: input.branchRows.length,
@@ -91,6 +97,7 @@ export function planNoteReviewImport(input: {
     refreshed: 0,
     removed: 0,
     alreadyResolved: 0,
+    hasDraft: 0,
     alreadyApplied: 0,
     changedSinceBase: 0,
     markedApplied: 0,
@@ -145,6 +152,7 @@ export function planNoteReviewImport(input: {
         ref_raw: editor.ref_raw,
         base_note: baseNote,
         ai_note: aiNote,
+        master_note: editor.note ?? "",
         version: editor.version,
       });
       continue;
@@ -160,6 +168,7 @@ export function planNoteReviewImport(input: {
       ref_raw: editor.ref_raw,
       base_note: baseNote,
       ai_note: aiNote,
+      master_note: editor.note ?? "",
     });
   }
 
@@ -170,11 +179,14 @@ export function planNoteReviewImport(input: {
   const inserts: ReviewCandidate[] = [];
   const updates: ReviewCandidate[] = [];
   for (const cand of candidates.values()) {
-    const status = existingById.get(cand.id);
-    if (status === undefined) {
+    const existing = existingById.get(cand.id);
+    if (existing === undefined) {
       inserts.push(cand);
       counts.created++;
-    } else if (status === "pending") {
+    } else if (existing.status === "pending" && existing.hasDraft) {
+      // A saved draft is the reviewer's work: treated like a decided row.
+      counts.hasDraft++;
+    } else if (existing.status === "pending") {
       updates.push(cand);
       counts.refreshed++;
     } else {
@@ -188,6 +200,11 @@ export function planNoteReviewImport(input: {
   const markApplied: Array<ReviewCandidate & { version: number }> = [];
   for (const e of input.existing) {
     if (e.status !== "pending" || candidates.has(e.id)) continue;
+    if (draftedIds.has(e.id)) {
+      // Kept as is, whether or not it is still a candidate (counted once).
+      counts.hasDraft++;
+      continue;
+    }
     const hit = applied.get(e.id);
     if (hit !== undefined) {
       // Carries the branch's AI text too: what landed is this text, which may

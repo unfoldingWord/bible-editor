@@ -3,7 +3,9 @@
 -- AI text lives only here until a person approves it; approval is then an
 -- ordinary tn_rows edit (PATCH /api/rows/tn/:id), so the export, the nightly
 -- sync and the book locks need no change. Additive only: nothing here writes
--- to tn_rows.
+-- to tn_rows, including a reviewer's saved draft: drafts live on this table
+-- only, so the nightly export (which pushes tn_rows to Door43 master) never
+-- sees an unapproved edit.
 --   pending   not reviewed yet
 --   approved  the AI note was applied as is
 --   edited    the reviewer's edited text was applied
@@ -16,6 +18,11 @@ CREATE TABLE IF NOT EXISTS note_review (
   ref_raw TEXT NOT NULL,
   base_note TEXT NOT NULL,          -- Note at the merge base: what the AI started from (verbatim TSV cell)
   ai_note TEXT NOT NULL,            -- Note on the AI branch (verbatim TSV cell)
+  master_note TEXT NOT NULL DEFAULT '', -- Note as it stood in Bible Editor at import = master (verbatim TSV cell); the screen's left column
+  draft_note TEXT,                  -- a reviewer's saved, not yet approved edit (verbatim TSV form, literal \n); NULL = no draft, the AI text stands
+  draft_by INTEGER,                 -- users.id of the reviewer who saved the draft
+  draft_at TEXT,                    -- when the draft was saved (ISO timestamp)
+  draft_rev INTEGER NOT NULL DEFAULT 0, -- bumped on every draft save or restore; a stale save gets a 409
   source_branch TEXT NOT NULL,
   source_sha TEXT NOT NULL,         -- branch head commit read at import
   base_sha TEXT NOT NULL,           -- merge-base commit read at import
