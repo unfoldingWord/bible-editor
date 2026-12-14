@@ -630,7 +630,7 @@ export function ReviewList(props: ReviewListProps) {
                   disabled={busy || editing}
                   onClick={() => onHistory(id)}
                   startIcon={<HistoryIcon sx={{ fontSize: "14px !important" }} />}
-                  title="See every version of this note (H)"
+                  title="See every version of this note"
                   sx={{ fontSize: 11, fontWeight: 600, minWidth: 0, py: 0, px: 0.5, ml: -0.5, color: "text.secondary", textTransform: "none" }}
                 >
                   History
