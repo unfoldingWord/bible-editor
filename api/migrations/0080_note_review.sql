@@ -37,7 +37,28 @@ CREATE TABLE IF NOT EXISTS note_review (
   resolved_version INTEGER,         -- tn_rows.version after the approved/edited note landed (or the version seen, for 'kept')
   landed_note TEXT,                 -- the text an approve put in tn_rows (verbatim); NULL unless approved/edited
   replaced_note TEXT,               -- what tn_rows held before the first approve: what undo puts back
+  -- The note type (SupportReference) is reviewed with the text: a changed type
+  -- is part of the saved edit and lands only with an approve.
+  master_support_reference TEXT,    -- tn_rows.support_reference at import (the original type)
+  draft_support_reference TEXT,     -- the saved edit's type; read only when draft_note IS NOT NULL
+  landed_support_reference TEXT,    -- the type an approve put in tn_rows
+  replaced_support_reference TEXT,  -- the type before the first approve: what undo puts back
   imported_at INTEGER NOT NULL,
   PRIMARY KEY (book, id)
 );
 CREATE INDEX IF NOT EXISTS idx_note_review_book_chapter ON note_review (book, chapter);
+
+-- Every saved edit and every approved text of a reviewed note, oldest first:
+-- the review screen's version history. Append-only. The original note and the
+-- AI rewrite are not copied here; the screen shows them from note_review.
+CREATE TABLE IF NOT EXISTS note_review_history (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  book TEXT NOT NULL,
+  id TEXT NOT NULL,
+  action TEXT NOT NULL CHECK (action IN ('saved', 'approved')),
+  note TEXT NOT NULL,               -- verbatim TSV form
+  support_reference TEXT,
+  user_id INTEGER,
+  created_at INTEGER NOT NULL       -- unix seconds
+);
+CREATE INDEX IF NOT EXISTS idx_note_review_history_note ON note_review_history (book, id, seq);
