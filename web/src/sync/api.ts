@@ -1814,6 +1814,79 @@ export interface ExportInstanceStatus {
   };
 }
 
+// ── Note review (AI note rewrites) ────────────────────────────────────────
+// Mirrors api/src/noteReview.ts (GET/POST /api/note-review/*).
+export type NoteReviewStatus = "pending" | "approved" | "edited" | "kept";
+
+export interface NoteReviewItem {
+  id: string;
+  chapter: number;
+  verse: number;
+  ref_raw: string;
+  /** Note at the merge base: what the AI started from (verbatim TSV cell). */
+  base_note: string;
+  /** Note on the AI branch (verbatim TSV cell). */
+  ai_note: string;
+  status: NoteReviewStatus;
+  resolved_by_username: string | null;
+  resolved_at: number | null;
+  resolved_version: number | null;
+  source_branch: string;
+  source_sha: string;
+  imported_at: number;
+  /** tn_rows.note now. */
+  current_note: string | null;
+  /** tn_rows.version now. */
+  current_version: number | null;
+  /** The tn row is missing, deleted, or trashed. */
+  row_gone: boolean;
+}
+
+export interface NoteReviewBookSummary {
+  book: string;
+  total: number;
+  pending: number;
+  approved: number;
+  edited: number;
+  kept: number;
+  source_branch: string;
+  imported_at: number;
+}
+
+export interface NoteReviewChapterSummary {
+  chapter: number;
+  total: number;
+  pending: number;
+}
+
+export interface NoteReviewImportResult {
+  book: string;
+  branch: string;
+  branchSha: string;
+  baseSha: string;
+  counts: {
+    branchRows: number;
+    unchanged: number;
+    created: number;
+    refreshed: number;
+    removed: number;
+    alreadyResolved: number;
+    alreadyApplied: number;
+    missingInEditor: number;
+    blankOnBranch: number;
+    addedOnBranch: number;
+    removedOnBranch: number;
+  };
+  /** First 50 ids whose Reference/SupportReference/Quote/Occurrence differ on the AI branch. */
+  otherColumnsChanged: string[];
+}
+
+export interface NoteReviewResolveBody {
+  status: NoteReviewStatus;
+  version?: number;
+  note?: string;
+}
+
 export const api = {
   getBookSummary: (book: string, signal?: AbortSignal) =>
     request<BookSummary>(`/api/chapters/${encodeURIComponent(book)}`, { signal }),
@@ -2361,5 +2434,29 @@ export const api = {
     request<ExportInstanceStatus>(
       `/api/exports/instance/${encodeURIComponent(id)}`,
       { signal },
+    ),
+
+  // Note review (AI note rewrites). Approving a rewrite is two calls from the
+  // screen: patchRow("tn", ...) writes the note, then resolveNoteReview records
+  // the decision against the version that landed.
+  getNoteReviewBooks: (signal?: AbortSignal) =>
+    request<{ books: NoteReviewBookSummary[] }>(`/api/note-review/books`, { signal }),
+
+  getNoteReview: (book: string, chapter?: number, signal?: AbortSignal) =>
+    request<{ book: string; chapters: NoteReviewChapterSummary[]; items: NoteReviewItem[] }>(
+      `/api/note-review/${encodeURIComponent(book)}${chapter != null ? `?chapter=${chapter}` : ""}`,
+      { signal },
+    ),
+
+  importNoteReview: (book: string, body: { branch: string; base?: string }) =>
+    request<NoteReviewImportResult>(`/api/note-review/${encodeURIComponent(book)}/import`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  resolveNoteReview: (book: string, id: string, body: NoteReviewResolveBody) =>
+    request<NoteReviewItem>(
+      `/api/note-review/${encodeURIComponent(book)}/${encodeURIComponent(id)}/resolve`,
+      { method: "POST", body: JSON.stringify(body) },
     ),
 };

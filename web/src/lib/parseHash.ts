@@ -12,6 +12,9 @@ export interface Location {
   // book/chapter/verse deep link. book/chapter/verse are still populated
   // with defaults so callers that ignore this flag keep working.
   admin?: true;
+  // True on the note review route (`#/review`, `#/review/BOOK`,
+  // `#/review/BOOK/CH`). book/chapter carry the route's values.
+  review?: true;
 }
 
 // Strip only the `c=<id>` query param from a hash, preserving any other params
@@ -34,6 +37,17 @@ export function parseHashString(hash: string, defaultBook: string): Location {
   // otherwise happily match it.
   if (/^#\/?admin\/?(\?|$)/i.test(hash)) {
     return { book: defaultBook, chapter: 1, verse: 1, admin: true };
+  }
+  // Note review route: #/review, #/review/, #/review/BOOK, #/review/BOOK/CH.
+  // Also before the book regex, for the same reason as admin.
+  const rv = hash.match(/^#\/?review(?:\/([A-Za-z0-9]+)(?:\/(\d+))?)?\/?(?:\?.*)?$/i);
+  if (rv) {
+    return {
+      book: rv[1] ? rv[1].toUpperCase() : defaultBook,
+      chapter: rv[2] ? parseInt(rv[2], 10) : 1,
+      verse: 1,
+      review: true,
+    };
   }
   const m = hash.match(/^#\/?([A-Za-z0-9]+)(?:\/(\d+))?(?:\/(\d+))?/);
   const cm = hash.match(/[?&]c=(\d+)/);
