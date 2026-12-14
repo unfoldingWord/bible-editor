@@ -6076,16 +6076,123 @@ console.log("\n[#1090: locked book, Door43 edits a field on two nights]");
     eq([row.response, n2.merge_conflicts, row.review_kind], ["v2", 1, "merge_conflict"], "locked + AI edit: Door43 wins, flagged");
   }
 
-  // D. Unlocked control: the same two nights keep the pre-#1090 outcome (the
-  //    export, not the sync, advances an unlocked book's ancestor).
+  // D. Unlocked (#1536): two Door43 pulls with no export between them leave the
+  //    boundary where it was, exactly as a lock does, so the same two nights
+  //    adopt cleanly. (#1097 pinned the opposite, assuming an export always
+  //    runs between two pulls; a manual "Pull from Door43" breaks that.)
   {
     const { sqlite, env } = freshEnv();
     const boundary = seed(sqlite, { locked: false });
     await night(env, boundary, "v1");
     const n2 = await night(env, boundary, "v2");
     const row = readRow(sqlite);
-    eq([row.response, n2.merge_conflicts, row.review_kind], ["v2", 1, "merge_conflict"], "unlocked: behavior unchanged");
+    eq([row.response, n2.merge_adopted, n2.merge_conflicts, row.review_kind], ["v2", 1, 0, null],
+      "unlocked: the second pull adopts cleanly, no flag");
   }
+
+  // E. Unlocked hazard 1 (#1536): a REAL conflict (app edit, then Door43 edits
+  //    the same field and wins) keeps its flag through a later Door43 pull.
+  //    The master-wins write logs Door43's value, so the ancestor advances to
+  //    it and the later pull is a clean adopt; a clean adopt never clears or
+  //    rewrites a standing merge_conflict.
+  {
+    const { sqlite, env } = freshEnv();
+    const boundary = seed(sqlite, { locked: false });
+    appEdit(sqlite, "the translator's edit", null);
+    const n1 = await night(env, boundary, "v1");
+    const flagged = readRow(sqlite);
+    eq([flagged.response, n1.merge_conflicts, n1.merge_master_wins, flagged.review_kind], ["v1", 1, 1, "merge_conflict"],
+      "unlocked + app edit: Door43 wins and the row is flagged");
+    const n2 = await night(env, boundary, "v2");
+    const row = readRow(sqlite);
+    eq([row.response, n2.merge_conflicts], ["v2", 0], "…the next Door43 edit lands without a second conflict");
+    eq([row.review_kind, row.review_reason], [flagged.review_kind, flagged.review_reason],
+      "…and the standing merge_conflict flag is neither cleared nor reworded");
+  }
+
+  // E'. Same, but the lineage shows no human Door43 commit, so D1 keeps the
+  //     translator's value (keep_ai_master). That write names no content field,
+  //     so the ancestor does not advance and the translator's value is still
+  //     protected on the next pull.
+  {
+    const { sqlite, env } = freshEnv();
+    const boundary = seed(sqlite, { locked: false });
+    appEdit(sqlite, "the translator's edit", null);
+    const aiNight = (response) =>
+      applyTsvRows(env, BOOK, "tq", [master(response)], null, { confirmedAt: 200, editId: boundary, lineage: AI_ONLY_LINEAGE });
+    const n1 = await aiNight("v1");
+    eq([readRow(sqlite).response, n1.merge_kept_ai], ["the translator's edit", 1], "unlocked + AI-only Door43 edit: D1 kept");
+    const n2 = await aiNight("v2");
+    eq([readRow(sqlite).response, n2.merge_kept_ai, n2.merge_adopted], ["the translator's edit", 1, 0],
+      "…and still kept on the next pull, not adopted over the translator");
+  }
+
+  // F. Unlocked hazard 2 (#1536): an app edit AFTER the sync's write still
+  //    reads as "D1 moved", so Door43's next edit to that field is flagged.
+  {
+    const { sqlite, env } = freshEnv();
+    const boundary = seed(sqlite, { locked: false });
+    await night(env, boundary, "v1");
+    appEdit(sqlite, "the translator's edit", null);
+    const n2 = await night(env, boundary, "v2");
+    const row = readRow(sqlite);
+    eq([row.response, n2.merge_conflicts, n2.merge_master_wins, row.review_kind], ["v2", 1, 1, "merge_conflict"],
+      "unlocked: app edit after the sync's write is still a both-changed conflict, flagged");
+  }
+}
+
+// ── Issue #1536: the prod sequence (JER tn e4qf, 2026-12-12) on an unlocked
+// book. An app edit and a nightly import both sit at or below the export
+// boundary; then two manual Door43 pulls land the same day with no export
+// between them. Before the fix pull 2 read pull 1's own write as an app change
+// and flagged "merged over a different change saved in the app".
+console.log("\n[#1536: unlocked book, two Door43 pulls between exports]");
+{
+  const { sqlite, env } = freshEnv();
+  sqlite.prepare(`INSERT INTO users (id, dcs_user_id, dcs_username) VALUES (7, 7007, 'translator')`).run();
+  sqlite
+    .prepare(
+      `INSERT INTO tn_rows (id, book, chapter, verse, ref_raw, note, sort_order, updated_by, version)
+       VALUES ('e4qf', ?, 1, 2, '1:2', 'the app note', 10, 7, 5)`,
+    )
+    .run(BOOK);
+  sqlite
+    .prepare(
+      `INSERT INTO edit_log (kind, row_key, book, action, payload_json, created_at)
+       VALUES ('tn', 'e4qf', ?, 'create', ?, 100)`,
+    )
+    .run(BOOK, JSON.stringify({ chapter: 1, verse: 2, ref_raw: "1:2", note: "the first note" }));
+  // The last app edit (source NULL), below the first boundary.
+  const appLog = sqlite
+    .prepare(
+      `INSERT INTO edit_log (kind, row_key, book, user_id, prev_version, new_version, action, payload_json, created_at)
+       VALUES ('tn', 'e4qf', ?, 7, 4, 5, 'update', ?, 110)`,
+    )
+    .run(BOOK, JSON.stringify({ note: "the app note" }));
+  const tnMaster = (note) => ({
+    id: "e4qf", idCoerced: false, refRaw: "1:2", chapter: 1, verse: 2,
+    occurrence: null, tags: null, quote: null, note, support_reference: null,
+  });
+  const HAS_HUMAN = {
+    mayHoldHumanEdit: true, hasHumanCommit: true, incomplete: false, incompleteReason: "",
+    counts: { ours: 1, ai: 0, human: 1 }, humanShas: ["abc123"],
+  };
+  const pull = (note, boundary) =>
+    applyTsvRows(env, BOOK, "tn", [tnMaster(note)], null, { confirmedAt: 200, editId: boundary, lineage: HAS_HUMAN });
+  const readTn = () => sqlite.prepare(`SELECT note, review_kind FROM tn_rows WHERE id = 'e4qf'`).all()[0];
+
+  // Nightly import: Door43 moved the note; the app edit is the ancestor, so clean.
+  const nightly = await pull("Where should we go]", Number(appLog.lastInsertRowid));
+  eq([readTn().note, nightly.merge_adopted, nightly.merge_conflicts], ["Where should we go]", 1, 0], "nightly import adopts cleanly");
+  // The next export confirms master: the boundary moves past the import's write.
+  const boundary = Number(sqlite.prepare(`SELECT MAX(id) AS m FROM edit_log`).all()[0].m);
+  const p1 = await pull("Where should we go …']", boundary);
+  eq([readTn().note, p1.merge_adopted, p1.merge_conflicts], ["Where should we go …']", 1, 0], "pull 1 adopts cleanly");
+  const p2 = await pull("Where should we go?']", boundary);
+  const row = readTn();
+  eq(row.note, "Where should we go?']", "pull 2: Door43's text lands");
+  eq([p2.merge_adopted, p2.merge_conflicts, p2.merge_master_wins], [1, 0, 0], "…as a clean adopt, not a both-changed conflict");
+  eq(row.review_kind, null, "…and the row is NOT flagged: nobody changed it in the app");
 }
 
 // ── #1090 review C1: a row already flagged with the PRE-#1090 wording that
@@ -6131,7 +6238,7 @@ console.log("\n[#1090 C1: re-flag of a row carrying the old merge_conflict wordi
 // or below the boundary (no create in edit_log: aged out, or predates it).
 // Before #1090 it stayed keep_no_base with a merge_no_base flag. Now the
 // sync's own later write is its ancestor for the fields that write named,
-// so Door43's next edit to such a field adopts cleanly. Unlocked: unchanged.
+// so Door43's next edit to such a field adopts cleanly. Unlocked too since #1536.
 console.log("\n[#1090 C2: locked book, no ancestor below the boundary]");
 for (const locked of [true, false]) {
   const { sqlite, env } = freshEnv();
@@ -6165,13 +6272,9 @@ for (const locked of [true, false]) {
     } },
   );
   const row = sqlite.prepare(`SELECT response, review_kind FROM tq_rows WHERE id='c2r1'`).all()[0];
-  if (locked) {
-    eq([row.response, counts.merge_adopted, counts.merge_no_base, counts.merge_conflicts, row.review_kind],
-      ["v2", 1, 0, 0, null], "C2 locked: the sync's write is the ancestor; Door43's v2 adopts cleanly, no flag");
-  } else {
-    eq([row.response, counts.merge_no_base, row.review_kind],
-      ["v1", 1, "merge_no_base"], "C2 unlocked: unchanged, keep_no_base with a merge_no_base flag");
-  }
+  // #1536: unlocked books advance through the sync's writes too.
+  eq([row.response, counts.merge_adopted, counts.merge_no_base, counts.merge_conflicts, row.review_kind],
+    ["v2", 1, 0, 0, null], `C2 ${locked ? "locked" : "unlocked"}: the sync's write is the ancestor; Door43's v2 adopts cleanly, no flag`);
 }
 
 console.log("\n[#1255: a restore_maintainer_cleanup repair is part of the TSV merge ancestor — real applyTsvRows]");
