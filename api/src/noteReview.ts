@@ -19,6 +19,7 @@ import { parseTsv } from "./importParsers";
 import {
   planNoteReviewImport,
   deriveMergeBase,
+  normalizeNoteBreaks,
   type CompareCommit,
   type EditorRow,
   type ExistingReview,
@@ -232,7 +233,7 @@ noteReview.post("/:book/import", requireAdmin, async (c) => {
 
   const [editorRs, existingRs] = await Promise.all([
     c.env.DB.prepare(
-      `SELECT id, chapter, verse, ref_raw, note, deleted_at, trashed_at FROM tn_rows WHERE book = ?1`,
+      `SELECT id, chapter, verse, ref_raw, note, version, deleted_at, trashed_at FROM tn_rows WHERE book = ?1`,
     )
       .bind(book)
       .all<EditorRow>(),
@@ -267,6 +268,11 @@ noteReview.post("/:book/import", requireAdmin, async (c) => {
   const deleteSql = c.env.DB.prepare(
     `DELETE FROM note_review WHERE book = ?1 AND id = ?2 AND status = 'pending'`,
   );
+  // resolved_by stays NULL: the reviewer who applied it is not known here.
+  const markAppliedSql = c.env.DB.prepare(
+    `UPDATE note_review SET status = 'approved', resolved_at = ?3, resolved_version = ?4
+      WHERE book = ?1 AND id = ?2 AND status = 'pending'`,
+  );
   const bindCand = (s: D1PreparedStatement, r: ReviewCandidate) =>
     s.bind(book, r.id, r.chapter, r.verse, r.ref_raw, r.base_note, r.ai_note,
       branch, branchSha, baseSha, now);
@@ -275,6 +281,7 @@ noteReview.post("/:book/import", requireAdmin, async (c) => {
     ...plan.inserts.map((r) => bindCand(insertSql, r)),
     ...plan.updates.map((r) => bindCand(updateSql, r)),
     ...plan.deletes.map((id) => deleteSql.bind(book, id)),
+    ...plan.markApplied.map((m) => markAppliedSql.bind(book, m.id, now, m.version)),
   ];
   for (let i = 0; i < stmts.length; i += WRITE_BATCH) {
     await c.env.DB.batch(stmts.slice(i, i + WRITE_BATCH));
@@ -317,44 +324,50 @@ noteReview.post("/:book/:id/resolve", requireEditor, async (c) => {
 
   const userId = currentUserId(c);
   const now = Math.floor(Date.now() / 1000);
+  // Every write below is conditional on the status this request read, so two
+  // reviewers deciding the same note at once cannot overwrite each other:
+  // the second gets a 409 with the item as it now stands.
+  const conflict = async () =>
+    c.json({ error: "decision_conflict", item: await loadItem(c.env, book, id) }, 409);
 
   if (status === "pending") {
-    if (review.status === "approved" || review.status === "edited") {
-      return c.json({ error: "already_applied" }, 409);
-    }
-    // Guarded on 'kept' so a concurrent approval is not silently undone.
-    await c.env.DB.prepare(
+    // Undo is only for 'kept': an approved or edited note is already in tn_rows.
+    if (review.status !== "kept") return c.json({ error: "already_applied" }, 409);
+    const res = await c.env.DB.prepare(
       `UPDATE note_review
           SET status = 'pending', resolved_by = NULL, resolved_at = NULL, resolved_version = NULL
         WHERE book = ?1 AND id = ?2 AND status = 'kept'`,
     )
       .bind(book, id)
       .run();
+    if (!res.meta.changes) return conflict();
   } else if (status === "kept") {
-    // An approved or edited note is already in tn_rows; calling it "kept"
-    // would record a decision that is not what the row holds.
-    if (review.status === "approved" || review.status === "edited") {
-      return c.json({ error: "already_applied" }, 409);
+    if (review.status !== "pending") {
+      return review.status === "kept" ? c.json(await loadItem(c.env, book, id)) : c.json({ error: "already_applied" }, 409);
     }
     const tn = await c.env.DB.prepare(
-      `SELECT version FROM tn_rows WHERE book = ?1 AND id = ?2 AND deleted_at IS NULL`,
+      `SELECT version, note FROM tn_rows WHERE book = ?1 AND id = ?2 AND deleted_at IS NULL`,
     )
       .bind(book, id)
-      .first<{ version: number }>();
-    await c.env.DB.prepare(
+      .first<{ version: number; note: string | null }>();
+    // If the AI text already landed (an approve whose resolve call was lost),
+    // "kept" would describe a row that does not hold the kept note.
+    if (tn && normalizeNoteBreaks(tn.note ?? "") === normalizeNoteBreaks(review.ai_note)) {
+      return c.json({ error: "already_applied" }, 409);
+    }
+    const res = await c.env.DB.prepare(
       `UPDATE note_review
           SET status = 'kept', resolved_by = ?3, resolved_at = ?4, resolved_version = ?5
-        WHERE book = ?1 AND id = ?2`,
+        WHERE book = ?1 AND id = ?2 AND status = 'pending'`,
     )
       .bind(book, id, userId, now, tn?.version ?? null)
       .run();
+    if (!res.meta.changes) return conflict();
   } else {
     if (version === undefined || note === undefined) {
       return c.json({ error: "validation_failed", reason: "version_and_note_required" }, 400);
     }
-    if (status === "approved" && note !== review.ai_note) {
-      return c.json({ error: "note_mismatch" }, 400);
-    }
+    if (review.status !== "pending" && review.status !== "kept") return conflict();
     const tn = await c.env.DB.prepare(
       `SELECT version, note FROM tn_rows WHERE book = ?1 AND id = ?2 AND deleted_at IS NULL`,
     )
@@ -367,13 +380,18 @@ noteReview.post("/:book/:id/resolve", requireEditor, async (c) => {
     if (tn.version !== version || tn.note !== note) {
       return c.json({ error: "row_moved", current: { version: tn.version, note: tn.note } }, 409);
     }
-    await c.env.DB.prepare(
+    // "approved" means the AI text as it stands now. If a re-import changed
+    // ai_note after the reviewer loaded it, what landed is not that text, so
+    // record it as an edit rather than refuse a write that already happened.
+    const recorded = status === "approved" && note !== review.ai_note ? "edited" : status;
+    const res = await c.env.DB.prepare(
       `UPDATE note_review
           SET status = ?3, resolved_by = ?4, resolved_at = ?5, resolved_version = ?6
-        WHERE book = ?1 AND id = ?2`,
+        WHERE book = ?1 AND id = ?2 AND status = ?7`,
     )
-      .bind(book, id, status, userId, now, version)
+      .bind(book, id, recorded, userId, now, version, review.status)
       .run();
+    if (!res.meta.changes) return conflict();
   }
 
   return c.json(await loadItem(c.env, book, id));

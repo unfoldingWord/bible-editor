@@ -17,6 +17,7 @@ export interface EditorRow {
   verse: number;
   ref_raw: string;
   note: string | null;
+  version: number;
   deleted_at: number | null;
   trashed_at: number | null;
 }
@@ -43,6 +44,8 @@ export interface PlanCounts {
   removed: number;
   alreadyResolved: number;
   alreadyApplied: number;
+  changedSinceBase: number;
+  markedApplied: number;
   missingInEditor: number;
   blankOnBranch: number;
   addedOnBranch: number;
@@ -53,6 +56,9 @@ export interface NoteReviewPlan {
   inserts: ReviewCandidate[];
   updates: ReviewCandidate[];
   deletes: string[];
+  /** Pending rows whose AI text is already in tn_rows (an approve whose
+   *  resolve call was lost): recorded as approved, never deleted. */
+  markApplied: Array<{ id: string; version: number }>;
   counts: PlanCounts;
   otherColumnsChanged: string[];
 }
@@ -86,6 +92,8 @@ export function planNoteReviewImport(input: {
     removed: 0,
     alreadyResolved: 0,
     alreadyApplied: 0,
+    changedSinceBase: 0,
+    markedApplied: 0,
     missingInEditor: 0,
     blankOnBranch: 0,
     addedOnBranch: 0,
@@ -94,6 +102,7 @@ export function planNoteReviewImport(input: {
   const otherColumnsChanged: string[] = [];
   const candidates = new Map<string, ReviewCandidate>();
   const branchIds = new Set<string>();
+  const applied = new Map<string, number>();
 
   for (const b of input.branchRows) {
     if (!b.ID) continue;
@@ -129,8 +138,13 @@ export function planNoteReviewImport(input: {
     }
     if (normalizeNoteBreaks(editor.note ?? "") === normalizeNoteBreaks(aiNote)) {
       counts.alreadyApplied++;
+      applied.set(id, editor.version);
       continue;
     }
+    // A person changed this note after the AI copied it. Still a proposal (the
+    // AI did rewrite it), but approving it would replace that person's edit:
+    // the screen flags it and bulk approve skips it.
+    if (normalizeNoteBreaks(editor.note ?? "") !== normalizeNoteBreaks(baseNote)) counts.changedSinceBase++;
     candidates.set(id, {
       id,
       chapter: editor.chapter,
@@ -163,14 +177,20 @@ export function planNoteReviewImport(input: {
   // A pending proposal that is no longer a candidate (the AI changed its mind,
   // or the note was applied another way) goes away. Resolved rows stay.
   const deletes: string[] = [];
+  const markApplied: Array<{ id: string; version: number }> = [];
   for (const e of input.existing) {
-    if (e.status === "pending" && !candidates.has(e.id)) {
+    if (e.status !== "pending" || candidates.has(e.id)) continue;
+    const version = applied.get(e.id);
+    if (version !== undefined) {
+      markApplied.push({ id: e.id, version });
+      counts.markedApplied++;
+    } else {
       deletes.push(e.id);
       counts.removed++;
     }
   }
 
-  return { inserts, updates, deletes, counts, otherColumnsChanged };
+  return { inserts, updates, deletes, markApplied, counts, otherColumnsChanged };
 }
 
 export interface CompareCommit {

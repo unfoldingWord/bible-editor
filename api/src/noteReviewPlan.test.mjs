@@ -16,7 +16,7 @@ const tsv = (id, note, over = {}) => ({
   Reference: "1:1", ID: id, Tags: "", SupportReference: "", Quote: "", Occurrence: "1", Note: note, ...over,
 });
 const ed = (id, note, over = {}) => ({
-  id, chapter: 1, verse: 1, ref_raw: "1:1", note, deleted_at: null, trashed_at: null, ...over,
+  id, chapter: 1, verse: 1, ref_raw: "1:1", note, version: 1, deleted_at: null, trashed_at: null, ...over,
 });
 const plan = (o) => planNoteReviewImport({ branchRows: [], baseRows: [], editorRows: [], existing: [], ...o });
 
@@ -111,6 +111,30 @@ const plan = (o) => planNoteReviewImport({ branchRows: [], baseRows: [], editorR
   });
   assert(p.otherColumnsChanged.length === 1 && p.otherColumnsChanged[0] === "aaaa", "otherColumnsChanged lists the row");
   assert(p.inserts.length === 2, "otherColumnsChanged row is still a proposal");
+}
+
+// A pending row whose AI text already landed (resolve call lost) is marked
+// applied with the editor's version, never deleted.
+{
+  const p = plan({
+    branchRows: [tsv("aaaa", "new")],
+    baseRows: [tsv("aaaa", "orig")],
+    editorRows: [ed("aaaa", "new", { version: 4 })],
+    existing: [{ id: "aaaa", status: "pending" }],
+  });
+  assert(p.deletes.length === 0 && p.markApplied.length === 1 && p.markApplied[0].version === 4
+    && p.counts.markedApplied === 1, "pending row already applied is marked approved, not deleted");
+}
+
+// Human edited the note after the cut AND the AI rewrote it: still a proposal,
+// counted so the import result says how many need care.
+{
+  const p = plan({
+    branchRows: [tsv("aaaa", "ai text"), tsv("bbbb", "ai b")],
+    baseRows: [tsv("aaaa", "orig"), tsv("bbbb", "orig b")],
+    editorRows: [ed("aaaa", "orig plus human fix"), ed("bbbb", "orig b")],
+  });
+  assert(p.inserts.length === 2 && p.counts.changedSinceBase === 1, "changedSinceBase counts only notes edited after the cut");
 }
 
 // addedOnBranch / removedOnBranch.
