@@ -275,9 +275,14 @@ export function ReviewList(props: ReviewListProps) {
       return;
     }
     // Space or X checks a row: the one whose checkbox or select button has
-    // focus, else the current row. Space on a checkbox is left to its own click.
-    const boxId = target.dataset.reviewCheckbox ?? target.dataset.reviewSelect ?? target.dataset.reviewApprove;
-    if (code === "KeyX" || (e.key === " " && target.dataset.reviewCheckbox == null && (boxId != null || target === e.currentTarget))) {
+    // focus, else the current row. Space on a checkbox or an approve circle is
+    // left to the button's own click; X on an approve circle checks its row.
+    const boxId =
+      target.dataset.reviewCheckbox ?? target.dataset.reviewSelect ?? (code === "KeyX" ? target.dataset.reviewApprove : undefined);
+    if (
+      code === "KeyX" ||
+      (e.key === " " && target.dataset.reviewCheckbox == null && target.dataset.reviewApprove == null && (boxId != null || target === e.currentTarget))
+    ) {
       e.preventDefault();
       if (e.repeat || selLocked || !showChecks) return;
       const id = boxId ?? currentId;
@@ -292,7 +297,10 @@ export function ReviewList(props: ReviewListProps) {
       onPrev();
     } else if (e.key === "Enter" && (target === e.currentTarget || target.dataset.reviewSelect != null)) {
       e.preventDefault();
-      if (!e.repeat && !actionsOff) onStartEdit();
+      const sel = target.dataset.reviewSelect;
+      // Enter on another row's select button makes that row current first.
+      if (sel != null && sel !== currentId) onSelect(sel);
+      else if (!e.repeat && !actionsOff) onStartEdit();
     } else if (code === "KeyE" && !e.shiftKey) {
       e.preventDefault();
       if (!e.repeat && !actionsOff) onStartEdit();

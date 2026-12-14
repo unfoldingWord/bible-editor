@@ -129,6 +129,14 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
     setLoading(true);
     setLoadError(null);
     setEditingId(null);
+    setConfirmStale(null);
+    // Another book or chapter: drop the old rows at once, so nothing can act on
+    // a row from the previous scope while the new one loads (note ids repeat
+    // across books).
+    if (loadedScopeRef.current !== `${book}:${chapter}`) {
+      itemsRef.current = [];
+      setItems([]);
+    }
     Promise.all([
       api.getNoteReview(book, chapter, ctrl.signal),
       api.getChapter(book, chapter, ctrl.signal).catch(() => null),
