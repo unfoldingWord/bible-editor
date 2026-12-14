@@ -107,7 +107,7 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
   const itemsRef = useRef(items);
   itemsRef.current = items;
   const busyRef = useRef(false);
-  // What a PATCH replaced, per note, kept until its approve is recorded, so a
+  // What a PATCH replaced, per book and note, kept until its approve is recorded, so a
   // retry that skips the PATCH can still tell the server what undo puts back.
   const replacedRef = useRef(new Map<string, string>());
   const bookRef = useRef(book);
@@ -280,15 +280,17 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
     }
     // A first approve tells the server what it replaced, so undo can put it back.
     const first = item.status === "pending" || item.status === "kept";
-    if (patched && first && item.current_note != null && !replacedRef.current.has(item.id)) {
-      replacedRef.current.set(item.id, item.current_note);
+    // Keyed by book too: note IDs are only unique within a book.
+    const rkey = `${book}:${item.id}`;
+    if (patched && first && item.current_note != null && !replacedRef.current.has(rkey)) {
+      replacedRef.current.set(rkey, item.current_note);
     }
-    const replaced = first ? replacedRef.current.get(item.id) : undefined;
+    const replaced = first ? replacedRef.current.get(rkey) : undefined;
     const resolveOnce = () => api.resolveNoteReview(book, item.id, { status, version, note, replaced, draft_rev: item.draft_rev });
     let failure: unknown;
     try {
       commit(await resolveOnce(), moveCursor, scope);
-      replacedRef.current.delete(item.id);
+      replacedRef.current.delete(rkey);
       return null;
     } catch (e) {
       failure = e;
@@ -296,7 +298,7 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
     if (isTransientError(failure)) {
       try {
         commit(await resolveOnce(), moveCursor, scope);
-        replacedRef.current.delete(item.id);
+        replacedRef.current.delete(rkey);
         return null;
       } catch (e) {
         failure = e;
