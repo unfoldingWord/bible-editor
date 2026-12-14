@@ -4,6 +4,7 @@
 //   GET  /api/note-review/:book?chapter=N     chapter list (+ items for one chapter)
 //   POST /api/note-review/:book/import        admin: read an en_tn branch, store proposals
 //   POST /api/note-review/:book/:id/draft    editor: save (or clear) an edit without approving
+//   GET  /api/note-review/:book/:id/history   saved edits and approved texts of one note
 //   POST /api/note-review/:book/:id/resolve   editor: record, change or undo a decision
 //
 // Never writes tn_rows (a saved draft lives on note_review only). AI text enters tn_rows only when a person approves it,
@@ -63,6 +64,11 @@ interface ItemRow {
   current_version: number | null;
   landed_note: string | null;
   replaced_note: string | null;
+  master_support_reference: string | null;
+  draft_support_reference: string | null;
+  landed_support_reference: string | null;
+  replaced_support_reference: string | null;
+  current_support_reference: string | null;
   row_trashed: number;
   row_gone: number;
 }
@@ -75,6 +81,9 @@ const ITEM_SELECT = `
          nr.source_branch, nr.source_sha, nr.imported_at,
          t.note AS current_note, t.version AS current_version,
          nr.landed_note, nr.replaced_note,
+         nr.master_support_reference, nr.draft_support_reference,
+         nr.landed_support_reference, nr.replaced_support_reference,
+         t.support_reference AS current_support_reference,
          CASE WHEN t.trashed_at IS NOT NULL AND t.deleted_at IS NULL THEN 1 ELSE 0 END AS row_trashed,
          CASE WHEN t.id IS NULL OR t.deleted_at IS NOT NULL
                 OR (t.trashed_at IS NOT NULL AND nr.status <> 'removed')
@@ -96,6 +105,9 @@ async function loadItem(env: Env, book: string, id: string) {
     .first<ItemRow>();
   return r ? toItem(r) : null;
 }
+
+// Note types compare with a missing type as "".
+const sameType = (a: string | null | undefined, b: string | null | undefined) => (a ?? "") === (b ?? "");
 
 // Tell open chapter rooms (the main editor) that the tn row changed.
 async function broadcastRow(env: Env, book: string, id: string): Promise<void> {
@@ -289,8 +301,9 @@ noteReview.post("/:book/import", requireAdmin, async (c) => {
   const insertSql = c.env.DB.prepare(
     `INSERT INTO note_review
        (book, id, chapter, verse, ref_raw, base_note, ai_note,
-        source_branch, source_sha, base_sha, status, imported_at, master_note)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending', ?11, ?12)
+        source_branch, source_sha, base_sha, status, imported_at, master_note, master_support_reference)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending', ?11, ?12,
+             (SELECT support_reference FROM tn_rows WHERE book = ?1 AND id = ?2))
      ON CONFLICT (book, id) DO NOTHING`,
   );
   // status = 'pending' in the WHERE so a decision recorded while this import
@@ -300,7 +313,8 @@ noteReview.post("/:book/import", requireAdmin, async (c) => {
     `UPDATE note_review
         SET chapter = ?3, verse = ?4, ref_raw = ?5, base_note = ?6, ai_note = ?7,
             source_branch = ?8, source_sha = ?9, base_sha = ?10, imported_at = ?11,
-            master_note = ?12, draft_rev = draft_rev + 1
+            master_note = ?12, draft_rev = draft_rev + 1,
+            master_support_reference = (SELECT support_reference FROM tn_rows WHERE book = ?1 AND id = ?2)
       WHERE book = ?1 AND id = ?2 AND status = 'pending' AND draft_note IS NULL`,
   );
   const deleteSql = c.env.DB.prepare(
@@ -341,6 +355,8 @@ noteReview.post("/:book/import", requireAdmin, async (c) => {
 
 const DraftBody = z.object({
   note: z.string().nullable(),
+  // The note type with this edit; absent keeps the original type.
+  support_reference: z.string().nullable().optional(),
   rev: z.number().int().nonnegative(),
 });
 
@@ -358,10 +374,10 @@ noteReview.post("/:book/:id/draft", requireEditor, async (c) => {
   const { note, rev } = parsed.data;
 
   const review = await c.env.DB.prepare(
-    `SELECT status, ai_note FROM note_review WHERE book = ?1 AND id = ?2`,
+    `SELECT status, ai_note, master_support_reference FROM note_review WHERE book = ?1 AND id = ?2`,
   )
     .bind(book, id)
-    .first<{ status: string; ai_note: string }>();
+    .first<{ status: string; ai_note: string; master_support_reference: string | null }>();
   if (!review) return c.json({ error: "not_found" }, 404);
   if (review.status !== "pending") {
     return c.json({ error: "decision_conflict", item: await loadItem(c.env, book, id) }, 409);
@@ -376,26 +392,52 @@ noteReview.post("/:book/:id/draft", requireEditor, async (c) => {
     .first();
   if (!live) return c.json({ error: "row_gone" }, 404);
 
-  // Text identical to the AI rewrite is no draft at all.
-  const clear = note === null || normalizeNoteBreaks(note) === normalizeNoteBreaks(review.ai_note);
-  const res = await c.env.DB.prepare(
-    `UPDATE note_review
-        SET draft_note = ?3, draft_by = ?4, draft_at = ?5, draft_rev = draft_rev + 1
-      WHERE book = ?1 AND id = ?2 AND status = 'pending' AND draft_rev = ?6`,
-  )
-    .bind(
+  // The AI rewrite with the original type is no draft at all.
+  const type = parsed.data.support_reference === undefined ? review.master_support_reference : parsed.data.support_reference;
+  const clear =
+    note === null ||
+    (normalizeNoteBreaks(note) === normalizeNoteBreaks(review.ai_note) && sameType(type, review.master_support_reference));
+  const userId = currentUserId(c);
+  const now = Math.floor(Date.now() / 1000);
+  // The history row lands only if the draft did (draft_rev moved to rev + 1 with this text).
+  const [res] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `UPDATE note_review
+          SET draft_note = ?3, draft_support_reference = ?7, draft_by = ?4, draft_at = ?5, draft_rev = draft_rev + 1
+        WHERE book = ?1 AND id = ?2 AND status = 'pending' AND draft_rev = ?6`,
+    ).bind(
       book,
       id,
       clear ? null : note,
-      clear ? null : currentUserId(c),
+      clear ? null : userId,
       clear ? null : new Date().toISOString(),
       rev,
-    )
-    .run();
+      clear ? null : type,
+    ),
+    c.env.DB.prepare(
+      `INSERT INTO note_review_history (book, id, action, note, support_reference, user_id, created_at)
+       SELECT book, id, 'saved', draft_note, draft_support_reference, ?3, ?4 FROM note_review
+        WHERE book = ?1 AND id = ?2 AND draft_rev = ?5 AND draft_note IS NOT NULL AND ?6 = 0`,
+    ).bind(book, id, userId, now, rev + 1, clear ? 1 : 0),
+  ]);
   if (!res.meta.changes) {
     return c.json({ error: "decision_conflict", item: await loadItem(c.env, book, id) }, 409);
   }
   return c.json(await loadItem(c.env, book, id));
+});
+
+// The note's review history: every saved edit and approved text, oldest first.
+noteReview.get("/:book/:id/history", requireAuth, async (c) => {
+  const book = bookOr400(c);
+  if (!book) return c.json({ error: "unknown_book" }, 400);
+  const rs = await c.env.DB.prepare(
+    `SELECT h.seq, h.action, h.note, h.support_reference, h.created_at, h.user_id, u.dcs_username AS username
+       FROM note_review_history h LEFT JOIN users u ON u.id = h.user_id
+      WHERE h.book = ?1 AND h.id = ?2 ORDER BY h.seq`,
+  )
+    .bind(book, c.req.param("id"))
+    .all();
+  return c.json({ entries: rs.results ?? [] });
 });
 
 // ── Resolve ────────────────────────────────────────────────────────────────
@@ -424,6 +466,10 @@ const ResolveBody = z.object({
   // What tn_rows held before this approve's PATCH (first approve only): what
   // undo puts back. Defaults to master_note.
   replaced: z.string().optional(),
+  // The note type the PATCH landed (approve) or put back (undo approve), and
+  // the type it replaced (first approve only).
+  support_reference: z.string().nullable().optional(),
+  replaced_support_reference: z.string().nullable().optional(),
   // The draft_rev the client last saw: a draft saved since then means the
   // reviewer is deciding on stale text.
   draft_rev: z.number().int().nonnegative(),
@@ -438,9 +484,11 @@ noteReview.post("/:book/:id/resolve", requireEditor, async (c) => {
     return c.json({ error: "validation_failed", issues: parsed.error.issues }, 400);
   }
   const { status, version, note, replaced, draft_rev } = parsed.data;
+  const bodyType = parsed.data.support_reference;
 
   const review = await c.env.DB.prepare(
-    `SELECT status, ai_note, master_note, draft_note, landed_note, replaced_note
+    `SELECT status, ai_note, master_note, draft_note, landed_note, replaced_note,
+            master_support_reference, landed_support_reference, replaced_support_reference
        FROM note_review WHERE book = ?1 AND id = ?2`,
   )
     .bind(book, id)
@@ -451,13 +499,22 @@ noteReview.post("/:book/:id/resolve", requireEditor, async (c) => {
       draft_note: string | null;
       landed_note: string | null;
       replaced_note: string | null;
+      master_support_reference: string | null;
+      landed_support_reference: string | null;
+      replaced_support_reference: string | null;
     }>();
   if (!review) return c.json({ error: "not_found" }, 404);
   const tn = await c.env.DB.prepare(
-    `SELECT version, note, trashed_at, deleted_at FROM tn_rows WHERE book = ?1 AND id = ?2`,
+    `SELECT version, note, support_reference, trashed_at, deleted_at FROM tn_rows WHERE book = ?1 AND id = ?2`,
   )
     .bind(book, id)
-    .first<{ version: number; note: string | null; trashed_at: number | null; deleted_at: number | null }>();
+    .first<{
+      version: number;
+      note: string | null;
+      support_reference: string | null;
+      trashed_at: number | null;
+      deleted_at: number | null;
+    }>();
   if (!tn || tn.deleted_at != null) return c.json({ error: "row_gone" }, 404);
   const live = tn.trashed_at == null;
 
@@ -524,17 +581,29 @@ noteReview.post("/:book/:id/resolve", requireEditor, async (c) => {
       if (tn.version !== version || tn.note !== note) {
         return c.json({ error: "row_moved", current: { version: tn.version, note: tn.note } }, 409);
       }
-      if (landedNow !== normalizeNoteBreaks(review.replaced_note ?? review.master_note)) {
+      const replacedType = review.replaced_note != null ? review.replaced_support_reference : review.master_support_reference;
+      if (
+        landedNow !== normalizeNoteBreaks(review.replaced_note ?? review.master_note) ||
+        !sameType(tn.support_reference, replacedType)
+      ) {
         return c.json({ error: "not_reverted" }, 409);
       }
-      // The reviewer's own wording survives as a draft; the AI text needs none.
+      // The reviewer's own wording (or type) survives as a draft; the AI text
+      // with the original type needs none.
       const landed = review.landed_note;
+      const landedType = review.landed_support_reference;
       const draft =
-        landed != null && normalizeNoteBreaks(landed) !== normalizeNoteBreaks(review.ai_note) ? landed : null;
+        landed != null &&
+        (normalizeNoteBreaks(landed) !== normalizeNoteBreaks(review.ai_note) ||
+          !sameType(landedType, review.master_support_reference))
+          ? landed
+          : null;
       res = await c.env.DB.prepare(
         `UPDATE note_review
             SET status = 'pending', resolved_by = NULL, resolved_at = NULL, resolved_version = NULL,
                 landed_note = NULL, replaced_note = NULL,
+                landed_support_reference = NULL, replaced_support_reference = NULL,
+                draft_support_reference = CASE WHEN ?5 IS NULL THEN NULL ELSE landed_support_reference END,
                 draft_note = ?5, draft_by = CASE WHEN ?5 IS NULL THEN NULL ELSE COALESCE(resolved_by, ?6) END,
                 draft_at = CASE WHEN ?5 IS NULL THEN NULL ELSE ?7 END, draft_rev = draft_rev + 1
           WHERE book = ?1 AND id = ?2 AND status = ?8 AND draft_rev = ?4 AND ${pinned(false)}`,
@@ -610,30 +679,46 @@ noteReview.post("/:book/:id/resolve", requireEditor, async (c) => {
   // The client calls resolve only after its PATCH succeeded, so a mismatch
   // means the row moved on (or the PATCH never landed): refuse to record a
   // decision that does not match what is in tn_rows.
-  if (tn.version !== version || tn.note !== note) {
+  if (tn.version !== version || tn.note !== note || (bodyType !== undefined && !sameType(tn.support_reference, bodyType))) {
     return c.json({ error: "row_moved", current: { version: tn.version, note: tn.note } }, 409);
   }
-  // Text equal to master changed nothing: 'kept'. Otherwise "approved" iff
-  // what landed is the AI text; any other text is an edit.
+  // Text and type equal to the original changed nothing: 'kept'. Otherwise
+  // "approved" iff what landed is the AI text with the original type; any
+  // other text or type is an edit.
   const landed = normalizeNoteBreaks(note);
+  const landedType = tn.support_reference;
+  const typeSame = sameType(landedType, review.master_support_reference);
   const recorded =
-    landed === normalizeNoteBreaks(review.master_note)
+    landed === normalizeNoteBreaks(review.master_note) && typeSame
       ? "kept"
-      : landed === normalizeNoteBreaks(review.ai_note)
+      : landed === normalizeNoteBreaks(review.ai_note) && typeSame
         ? "approved"
         : "edited";
   // A first approve remembers what it replaced; a re-edit keeps the original.
   const firstApprove = was === "pending" || was === "kept";
   const replacedNote = firstApprove ? (replaced ?? review.master_note) : review.replaced_note;
-  const res = await c.env.DB.prepare(
-    `UPDATE note_review
-        SET status = ?5, resolved_by = ?6, resolved_at = ?7, resolved_version = ?3,
-            landed_note = CASE WHEN ?5 = 'kept' THEN NULL ELSE ?8 END,
-            replaced_note = ?9
-      WHERE book = ?1 AND id = ?2 AND status = ?10 AND ai_note = ?11 AND draft_rev = ?4 AND ${pinned(false)}`,
-  )
-    .bind(book, id, version, draft_rev, recorded, userId, now, note, replacedNote, was, review.ai_note)
-    .run();
+  const replacedType = firstApprove
+    ? parsed.data.replaced_support_reference !== undefined
+      ? parsed.data.replaced_support_reference
+      : review.master_support_reference
+    : review.replaced_support_reference;
+  const [res] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `UPDATE note_review
+          SET status = ?5, resolved_by = ?6, resolved_at = ?7, resolved_version = ?3,
+              landed_note = CASE WHEN ?5 = 'kept' THEN NULL ELSE ?8 END,
+              landed_support_reference = CASE WHEN ?5 = 'kept' THEN NULL ELSE ?12 END,
+              replaced_note = ?9, replaced_support_reference = ?13
+        WHERE book = ?1 AND id = ?2 AND status = ?10 AND ai_note = ?11 AND draft_rev = ?4 AND ${pinned(false)}`,
+    ).bind(book, id, version, draft_rev, recorded, userId, now, note, replacedNote, was, review.ai_note, landedType, replacedType),
+    // The approved text joins the note's review history, if the decision landed.
+    c.env.DB.prepare(
+      `INSERT INTO note_review_history (book, id, action, note, support_reference, user_id, created_at)
+       SELECT book, id, 'approved', ?3, ?4, ?5, ?6 FROM note_review
+        WHERE book = ?1 AND id = ?2 AND status IN ('approved', 'edited') AND resolved_at = ?6 AND resolved_by IS ?5
+          AND resolved_version = ?7`,
+    ).bind(book, id, note, landedType, userId, now, version),
+  ]);
   if (!res.meta.changes) return conflict();
   return item();
 });
