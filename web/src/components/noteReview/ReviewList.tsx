@@ -4,8 +4,9 @@
 // grid rows, the current-row cursor (3px Inspire bar), the approve circle, the
 // button-based checkboxes (shift-click range, select-all), and the bulk bar.
 
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import Box from "@mui/material/Box";
+import HistoryIcon from "@mui/icons-material/History";
 import Button from "@mui/material/Button";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
@@ -69,6 +70,12 @@ export interface ReviewListProps {
   onKeepCurrent: () => void;
   onUndoCurrent: () => void;
   onHistoryCurrent: () => void;
+  /** Opens one note's version history (the row's History link). */
+  onHistory: (id: string) => void;
+  /** "Inline" verse placement: the verse text drawn above its notes. Absent: pinned at the top. */
+  renderVerseHead?: (verse: number) => ReactNode;
+  /** Flips where the verse text shows (the V key). */
+  onTogglePlacement: () => void;
   onStartEdit: () => void;
   onStopEdit: () => void;
   onSaveEdit: () => void;
@@ -193,7 +200,7 @@ export function ReviewList(props: ReviewListProps) {
   const {
     rows, currentId, selectionScope, header, editingId, editor, footer, busy, actionsOff, showChecks,
     onSelect, onEdit, onApprove, onNext, onPrev, onPrevVerse, onNextVerse, onApproveCurrent,
-    onStartEdit, onStopEdit, onSaveEdit, onSaveDraft, onRestoreAi, onKeepCurrent, onUndoCurrent, onHistoryCurrent, bulk,
+    onStartEdit, onStopEdit, onSaveEdit, onSaveDraft, onRestoreAi, onKeepCurrent, onUndoCurrent, onHistoryCurrent, onHistory, renderVerseHead, onTogglePlacement, bulk,
   } = props;
   const theme = useTheme();
   const dark = theme.palette.mode === "dark";
@@ -212,12 +219,15 @@ export function ReviewList(props: ReviewListProps) {
   }, []);
 
   // Keep the current row in view below the pinned header as the cursor moves.
+  // The first note of a verse brings its inline verse text into view too.
+  const inline = renderVerseHead != null;
   useEffect(() => {
     if (!currentId) return;
-    scrollRef.current
-      ?.querySelector<HTMLElement>(`[data-review-row="${CSS.escape(currentId)}"]`)
-      ?.scrollIntoView({ block: "nearest" });
-  }, [currentId, stickyH]);
+    const el = scrollRef.current?.querySelector<HTMLElement>(`[data-review-row="${CSS.escape(currentId)}"]`);
+    const head = el?.previousElementSibling;
+    if (head instanceof HTMLElement && head.dataset.reviewVerseHead != null) head.scrollIntoView({ block: "nearest" });
+    el?.scrollIntoView({ block: "nearest" });
+  }, [currentId, stickyH, inline]);
 
   // Keyboard focus must stay in the list for the shortcuts to work: when the
   // element that held it disappears (an approved circle turns disabled, the
@@ -343,6 +353,9 @@ export function ReviewList(props: ReviewListProps) {
     } else if (code === "KeyO" && !e.shiftKey) {
       e.preventDefault();
       if (!e.repeat && !busy && !actionsOff) onKeepCurrent();
+    } else if (code === "KeyV" && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault();
+      if (!e.repeat) onTogglePlacement();
     } else if (code === "KeyH" && !e.shiftKey) {
       e.preventDefault();
       if (!e.repeat && !busy) onHistoryCurrent();
@@ -397,7 +410,9 @@ export function ReviewList(props: ReviewListProps) {
               bgcolor: "background.paper",
               border: "1px solid",
               borderColor: "divider",
-              borderBlockStart: 0,
+              // Under the pinned verse panel it continues the panel's box;
+              // without one (inline verses) it is the top of the box.
+              ...(header ? { borderBlockStart: 0 } : { borderRadius: "10px 10px 0 0" }),
               fontSize: "0.6875rem",
               fontWeight: 700,
               letterSpacing: "0.06em",
@@ -427,8 +442,19 @@ export function ReviewList(props: ReviewListProps) {
           role="list"
           sx={{ bgcolor: "background.paper", border: "1px solid", borderColor: "divider", borderRadius: "0 0 10px 10px" }}
         >
-          {rows.map((r) => {
+          {rows.map((r, i) => {
             const id = r.item.id;
+            const verseHead =
+              renderVerseHead && (i === 0 || rows[i - 1].item.verse !== r.item.verse) ? (
+                <Box
+                  key={`v-${id}`}
+                  role="listitem"
+                  data-review-verse-head={r.item.verse}
+                  sx={{ scrollMarginTop: `${stickyH + 4}px` }}
+                >
+                  {renderVerseHead(r.item.verse)}
+                </Box>
+              ) : null;
             const approved = r.state === "approved" || r.state === "approvedEdited";
             const closed = r.state === "kept" || r.state === "removed";
             const circleLabel = approved
@@ -445,8 +471,9 @@ export function ReviewList(props: ReviewListProps) {
             const canClickCircle = (approved ? r.undoable : !closed && r.approvable) && !actionsOff && !busy && !editing;
             const ringColor = approved || r.approvable ? ok : r.state === "kept" ? "#70C9CC" : r.state === "removed" ? theme.palette.error.main : "text.disabled";
             return (
+              <Fragment key={id}>
+              {verseHead}
               <Box
-                key={id}
                 role="listitem"
                 data-review-row={id}
                 aria-current={r.isCurrent ? "true" : undefined}
@@ -549,7 +576,9 @@ export function ReviewList(props: ReviewListProps) {
                   </Box>
                 </Box>
 
-                {/* status, ref, note id, support reference: makes this row current */}
+                {/* status, ref, note id, support reference: makes this row current;
+                    the History link under it opens this note's versions */}
+                <Box sx={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 0.25, minWidth: 0 }}>
                 <Box
                   component="button"
                   type="button"
@@ -594,6 +623,19 @@ export function ReviewList(props: ReviewListProps) {
                     )}
                   </Typography>
                 </Box>
+                <Button
+                  size="small"
+                  variant="text"
+                  data-review-history={id}
+                  disabled={busy || editing}
+                  onClick={() => onHistory(id)}
+                  startIcon={<HistoryIcon sx={{ fontSize: "14px !important" }} />}
+                  title="See every version of this note (H)"
+                  sx={{ fontSize: 11, fontWeight: 600, minWidth: 0, py: 0, px: 0.5, ml: -0.5, color: "text.secondary", textTransform: "none" }}
+                >
+                  History
+                </Button>
+                </Box>
 
                 <Typography
                   component="p"
@@ -606,6 +648,7 @@ export function ReviewList(props: ReviewListProps) {
 
                 <NoteCells row={r} editing={editingId === id} editor={editor} actionsOff={actionsOff} onEdit={() => onEdit(id)} />
               </Box>
+              </Fragment>
             );
           })}
         </Box>

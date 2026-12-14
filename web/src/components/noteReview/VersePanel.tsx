@@ -15,11 +15,13 @@ function Column({
   text,
   dir,
   quote,
+  small,
 }: {
   label: string;
   text: string;
   dir?: "rtl" | "ltr";
   quote?: string | null;
+  small?: boolean;
 }) {
   const split = quote ? highlightSplit(text, quote) : null;
   return (
@@ -35,7 +37,7 @@ function Column({
         dir={dir ?? "auto"}
         lang={dir === "rtl" ? "he" : undefined}
         data-review-verse={label}
-        sx={{ m: 0, fontSize: "1rem", lineHeight: 1.55, textAlign: "start", unicodeBidi: "isolate", ...(dir === "rtl" || dir === "ltr" ? { fontFamily: ORIGINAL_FONT_STACK } : {}) }}
+        sx={{ m: 0, fontSize: small ? "0.875rem" : "1rem", lineHeight: small ? 1.45 : 1.55, textAlign: "start", unicodeBidi: "isolate", ...(dir === "rtl" || dir === "ltr" ? { fontFamily: ORIGINAL_FONT_STACK } : {}) }}
       >
         {text === "" ? (
           <Box component="em" sx={{ color: "text.secondary" }}>
@@ -62,11 +64,14 @@ export function VersePanel({
   verse,
   quote,
   loading,
+  inline,
 }: {
   versesByVersion: ChapterPayload["verses"] | null;
   verse: number | null;
   quote: string | null;
   loading: boolean;
+  /** Drawn above its verse's notes in the list, not pinned at the top. */
+  inline?: boolean;
 }) {
   const keys = versesByVersion ? Object.keys(versesByVersion) : [];
   const ult = pickVersionKey(keys, ["ULT"]);
@@ -76,16 +81,26 @@ export function VersePanel({
     k && versesByVersion && verse != null ? verseTextFor(versesByVersion[k], verse) : "";
   return (
     <Box
-      data-review-verse-panel=""
+      data-review-verse-panel={inline ? "inline" : "top"}
       sx={{
-        bgcolor: "background.paper",
-        border: "1px solid",
-        borderColor: "divider",
-        borderRadius: "10px 10px 0 0",
-        paddingInline: 1.5,
-        paddingBlock: 1,
-        maxHeight: "36vh",
-        overflowY: "auto",
+        ...(inline
+          ? {
+              bgcolor: (t) => alpha(t.palette.text.primary, t.palette.mode === "dark" ? 0.06 : 0.035),
+              borderBottom: "1px solid",
+              borderColor: "divider",
+              paddingInline: 1.5,
+              paddingBlock: 0.75,
+            }
+          : {
+              bgcolor: "background.paper",
+              border: "1px solid",
+              borderColor: "divider",
+              borderRadius: "10px 10px 0 0",
+              paddingInline: 1.5,
+              paddingBlock: 1,
+              maxHeight: "36vh",
+              overflowY: "auto",
+            }),
         display: "grid",
         gridTemplateColumns: { xs: "1fr", md: "repeat(3, minmax(0, 1fr))" },
         gap: { xs: 1, md: 2 },
@@ -97,9 +112,10 @@ export function VersePanel({
         </Typography>
       ) : (
         <>
-          <Column label="ULT" text={text(ult)} />
-          <Column label="UST" text={text(ust)} />
+          <Column label={inline ? `ULT ${verse}` : "ULT"} text={text(ult)} small={inline} />
+          <Column label="UST" text={text(ust)} small={inline} />
           <Column
+            small={inline}
             label={orig ? orig.toUpperCase() : "Original"}
             text={text(orig)}
             dir={orig?.toUpperCase() === "UHB" ? "rtl" : "ltr"}

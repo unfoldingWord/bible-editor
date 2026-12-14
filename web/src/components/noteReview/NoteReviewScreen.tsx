@@ -84,6 +84,16 @@ interface Props {
 
 type Banner = { severity: "success" | "warning" | "error" | "info"; text: string };
 
+type VersePlacement = "top" | "inline";
+const PLACEMENT_KEY = "be:reviewVersePlacement";
+function readPlacement(): VersePlacement {
+  try {
+    return localStorage.getItem(PLACEMENT_KEY) === "inline" ? "inline" : "top";
+  } catch {
+    return "top";
+  }
+}
+
 export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
   const viewer = isViewerReadOnly();
   const [reviewBooks, setReviewBooks] = useState<NoteReviewBookSummary[]>([]);
@@ -595,6 +605,18 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
   const [historyVersions, setHistoryVersions] = useState<RowHistoryEntry[] | null>(null);
   // Only the newest history request may fill the dialog.
   const historyTicket = useRef(0);
+  // Where the verse text shows: pinned at the top for the open note, or
+  // inline above each verse's notes (BPtranslate's rapid check had both).
+  const [placement, setPlacement] = useState<VersePlacement>(readPlacement);
+  const togglePlacement = () => {
+    const next: VersePlacement = placement === "top" ? "inline" : "top";
+    setPlacement(next);
+    try {
+      localStorage.setItem(PLACEMENT_KEY, next);
+    } catch {
+      // Private mode: the choice lasts for this visit only.
+    }
+  };
   // A history dialog belongs to one book: changing book closes it.
   useEffect(() => {
     historyTicket.current++;
@@ -798,6 +820,26 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
       <Typography variant="body2" color="text.secondary" data-review-progress="">
         {totalAll > 0 ? `${totalAll - pendingAll} of ${totalAll} reviewed` : "No notes to review"}
       </Typography>
+      <Stack direction="row" alignItems="center" spacing={0.5} sx={{ marginInlineStart: "auto" }}>
+        <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }} aria-hidden>
+          Verse
+        </Typography>
+        <ToggleButtonGroup
+          size="small"
+          exclusive
+          value={placement}
+          onChange={(_, v: VersePlacement | null) => v && v !== placement && togglePlacement()}
+          aria-label="Where the verse text shows"
+          data-review-placement={placement}
+        >
+          <ToggleButton value="top" title="Show the open note's verse at the top (V)">
+            Top
+          </ToggleButton>
+          <ToggleButton value="inline" title="Show each verse above its notes (V)">
+            Inline
+          </ToggleButton>
+        </ToggleButtonGroup>
+      </Stack>
       <ToggleButtonGroup
         size="small"
         exclusive
@@ -805,7 +847,6 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
         value={filter}
         onChange={(_, v: FilterMode | null) => v && changeFilter(v)}
         aria-label="Which notes to show"
-        sx={{ marginInlineStart: "auto" }}
       >
         <ToggleButton value="pending">Pending only</ToggleButton>
         <ToggleButton value="all">All</ToggleButton>
@@ -932,7 +973,7 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
             </>
           )}
           <Typography variant="caption" color="text.secondary" sx={{ marginInlineStart: "auto !important", textAlign: "end" }}>
-            J/K move · A approve · E edit · O keep original · U undo · H history · R back to AI rewrite · X check · [ ] verse
+            J/K move · A approve · E edit · O keep original · U undo · H history · R back to AI rewrite · X check · [ ] verse · V verse top/inline
           </Typography>
         </Stack>
       </Box>
@@ -976,7 +1017,25 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
         rows={rows}
         currentId={currentId}
         selectionScope={`${book}:${chapter}`}
-        header={<VersePanel versesByVersion={chapterData?.verses ?? null} verse={current?.verse ?? null} quote={origQuote} loading={false} />}
+        header={
+          placement === "top" ? (
+            <VersePanel versesByVersion={chapterData?.verses ?? null} verse={current?.verse ?? null} quote={origQuote} loading={false} />
+          ) : null
+        }
+        renderVerseHead={
+          placement === "inline"
+            ? (v: number) => (
+                <VersePanel
+                  inline
+                  versesByVersion={chapterData?.verses ?? null}
+                  verse={v}
+                  quote={current?.verse === v ? origQuote : null}
+                  loading={false}
+                />
+              )
+            : undefined
+        }
+        onTogglePlacement={togglePlacement}
         editingId={editingId}
         editor={editor}
         footer={footer}
@@ -1004,6 +1063,10 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
         onApproveCurrent={approveCurrent}
         onKeepCurrent={keepCurrent}
         onHistoryCurrent={() => current && openHistory(current)}
+        onHistory={(id) => {
+          const it = items.find((i) => i.id === id);
+          if (it) openHistory(it);
+        }}
         onUndoCurrent={undoCurrent}
         onStartEdit={startEdit}
         onStopEdit={stopEdit}
