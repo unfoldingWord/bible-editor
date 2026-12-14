@@ -69,8 +69,9 @@ test("diffSegments compares display forms (literal \\n vs real newline is no cha
 test("rightText: working copy while undecided, what landed after a decision", () => {
   assert.equal(rightText(item()), "new text");
   assert.equal(rightText(item({ draft_note: "my edit" })), "my edit");
-  // Kept: nothing landed, the right column still shows the working copy.
-  assert.equal(rightText(item({ status: "kept", draft_note: "my edit" })), "my edit");
+  // Kept: the right column shows the note as it is (master), not the rewrite.
+  assert.equal(rightText(item({ status: "kept", draft_note: "my edit", current_note: "master now" })), "master now");
+  assert.equal(rightText(item({ status: "kept", current_note: null })), "old text");
   assert.equal(rightText(item({ status: "approved", current_note: "landed" })), "landed");
   assert.equal(rightText(item({ status: "edited", current_note: "landed", draft_note: "other" })), "landed");
   assert.equal(workingText(item({ draft_note: "my edit" })), "my edit");
@@ -85,9 +86,9 @@ test("hasDraft / rowCaption: draft chip only on a pending note with a saved edit
   assert.equal(rowCaption(item({ draft_note: "x" })), "Edited (not approved)");
   assert.equal(rowCaption(item({ status: "approved", current_note: "new text" })), "Approved");
   assert.equal(rowCaption(item({ status: "edited", current_note: "mine" })), "Edited and approved");
-  assert.equal(rowCaption(item({ status: "kept" })), "Kept master");
+  assert.equal(rowCaption(item({ status: "kept" })), "Kept master (AI rewrite not used)");
   // A draft left over on a decided row is not shown as the row's state.
-  assert.equal(rowCaption(item({ status: "kept", draft_note: "x", draft_by_username: "ann" })), "Kept master");
+  assert.equal(rowCaption(item({ status: "kept", draft_note: "x", draft_by_username: "ann" })), "Kept master (AI rewrite not used)");
 });
 
 test("editedSinceImport: pending and the note moved since import or since the branch cut", () => {

@@ -52,10 +52,12 @@ export function workingText(item: Pick<ReviewItemLike, "draft_note" | "ai_note">
 }
 
 // The right column's text (verbatim). While the note still waits for a
-// decision (pending, or kept: nothing landed) it is the working copy; after
-// an approve it is what landed in the note.
+// decision it is the working copy. After a decision it is what is in the note
+// now: the approved text, or for a kept note master's own text, so the row
+// shows no change. Undo keep brings the working copy back.
 export function rightText(item: ReviewItemLike): string {
-  if (item.status === "pending" || item.status === "kept" || item.current_note == null) return workingText(item);
+  if (item.status === "kept") return item.current_note ?? item.master_note;
+  if (item.status === "pending" || item.current_note == null) return workingText(item);
   return item.current_note;
 }
 
@@ -69,7 +71,7 @@ export function rowCaption(item: ReviewItemLike): string {
   if (hasDraft(item)) return item.draft_by_username ? `Edited by ${item.draft_by_username} (not approved)` : "Edited (not approved)";
   if (item.status === "approved") return "Approved";
   if (item.status === "edited") return "Edited and approved";
-  if (item.status === "kept") return "Kept master";
+  if (item.status === "kept") return "Kept master (AI rewrite not used)";
   return "AI rewrite";
 }
 

@@ -13,7 +13,7 @@ const LABELS: Record<ReviewStatus, string> = {
   pending: "Pending",
   approved: "Approved",
   edited: "Edited",
-  kept: "Kept current",
+  kept: "Kept master",
 };
 
 export function ReviewStatusChip({ status }: { status: ReviewStatus }) {
