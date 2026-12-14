@@ -575,7 +575,7 @@ export function ReviewList(props: ReviewListProps) {
               onClick={() => runBulk(bulk.onKeep)}
               sx={{ minHeight: 36, borderRadius: "12px", fontWeight: 700 }}
             >
-              Keep current for {selectedIds.length}
+              Keep master for {selectedIds.length}
             </Button>
             <Button
               disabled={selLocked}

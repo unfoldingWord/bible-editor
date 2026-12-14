@@ -650,7 +650,7 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
                   onClick={keepCurrent}
                   sx={{ minHeight: 36, fontWeight: 700 }}
                 >
-                  Keep current
+                  Keep master
                 </Button>
               )}
               {current.status !== "pending" && current.resolved_by_username && (
