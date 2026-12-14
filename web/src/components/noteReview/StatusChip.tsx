@@ -5,58 +5,54 @@
 import Chip from "@mui/material/Chip";
 import Tooltip from "@mui/material/Tooltip";
 import { alpha, useTheme } from "@mui/material/styles";
-import type { ReviewStatus } from "../../lib/noteReview";
+import { STATE_LABEL, type RowState } from "../../lib/noteReview";
 
 export const INSPIRE = "#31ADE3";
+const CULTIVATE = "#70C9CC";
 
-const LABELS: Record<ReviewStatus, string> = {
-  pending: "Pending",
-  approved: "Approved",
-  edited: "Edited",
-  kept: "Kept master",
+const HELP: Record<RowState, string> = {
+  review: "Nobody has decided this note yet.",
+  saved: "An edit was saved but not approved, so the note in Bible Editor is unchanged.",
+  notRecorded: "The text is already in the note, but the approval wasn't recorded. Approve it to record it.",
+  approved: "The AI rewrite is now the note.",
+  approvedEdited: "An edited version of the rewrite is now the note.",
+  kept: "The original note was kept and the AI rewrite was not used.",
+  removed: "The note will be deleted. Undo brings it back until the nightly sync.",
+  gone: "This note was deleted in Bible Editor, outside this review.",
 };
 
-export function ReviewStatusChip({ status }: { status: ReviewStatus }) {
+// One chip per row: the row's state, in the same words used everywhere.
+export function StateChip({ state }: { state: RowState }) {
   const theme = useTheme();
   const color =
-    status === "approved"
+    state === "approved" || state === "approvedEdited"
       ? theme.palette.success.main
-      : status === "edited"
+      : state === "saved"
         ? INSPIRE
-        : theme.palette.text.secondary;
+        : state === "kept"
+          ? CULTIVATE
+          : state === "removed" || state === "gone"
+            ? theme.palette.error.main
+            : state === "notRecorded"
+              ? theme.palette.warning.main
+              : theme.palette.text.secondary;
   return (
-    <Chip
-      size="small"
-      label={LABELS[status]}
-      sx={{
-        height: 20,
-        fontSize: "0.6875rem",
-        fontWeight: 700,
-        color: theme.palette.mode === "dark" ? color : theme.palette.text.primary,
-        bgcolor: alpha(color, status === "pending" ? 0.12 : 0.28),
-        border: "1px solid",
-        borderColor: alpha(color, 0.6),
-      }}
-    />
-  );
-}
-
-export function GoneChip() {
-  const theme = useTheme();
-  return (
-    <Chip
-      size="small"
-      label="Note deleted"
-      sx={{
-        height: 20,
-        fontSize: "0.6875rem",
-        fontWeight: 700,
-        color: theme.palette.text.primary,
-        bgcolor: alpha(theme.palette.error.main, 0.2),
-        border: "1px solid",
-        borderColor: alpha(theme.palette.error.main, 0.6),
-      }}
-    />
+    <Tooltip title={HELP[state]}>
+      <Chip
+        size="small"
+        label={STATE_LABEL[state]}
+        data-review-state={state}
+        sx={{
+          height: 20,
+          fontSize: "0.6875rem",
+          fontWeight: 700,
+          color: "text.primary",
+          bgcolor: alpha(color, state === "review" ? 0.12 : 0.28),
+          border: "1px solid",
+          borderColor: alpha(color, 0.6),
+        }}
+      />
+    </Tooltip>
   );
 }
 
@@ -77,49 +73,6 @@ export function ChangedChip() {
           border: "1px solid",
           borderColor: alpha(theme.palette.warning.main, 0.7),
           "& .MuiChip-label": { whiteSpace: "normal", paddingBlock: "1px" },
-        }}
-      />
-    </Tooltip>
-  );
-}
-
-// A reviewer saved an edit but has not approved it (tn_rows is untouched).
-export function DraftChip() {
-  return (
-    <Tooltip title="A reviewer saved an edit. It is not approved yet, so the note in Bible Editor is unchanged.">
-      <Chip
-        size="small"
-        label="Edited, not approved"
-        sx={{
-          height: 20,
-          fontSize: "0.6875rem",
-          fontWeight: 700,
-          color: "text.primary",
-          bgcolor: alpha(INSPIRE, 0.28),
-          border: "1px solid",
-          borderColor: alpha(INSPIRE, 0.6),
-        }}
-      />
-    </Tooltip>
-  );
-}
-
-// The note already holds the rewrite but the approval was never recorded.
-export function NotRecordedChip() {
-  const theme = useTheme();
-  return (
-    <Tooltip title="The rewrite is already in the note, but the decision wasn't recorded. Approve it to record it.">
-      <Chip
-        size="small"
-        label="Saved, not recorded"
-        sx={{
-          height: 20,
-          fontSize: "0.6875rem",
-          fontWeight: 700,
-          color: theme.palette.text.primary,
-          bgcolor: alpha(theme.palette.warning.main, 0.25),
-          border: "1px solid",
-          borderColor: alpha(theme.palette.warning.main, 0.7),
         }}
       />
     </Tooltip>

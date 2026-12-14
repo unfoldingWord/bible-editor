@@ -24,7 +24,12 @@ import {
   importSummaryLines,
   LOCKED_MESSAGE,
   canKeep,
-  canUndoKeep,
+  canEdit,
+  canUndo,
+  canRemove,
+  undoTarget,
+  editorText,
+  rowState,
   shouldSkipPatch,
   isTransientError,
   otherColumnsChangedLine,
@@ -81,14 +86,14 @@ test("hasDraft / rowCaption: draft chip only on a pending note with a saved edit
   assert.equal(hasDraft(item()), false);
   assert.equal(hasDraft(item({ draft_note: "my edit" })), true);
   assert.equal(hasDraft(item({ status: "approved", draft_note: "my edit" })), false);
-  assert.equal(rowCaption(item()), "AI rewrite");
-  assert.equal(rowCaption(item({ draft_note: "x", draft_by_username: "ann" })), "Edited by ann (not approved)");
-  assert.equal(rowCaption(item({ draft_note: "x" })), "Edited (not approved)");
-  assert.equal(rowCaption(item({ status: "approved", current_note: "new text" })), "Approved");
-  assert.equal(rowCaption(item({ status: "edited", current_note: "mine" })), "Edited and approved");
-  assert.equal(rowCaption(item({ status: "kept" })), "Kept master (AI rewrite not used)");
+  assert.equal(rowCaption(item()), "AI rewrite (click to edit)");
+  assert.equal(rowCaption(item({ draft_note: "x", draft_by_username: "ann" })), "Edited by ann, saved but not approved");
+  assert.equal(rowCaption(item({ draft_note: "x" })), "Edited, saved but not approved");
+  assert.equal(rowCaption(item({ status: "approved", current_note: "new text" })), "AI rewrite, approved: this is the note now");
+  assert.equal(rowCaption(item({ status: "edited", current_note: "mine" })), "Edited and approved: this is the note now");
+  assert.equal(rowCaption(item({ status: "kept" })), "Original kept: the AI rewrite was not used");
   // A draft left over on a decided row is not shown as the row's state.
-  assert.equal(rowCaption(item({ status: "kept", draft_note: "x", draft_by_username: "ann" })), "Kept master (AI rewrite not used)");
+  assert.equal(rowCaption(item({ status: "kept", draft_note: "x", draft_by_username: "ann" })), "Original kept: the AI rewrite was not used");
 });
 
 test("editedSinceImport: pending and the note moved since import or since the branch cut", () => {
@@ -212,7 +217,7 @@ test("reviewErrorMessage for a draft save", () => {
   assert.equal(reviewErrorMessage(new Error("net"), "draft").message, "Couldn't save. Try again.");
 });
 
-test("canKeep / canUndoKeep", () => {
+test("canKeep / canUndo / canEdit / canRemove: every decision can be changed", () => {
   assert.equal(canKeep(item()), true);
   assert.equal(canKeep(item({ current_note: "new text" })), false); // the text to land is in the note
   assert.equal(canKeep(item({ draft_note: "mine", current_note: "mine" })), false);
@@ -222,9 +227,41 @@ test("canKeep / canUndoKeep", () => {
   assert.equal(canKeep(item({ ai_note: "x\\ny", draft_note: "mine", current_note: "x\ny" })), false);
   assert.equal(canKeep(item({ row_gone: true })), false);
   assert.equal(canKeep(item({ status: "kept" })), false);
-  assert.equal(canUndoKeep(item({ status: "kept" })), true);
-  assert.equal(canUndoKeep(item({ status: "kept", row_gone: true })), false);
-  assert.equal(canUndoKeep(item()), false);
+  // An approved or removed note is undone first, then kept.
+  assert.equal(canKeep(item({ status: "approved", current_note: "new text" })), true);
+  assert.equal(canKeep(item({ status: "removed" })), true);
+  const ctx = { locked: false, viewer: false };
+  assert.equal(canUndo(item({ status: "kept" }), ctx), true);
+  assert.equal(canUndo(item({ status: "approved" }), ctx), true);
+  assert.equal(canUndo(item({ status: "removed" }), ctx), true);
+  assert.equal(canUndo(item({ status: "kept", row_gone: true }), ctx), false);
+  assert.equal(canUndo(item(), ctx), false);
+  assert.equal(canUndo(item({ status: "approved" }), { locked: true, viewer: false }), false);
+  assert.equal(canEdit(item({ status: "edited", current_note: "mine" }), ctx), true);
+  assert.equal(canEdit(item({ status: "kept" }), ctx), false);
+  assert.equal(canEdit(item({ status: "removed" }), ctx), false);
+  assert.equal(canEdit(item(), { locked: false, viewer: true }), false);
+  assert.equal(canRemove(item({ status: "approved" }), ctx), true);
+  assert.equal(canRemove(item({ status: "removed" }), ctx), false);
+});
+
+test("undoTarget: what the approve replaced, else the original", () => {
+  assert.equal(undoTarget(item({ status: "approved", replaced_note: "someone's edit" })), "someone's edit");
+  assert.equal(undoTarget(item({ status: "approved" })), "old text");
+});
+
+test("rowState and the editor open on the text the row shows", () => {
+  assert.equal(rowState(item()), "review");
+  assert.equal(rowState(item({ draft_note: "mine" })), "saved");
+  assert.equal(rowState(item({ current_note: "new text" })), "notRecorded");
+  assert.equal(rowState(item({ status: "approved", current_note: "new text" })), "approved");
+  assert.equal(rowState(item({ status: "edited", current_note: "mine" })), "approvedEdited");
+  assert.equal(rowState(item({ status: "kept" })), "kept");
+  assert.equal(rowState(item({ status: "removed" })), "removed");
+  assert.equal(rowState(item({ row_gone: true })), "gone");
+  assert.equal(editorText(item()), "new text");
+  assert.equal(editorText(item({ status: "edited", current_note: "a\\nb" })), "a\nb");
+  assert.equal(editorText(item({ status: "kept", current_note: "old text" })), "old text");
 });
 
 test("importErrorMessage: validation_failed and the 50-note cap line", () => {

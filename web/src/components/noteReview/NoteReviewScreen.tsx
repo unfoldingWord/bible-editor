@@ -1,13 +1,14 @@
-// Note review: volunteers compare each AI-rewritten translation note with
-// master (left column, always) and work on the right column, which starts as
-// the AI rewrite and becomes the reviewer's edit once saved. They approve it,
-// save an edit without approving, restore the AI rewrite, or keep the current
-// note. Full page at #/review/BOOK/CH. A port of BPtranslate's Rapid check list.
+// Note review: volunteers compare each AI-rewritten translation note with the
+// original (left column, always) and work on the right column, which starts as
+// the AI rewrite. Each note gets one decision: approve (the right text becomes
+// the note), keep the original, or remove the note. Any decision can be
+// undone, and an approved note can be edited again. Edits can also be saved
+// without approving. Full page at #/review/BOOK/CH. A port of BPtranslate's
+// Rapid check list, without "Redo with AI".
 //
-// Approving is two calls: PATCH the tn row (the normal edit path, with
-// If-Match), then record the decision with the version that landed. Saving an
-// edit without approving writes note_review only (never the tn row). Keeping
-// the current note only records the decision.
+// Each change is the normal tn_rows write first (PATCH with If-Match, or
+// trash/restore), then resolve records the decision against what landed.
+// Saving an edit without approving writes note_review only (never the tn row).
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Alert from "@mui/material/Alert";
@@ -37,9 +38,15 @@ import {
   approveDecision,
   bulkResultMessage,
   canApprove,
+  canEdit,
   canKeep,
-  canUndoKeep,
+  canRemove,
   canSaveDraft,
+  canUndo,
+  editorText,
+  rowState,
+  STATE_LABEL,
+  undoTarget,
   display,
   editedSinceImport,
   effectiveStatus,
@@ -81,6 +88,8 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
   const [reloadKey, setReloadKey] = useState(0);
   // An approve or an edit save waiting on the "Replace a newer edit?" confirm.
   const [confirmStale, setConfirmStale] = useState<{ item: NoteReviewItem; typed?: string } | null>(null);
+  // An undo that would replace someone's later change, waiting on a confirm.
+  const [confirmUndo, setConfirmUndo] = useState<{ run: () => void } | null>(null);
   const [filter, setFilter] = useState<FilterMode>("pending");
   // Rows resolved during this visit: they stay listed under "Pending only" until
   // the chapter is reloaded or the filter changes, so the cursor does not jump.
@@ -211,6 +220,9 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
           recordOnly: status === "approved" && item.status === "pending",
           draft: hasDraft(item),
           approvable: canApprove(item, { locked, viewer }),
+          state: rowState(item),
+          editable: canEdit(item, { locked, viewer }),
+          undoable: canUndo(item, { locked, viewer }),
         };
       }),
     [visible, tnById, currentId, locked, viewer],
@@ -263,7 +275,9 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
       version = patched.version;
       note = patched.note ?? text;
     }
-    const resolveOnce = () => api.resolveNoteReview(book, item.id, { status, version, note, draft_rev: item.draft_rev });
+    // A first approve tells the server what it replaced, so undo can put it back.
+    const replaced = patched && (item.status === "pending" || item.status === "kept") ? (item.current_note ?? undefined) : undefined;
+    const resolveOnce = () => api.resolveNoteReview(book, item.id, { status, version, note, replaced, draft_rev: item.draft_rev });
     let failure: unknown;
     try {
       commit(await resolveOnce(), moveCursor, scope);
@@ -303,15 +317,106 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
     }
   };
 
-  const keepOne = async (item: NoteReviewItem, status: "kept" | "pending", moveCursor: boolean): Promise<ReviewError | null> => {
+  const latest = (id: string) => itemsRef.current.find((i) => i.id === id);
+
+  // Undo any decision, back to "To review". An approve: put back what the
+  // approve replaced, then record it (the reviewer's own wording comes back as
+  // a saved edit). A removal: restore the note, then record it.
+  const undoOne = async (item: NoteReviewItem): Promise<ReviewError | null> => {
     const scope = scopeRef.current;
+    const resolve = (body: { version?: number; note?: string }) =>
+      api.resolveNoteReview(book, item.id, { status: "pending", draft_rev: item.draft_rev, ...body });
+    if (item.status === "approved" || item.status === "edited") {
+      if (item.current_version == null) return { message: "Couldn't undo. Try again.", reload: true };
+      const target = undoTarget(item);
+      let version = item.current_version;
+      let note = item.current_note ?? "";
+      let patched = false;
+      if (note !== target) {
+        try {
+          const row = await api.patchRow<TnRow>("tn", item.id, version, { note: target }, { book });
+          version = row.version;
+          note = row.note ?? target;
+          patched = true;
+        } catch (e) {
+          return reviewErrorMessage(e, "patch");
+        }
+      }
+      try {
+        commit(await resolve({ version, note }), false, scope);
+        return null;
+      } catch (e) {
+        if (patched && scopeRef.current === scope) {
+          // The note is back; remember its version so pressing Undo again only records it.
+          const nextItems = itemsRef.current.map((i) => (i.id === item.id ? { ...i, current_note: note, current_version: version } : i));
+          itemsRef.current = nextItems;
+          setItems(nextItems);
+          if (isTransientError(e)) return { message: "The note was put back, but the undo wasn't recorded. Press Undo again.", reload: false };
+        }
+        return reviewErrorMessage(e, "resolve");
+      }
+    }
     try {
-      const res = await api.resolveNoteReview(book, item.id, { status, draft_rev: item.draft_rev });
-      commit(res, moveCursor, scope);
+      if (item.status === "removed") await api.restoreNote(item.id, book);
+      commit(await resolve({}), false, scope);
       return null;
     } catch (e) {
       return reviewErrorMessage(e, "resolve");
     }
+  };
+
+  // Undo first when the note holds another decision. Returns the item as it
+  // now stands, or an error.
+  const reopen = async (item: NoteReviewItem): Promise<NoteReviewItem | ReviewError> => {
+    if (item.status === "pending") return item;
+    const err = await undoOne(item);
+    if (err) return err;
+    const now = latest(item.id);
+    return now ?? { message: "Couldn't save. Try again.", reload: true };
+  };
+  const isErr = (x: NoteReviewItem | ReviewError): x is ReviewError => (x as ReviewError).message !== undefined;
+
+  const keepOne = async (item: NoteReviewItem, moveCursor: boolean): Promise<ReviewError | null> => {
+    const scope = scopeRef.current;
+    const open = item.status === "kept" ? item : await reopen(item);
+    if (isErr(open)) return open;
+    try {
+      commit(await api.resolveNoteReview(book, item.id, { status: "kept", draft_rev: open.draft_rev }), moveCursor, scope);
+      return null;
+    } catch (e) {
+      return reviewErrorMessage(e, "resolve");
+    }
+  };
+
+  // Remove: trash the note (the normal delete; restorable until the nightly
+  // sync), then record it. An approved note is undone first, so a later undo
+  // brings back the original text.
+  const removeOne = async (item: NoteReviewItem): Promise<ReviewError | null> => {
+    const scope = scopeRef.current;
+    const open = item.status === "kept" ? item : await reopen(item);
+    if (isErr(open)) return open;
+    try {
+      await api.trashNote(item.id, book);
+    } catch (e) {
+      return reviewErrorMessage(e, "patch");
+    }
+    try {
+      commit(await api.resolveNoteReview(book, item.id, { status: "removed", draft_rev: open.draft_rev }), true, scope);
+      return null;
+    } catch (e) {
+      return reviewErrorMessage(e, "resolve");
+    }
+  };
+
+  // Undoing an approve puts back the text it replaced. If someone changed the
+  // note after the approve, that change would go too: ask first.
+  const confirmIfMoved = (item: NoteReviewItem, run: () => void) => {
+    const approved = item.status === "approved" || item.status === "edited";
+    if (approved && item.resolved_version != null && item.current_version !== item.resolved_version) {
+      setConfirmUndo({ run });
+      return;
+    }
+    run();
   };
 
   // One action at a time.
@@ -345,9 +450,9 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
   };
   const approveCurrent = () => current && approveItem(current);
   const openEditor = (item: NoteReviewItem) => {
-    if (editing || busyRef.current || actionsOff || !canApprove(item, ctx)) return;
+    if (editing || busyRef.current || actionsOff || !canEdit(item, ctx)) return;
     setCursorId(item.id);
-    setEditText(display(workingText(item)));
+    setEditText(editorText(item));
     setEditingId(item.id);
   };
   const startEdit = () => {
@@ -355,7 +460,8 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
   };
   const stopEdit = () => setEditingId(null);
   const writeEdit = (item: NoteReviewItem, typed: string) => {
-    void guarded(() => approveOne(item, typed, true)).then((ok) => {
+    const decided = item.status === "approved" || item.status === "edited";
+    void guarded(() => approveOne(item, typed, !decided)).then((ok) => {
       if (ok) setEditingId((id) => (id === item.id ? null : id));
     });
   };
@@ -364,6 +470,15 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
   // Save & approve: the typed text lands in the note.
   const saveEdit = () => {
     const item = editedItem();
+    // An approved note: saving changes the note and it stays approved.
+    if (item && (item.status === "approved" || item.status === "edited") && canEdit(item, ctx)) {
+      if (display(editText) === editorText(item)) {
+        setEditingId(null);
+        return;
+      }
+      writeEdit(item, editText);
+      return;
+    }
     if (!item || !canApprove(item, ctx)) {
       setEditingId(null);
       setBanner({ severity: "warning", text: "That note can no longer be approved, so the editor was closed. Nothing was saved." });
@@ -409,11 +524,20 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
       if (ok) setEditingId((id) => (id === item.id ? null : id));
     });
   };
-  const keepCurrent = () => {
-    if (current && !editing && !actionsOff && canKeep(current)) void guarded(() => keepOne(current, "kept", true));
+  const keepItem = (item: NoteReviewItem) => {
+    if (editing || actionsOff || !canKeep(item)) return;
+    confirmIfMoved(item, () => void guarded(() => keepOne(item, true)));
   };
-  const undoKeep = () => {
-    if (current && !editing && !actionsOff && canUndoKeep(current)) void guarded(() => keepOne(current, "pending", false));
+  const keepCurrent = () => current && keepItem(current);
+  const undoItem = (item: NoteReviewItem) => {
+    if (editing || actionsOff || !canUndo(item, ctx)) return;
+    confirmIfMoved(item, () => void guarded(() => undoOne(item)));
+  };
+  const undoCurrent = () => current && undoItem(current);
+  const removeCurrent = () => {
+    if (!current || editing || actionsOff || !canRemove(current, ctx)) return;
+    const item = current;
+    confirmIfMoved(item, () => void guarded(() => removeOne(item)));
   };
 
   // Bulk: sequential, one row at a time. Returns the ids still needing a look.
@@ -494,7 +618,7 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
     return left;
   };
   const bulkApprove = (ids: string[]) => runBulk(ids, "Approved", (item) => approveOne(item, undefined, false));
-  const bulkKeep = (ids: string[]) => runBulk(ids, "Kept", (item) => keepOne(item, "kept", false));
+  const bulkKeep = (ids: string[]) => runBulk(ids, "Kept", (item) => keepOne(item, false));
 
   // ── navigation ─────────────────────────────────────────────────────────
 
@@ -598,86 +722,100 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
         inputProps={{ "aria-label": "Edit the note", dir: "auto" }}
         sx={{ "& textarea": { fontSize: "0.8125rem", lineHeight: 1.5 } }}
       />
-      <Stack direction="row" spacing={1} sx={{ mt: 0.75, flexWrap: "wrap", rowGap: 0.75 }}>
-        <Button
-          size="small"
-          variant="outlined"
-          disabled={busy || !editorItem || !canSaveDraft(editorItem, ctx)}
-          onClick={saveDraft}
-        >
-          Save
-        </Button>
-        <Button size="small" variant="contained" startIcon={<CheckIcon />} disabled={busy || actionsOff} onClick={saveEdit}>
-          Save &amp; approve
-        </Button>
-        <Button size="small" disabled={busy} onClick={stopEdit}>
-          Cancel
-        </Button>
-        {editorItem && hasDraft(editorItem) && (
-          <Button size="small" disabled={busy || actionsOff} onClick={restoreAi}>
-            Restore AI rewrite
+      {editorItem && (editorItem.status === "approved" || editorItem.status === "edited") ? (
+        <Stack direction="row" spacing={1} sx={{ mt: 0.75, flexWrap: "wrap", rowGap: 0.75 }}>
+          <Button size="small" variant="contained" disabled={busy || actionsOff} onClick={saveEdit}>
+            Save
           </Button>
-        )}
-        <Typography variant="caption" color="text.secondary" sx={{ alignSelf: "center" }}>
-          Ctrl/Cmd+S saves, Ctrl/Cmd+Enter saves and approves, Esc cancels
-        </Typography>
-      </Stack>
+          <Button size="small" disabled={busy} onClick={stopEdit}>
+            Cancel
+          </Button>
+          <Typography variant="caption" color="text.secondary" sx={{ alignSelf: "center" }}>
+            This note is approved: saving changes the note and keeps it approved. Ctrl/Cmd+Enter saves, Esc cancels
+          </Typography>
+        </Stack>
+      ) : (
+        <Stack direction="row" spacing={1} sx={{ mt: 0.75, flexWrap: "wrap", rowGap: 0.75 }}>
+          <Button size="small" variant="contained" startIcon={<CheckIcon />} disabled={busy || actionsOff} onClick={saveEdit}>
+            Save &amp; approve
+          </Button>
+          <Button
+            size="small"
+            variant="outlined"
+            disabled={busy || !editorItem || !canSaveDraft(editorItem, ctx)}
+            onClick={saveDraft}
+          >
+            Save, don't approve yet
+          </Button>
+          <Button size="small" disabled={busy} onClick={stopEdit}>
+            Cancel
+          </Button>
+          {editorItem && hasDraft(editorItem) && (
+            <Button size="small" disabled={busy || actionsOff} onClick={restoreAi}>
+              Go back to the AI rewrite
+            </Button>
+          )}
+          <Typography variant="caption" color="text.secondary" sx={{ alignSelf: "center" }}>
+            Ctrl/Cmd+Enter saves and approves, Ctrl/Cmd+S saves without approving, Esc cancels
+          </Typography>
+        </Stack>
+      )}
     </Box>
   );
 
-    const footer =
+  // The bottom bar: the same buttons in the same places for every note; the
+  // ones that don't apply to the current note's state are greyed out.
+  const curState = current ? rowState(current) : null;
+  const decided = curState === "approved" || curState === "approvedEdited" || curState === "kept" || curState === "removed";
+  const undoLabel =
+    curState === "kept" ? "Undo keep" : curState === "removed" ? "Undo remove" : "Undo approve";
+  const off = busy || actionsOff || editing;
+  const footer =
     current && !viewer ? (
       <Box component="footer" data-review-footer="" sx={{ bgcolor: "background.paper", borderBlockStart: "1px solid", borderColor: "divider" }}>
         <Stack direction="row" alignItems="center" spacing={1} sx={{ paddingInline: 2.5, paddingBlock: 1, flexWrap: "wrap", rowGap: 0.75 }}>
           {current.row_gone ? (
             <Typography variant="body2" color="text.secondary">
-              This note was deleted in Bible Editor, so there is nothing to approve.
+              This note was deleted in Bible Editor, so there is nothing to decide.
             </Typography>
           ) : (
             <>
               <Button
-                disabled={busy || actionsOff || !canApprove(current, ctx) || editing}
+                disabled={off || !canApprove(current, ctx)}
                 onClick={approveCurrent}
                 startIcon={<CheckIcon />}
                 sx={{ minHeight: 36, borderRadius: "12px", fontWeight: 700, bgcolor: "success.main", color: "success.contrastText", "&:hover": { bgcolor: "success.main", filter: "brightness(0.95)" }, "&.Mui-disabled": { opacity: 0.5, color: "success.contrastText" } }}
               >
                 Approve (A)
               </Button>
-              <Button
-                variant="outlined"
-                disabled={busy || actionsOff || !canApprove(current, ctx) || editing}
-                onClick={startEdit}
-                sx={{ minHeight: 36, borderRadius: "12px", fontWeight: 700 }}
-              >
+              <Button variant="outlined" disabled={off || !canEdit(current, ctx)} onClick={startEdit} sx={{ minHeight: 36, borderRadius: "12px", fontWeight: 700 }}>
                 Edit (E)
               </Button>
+              <Button variant="outlined" disabled={off || !canKeep(current)} onClick={keepCurrent} sx={{ minHeight: 36, borderRadius: "12px", fontWeight: 700 }}>
+                Keep original (O)
+              </Button>
+              <Button variant="outlined" color="error" disabled={off || !canRemove(current, ctx)} onClick={removeCurrent} sx={{ minHeight: 36, borderRadius: "12px", fontWeight: 700 }}>
+                Remove note
+              </Button>
+              {decided && (
+                <Button disabled={off || !canUndo(current, ctx)} onClick={undoCurrent} sx={{ minHeight: 36, fontWeight: 700 }}>
+                  {undoLabel} (U)
+                </Button>
+              )}
               {hasDraft(current) && (
-                <Button disabled={busy || actionsOff || editing} onClick={restoreAi} sx={{ minHeight: 36, fontWeight: 700 }}>
-                  Restore AI rewrite (R)
+                <Button disabled={off} onClick={restoreAi} sx={{ minHeight: 36, fontWeight: 700 }}>
+                  Go back to the AI rewrite (R)
                 </Button>
               )}
-              {current.status === "kept" ? (
-                <Button disabled={busy || actionsOff || editing || !canUndoKeep(current)} onClick={undoKeep} sx={{ minHeight: 36, fontWeight: 700 }}>
-                  Undo keep
-                </Button>
-              ) : (
-                <Button
-                  disabled={busy || actionsOff || !canKeep(current) || editing}
-                  onClick={keepCurrent}
-                  sx={{ minHeight: 36, fontWeight: 700 }}
-                >
-                  Keep master
-                </Button>
-              )}
-              {current.status !== "pending" && current.resolved_by_username && (
+              {decided && current.resolved_by_username && (
                 <Typography variant="caption" color="text.secondary">
-                  {current.status === "kept" ? "Kept" : current.status === "edited" ? "Edited" : "Approved"} by {current.resolved_by_username}
+                  {STATE_LABEL[curState!]} by {current.resolved_by_username}
                 </Typography>
               )}
             </>
           )}
           <Typography variant="caption" color="text.secondary" sx={{ marginInlineStart: "auto !important", textAlign: "end" }}>
-            J/K move · A approve · E edit · R restore AI rewrite · X check · [ ] verse
+            J/K move · A approve · E edit · O keep original · U undo · X check · [ ] verse
           </Typography>
         </Stack>
       </Box>
@@ -737,13 +875,18 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
         }}
         onApprove={(id) => {
           const it = items.find((i) => i.id === id);
-          if (it) approveItem(it);
+          if (!it) return;
+          // The filled circle of an approved note undoes the approval.
+          if (it.status === "approved" || it.status === "edited") undoItem(it);
+          else approveItem(it);
         }}
         onNext={() => move(1)}
         onPrev={() => move(-1)}
         onPrevVerse={verseJump(-1)}
         onNextVerse={verseJump(1)}
         onApproveCurrent={approveCurrent}
+        onKeepCurrent={keepCurrent}
+        onUndoCurrent={undoCurrent}
         onStartEdit={startEdit}
         onStopEdit={stopEdit}
         onSaveEdit={saveEdit}
@@ -773,6 +916,19 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
         </Alert>
       )}
       {body}
+      <ConfirmDialog
+        open={confirmUndo != null}
+        title="Undo a note someone changed?"
+        description="Someone changed this note after it was approved. Undoing puts back the original text, so their change would be lost. Undo anyway, or cancel and look at the note in the editor first."
+        confirmLabel="Undo anyway"
+        confirmColor="warning"
+        onCancel={() => setConfirmUndo(null)}
+        onConfirm={() => {
+          const pending = confirmUndo;
+          setConfirmUndo(null);
+          pending?.run();
+        }}
+      />
       <ConfirmDialog
         open={confirmStale != null}
         title="Replace a newer edit?"

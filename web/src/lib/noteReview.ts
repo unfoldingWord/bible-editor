@@ -7,7 +7,7 @@
 import { diffWords, type DiffOp } from "./wordDiff.ts";
 import { nfc } from "./hebrew.ts";
 
-export type ReviewStatus = "pending" | "approved" | "edited" | "kept";
+export type ReviewStatus = "pending" | "approved" | "edited" | "kept" | "removed";
 
 // The fields of a NoteReviewItem these helpers read (structural, so tests need
 // no api.ts import).
@@ -24,6 +24,9 @@ export interface ReviewItemLike {
   current_note: string | null;
   current_version: number | null;
   row_gone: boolean;
+  /** What undo puts back after an approve (null or absent: master_note). */
+  replaced_note?: string | null;
+  resolved_version?: number | null;
 }
 
 // Notes are markdown stored with a literal backslash-n for line breaks (TSV
@@ -56,7 +59,7 @@ export function workingText(item: Pick<ReviewItemLike, "draft_note" | "ai_note">
 // now: the approved text, or for a kept note master's own text, so the row
 // shows no change. Undo keep brings the working copy back.
 export function rightText(item: ReviewItemLike): string {
-  if (item.status === "kept") return item.current_note ?? item.master_note;
+  if (item.status === "kept" || item.status === "removed") return item.current_note ?? item.master_note;
   if (item.status === "pending" || item.current_note == null) return workingText(item);
   return item.current_note;
 }
@@ -66,13 +69,51 @@ export function hasDraft(item: Pick<ReviewItemLike, "status" | "draft_note">): b
   return item.status === "pending" && item.draft_note != null;
 }
 
+// One state per row, with one word for it everywhere (chip, caption, footer).
+export type RowState = "review" | "saved" | "notRecorded" | "approved" | "approvedEdited" | "kept" | "removed" | "gone";
+
+export function rowState(item: ReviewItemLike): RowState {
+  if (item.row_gone) return "gone";
+  if (item.status === "removed") return "removed";
+  if (item.status === "kept") return "kept";
+  if (item.status === "approved") return "approved";
+  if (item.status === "edited") return "approvedEdited";
+  if (effectiveStatus(item) === "approved") return "notRecorded";
+  if (item.draft_note != null) return "saved";
+  return "review";
+}
+
+export const STATE_LABEL: Record<RowState, string> = {
+  review: "To review",
+  saved: "Saved, not approved",
+  notRecorded: "Saved, not recorded",
+  approved: "Approved",
+  approvedEdited: "Approved with edits",
+  kept: "Kept original",
+  removed: "Removed",
+  gone: "Deleted elsewhere",
+};
+
 // The small caption above a row's right-cell text: what the text in it is.
 export function rowCaption(item: ReviewItemLike): string {
-  if (hasDraft(item)) return item.draft_by_username ? `Edited by ${item.draft_by_username} (not approved)` : "Edited (not approved)";
-  if (item.status === "approved") return "Approved";
-  if (item.status === "edited") return "Edited and approved";
-  if (item.status === "kept") return "Kept master (AI rewrite not used)";
-  return "AI rewrite";
+  switch (rowState(item)) {
+    case "saved":
+      return item.draft_by_username ? `Edited by ${item.draft_by_username}, saved but not approved` : "Edited, saved but not approved";
+    case "notRecorded":
+      return "In the note, but the approval wasn't recorded";
+    case "approved":
+      return "AI rewrite, approved: this is the note now";
+    case "approvedEdited":
+      return "Edited and approved: this is the note now";
+    case "kept":
+      return "Original kept: the AI rewrite was not used";
+    case "removed":
+      return "This note will be deleted. Undo brings it back";
+    case "gone":
+      return "This note was deleted in Bible Editor";
+    default:
+      return "AI rewrite (click to edit)";
+  }
 }
 
 // The editor's Hebrew/Greek stack (NoteCard, ScriptureColumn), so pointed
@@ -121,6 +162,38 @@ export function approveDecision(item: Pick<ReviewItemLike, "ai_note" | "draft_no
   return { text, status: display(text) === display(item.ai_note) ? "approved" : "edited" };
 }
 
+type Ctx = { locked: boolean; viewer: boolean };
+
+// The text box can be opened: a note waiting for a decision, or an approved
+// note (saving it changes the note and keeps it approved). Kept and removed
+// notes are undone first.
+export function canEdit(item: ReviewItemLike, ctx: Ctx): boolean {
+  if (ctx.locked || ctx.viewer || item.row_gone || item.current_version == null) return false;
+  return item.status === "pending" || item.status === "approved" || item.status === "edited";
+}
+
+// The text the editor opens on: the same text the row shows.
+export function editorText(item: ReviewItemLike): string {
+  return display(rightText(item));
+}
+
+// Any decision can be undone back to "To review".
+export function canUndo(item: ReviewItemLike, ctx: Ctx): boolean {
+  if (ctx.locked || ctx.viewer || item.row_gone) return false;
+  return item.status !== "pending";
+}
+
+// What undoing an approve puts back in the note.
+export function undoTarget(item: ReviewItemLike): string {
+  return item.replaced_note ?? item.master_note;
+}
+
+// Remove: any note not already removed (an approved one is undone first).
+export function canRemove(item: ReviewItemLike, ctx: Ctx): boolean {
+  if (ctx.locked || ctx.viewer || item.row_gone || item.current_version == null) return false;
+  return item.status !== "removed";
+}
+
 export function canApprove(item: ReviewItemLike, ctx: { locked: boolean; viewer: boolean }): boolean {
   if (ctx.locked || ctx.viewer || item.row_gone || item.current_version == null) return false;
   return item.status === "pending" || item.status === "kept";
@@ -136,7 +209,10 @@ export function canSaveDraft(item: ReviewItemLike, ctx: { locked: boolean; viewe
 // (the AI rewrite or the saved edit) is not already in the note: then it has
 // landed, and keeping makes no sense. The server refuses the same cases.
 export function canKeep(item: ReviewItemLike): boolean {
-  if (item.status !== "pending" || item.row_gone || effectiveStatus(item) === "approved") return false;
+  if (item.row_gone || item.status === "kept") return false;
+  // An approved or removed note is undone first, then kept.
+  if (item.status !== "pending") return true;
+  if (effectiveStatus(item) === "approved") return false;
   if (item.current_note != null) {
     const cur = display(item.current_note);
     if (cur === display(item.ai_note) || (item.draft_note != null && cur === display(item.draft_note))) return false;
@@ -144,10 +220,6 @@ export function canKeep(item: ReviewItemLike): boolean {
   return true;
 }
 
-// Undo keep needs a note that still exists.
-export function canUndoKeep(item: ReviewItemLike): boolean {
-  return item.status === "kept" && !item.row_gone;
-}
 
 // True when the note already holds the text an approve would write (exact
 // string compare). The PATCH is then skipped and only the decision is recorded
@@ -279,6 +351,9 @@ export function reviewErrorMessage(e: unknown, step: "patch" | "resolve" | "draf
   }
   if (step === "resolve" && status === 409 && code === "already_applied") {
     return { message: "This rewrite is already applied to the note. The list has been reloaded.", reload: true };
+  }
+  if (step === "resolve" && status === 409 && (code === "not_reverted" || code === "still_removed" || code === "not_removed")) {
+    return { message: "The note didn't change the way the undo expected. The list has been reloaded; check it again.", reload: true };
   }
   if (step === "resolve" && status === 409 && code === "row_moved") {
     return { message: "Someone else changed this note. It has been reloaded; check it again.", reload: true };

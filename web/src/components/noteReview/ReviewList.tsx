@@ -13,9 +13,9 @@ import CheckIcon from "@mui/icons-material/Check";
 import { alpha, useTheme } from "@mui/material/styles";
 import type { NoteReviewItem } from "../../sync/api";
 import { carryRapidSelection, NO_RAPID_SELECTION, type RapidSelection } from "../../lib/rapidSelection";
-import { ORIGINAL_FONT_STACK, diffSegments, display, rightText, rowCaption, type ReviewStatus } from "../../lib/noteReview";
+import { ORIGINAL_FONT_STACK, diffSegments, display, rightText, rowCaption, type ReviewStatus, type RowState } from "../../lib/noteReview";
 import type { DiffOp } from "../../lib/wordDiff";
-import { ChangedChip, DraftChip, GoneChip, INSPIRE, NotRecordedChip, ReviewStatusChip } from "./StatusChip";
+import { ChangedChip, INSPIRE, StateChip } from "./StatusChip";
 
 export interface ReviewRow {
   item: NoteReviewItem;
@@ -31,6 +31,12 @@ export interface ReviewRow {
   draft: boolean;
   /** The circle can approve this row right now. */
   approvable: boolean;
+  /** The one state shown for the row (chip, caption, footer). */
+  state: RowState;
+  /** One click on the right-hand text opens the editor. */
+  editable: boolean;
+  /** The decision can be undone (the filled circle undoes an approve). */
+  undoable: boolean;
 }
 
 export interface ReviewListProps {
@@ -58,6 +64,8 @@ export interface ReviewListProps {
   onPrevVerse: (() => void) | null;
   onNextVerse: (() => void) | null;
   onApproveCurrent: () => void;
+  onKeepCurrent: () => void;
+  onUndoCurrent: () => void;
   onStartEdit: () => void;
   onStopEdit: () => void;
   onSaveEdit: () => void;
@@ -113,7 +121,8 @@ function NoteCells({ row, editing, editor, actionsOff, onEdit }: { row: ReviewRo
   const gone = item.row_gone;
   const right = rightText(item);
   const seg = useMemo(() => diffSegments(item.master_note, right), [item.master_note, right]);
-  const editable = row.isCurrent && !gone && !actionsOff && row.approvable;
+  const editable = !gone && !actionsOff && row.editable;
+  const removed = row.state === "removed";
   return (
     <>
       <Typography
@@ -122,7 +131,7 @@ function NoteCells({ row, editing, editor, actionsOff, onEdit }: { row: ReviewRo
         data-review-current-note=""
         sx={{ m: 0, paddingBlockStart: 0.5, fontSize: "0.8125rem", lineHeight: 1.5, whiteSpace: "pre-wrap", textAlign: "start", minWidth: 0 }}
       >
-        {gone ? display(item.master_note) : <DiffText ops={seg.master} kind="del" />}
+        {gone || removed ? display(item.master_note) : <DiffText ops={seg.master} kind="del" />}
       </Typography>
       <Box sx={{ minWidth: 0 }}>
         <Typography
@@ -153,11 +162,20 @@ function NoteCells({ row, editing, editor, actionsOff, onEdit }: { row: ReviewRo
               cursor: editable ? "text" : "default",
               paddingBlock: 0.5,
               paddingInline: 1,
-              "&:hover": editable ? { borderColor: "divider", bgcolor: "action.hover" } : undefined,
+              // An editable note looks like a text box, so it is clear one click edits it.
+              borderColor: editable ? "divider" : "transparent",
+              bgcolor: editable ? "background.default" : "transparent",
+              "&:hover": editable ? { borderColor: INSPIRE } : undefined,
             }}
           >
             <Box component="span" dir="auto" sx={{ display: "block", fontSize: "0.8125rem", lineHeight: 1.5, whiteSpace: "pre-wrap", textAlign: "start" }}>
-              {gone ? display(right) : <DiffText ops={seg.right} kind="add" />}
+              {removed ? (
+                <Box component="del" sx={{ color: "text.secondary" }}>{display(right)}</Box>
+              ) : gone ? (
+                display(right)
+              ) : (
+                <DiffText ops={seg.right} kind="add" />
+              )}
             </Box>
           </Box>
         )}
@@ -170,7 +188,7 @@ export function ReviewList(props: ReviewListProps) {
   const {
     rows, currentId, selectionScope, header, editingId, editor, footer, busy, actionsOff, showChecks,
     onSelect, onEdit, onApprove, onNext, onPrev, onPrevVerse, onNextVerse, onApproveCurrent,
-    onStartEdit, onStopEdit, onSaveEdit, onSaveDraft, onRestoreAi, bulk,
+    onStartEdit, onStopEdit, onSaveEdit, onSaveDraft, onRestoreAi, onKeepCurrent, onUndoCurrent, bulk,
   } = props;
   const theme = useTheme();
   const dark = theme.palette.mode === "dark";
@@ -317,6 +335,12 @@ export function ReviewList(props: ReviewListProps) {
     } else if (code === "KeyR" && !e.shiftKey) {
       e.preventDefault();
       if (!e.repeat && !busy && !actionsOff) onRestoreAi();
+    } else if (code === "KeyO" && !e.shiftKey) {
+      e.preventDefault();
+      if (!e.repeat && !busy && !actionsOff) onKeepCurrent();
+    } else if (code === "KeyU" && !e.shiftKey) {
+      e.preventDefault();
+      if (!e.repeat && !busy && !actionsOff) onUndoCurrent();
     } else if (code === "KeyA" && !e.shiftKey) {
       e.preventDefault();
       // No auto-repeat: holding A must not approve note after note unread.
@@ -386,8 +410,8 @@ export function ReviewList(props: ReviewListProps) {
             <span />
             <span>Status · note</span>
             <span>Quote</span>
-            <span>Master</span>
-            <span>Working copy</span>
+            <span>Original</span>
+            <span>New</span>
           </Box>
         </Box>
 
@@ -397,15 +421,21 @@ export function ReviewList(props: ReviewListProps) {
         >
           {rows.map((r) => {
             const id = r.item.id;
-            const approved = (r.status === "approved" || r.status === "edited") && !r.recordOnly;
+            const approved = r.state === "approved" || r.state === "approvedEdited";
+            const closed = r.state === "kept" || r.state === "removed";
             const circleLabel = approved
-              ? "Already applied"
-              : r.approvable && !actionsOff
-                ? r.recordOnly
-                  ? `Record the decision for note ${id}`
-                  : `Approve the rewrite of note ${id}`
-                : "Nothing to approve";
-            const canClickCircle = !approved && r.approvable && !actionsOff && !busy && !editing;
+              ? r.undoable && !actionsOff
+                ? "Approved. Click to undo the approval"
+                : "Approved"
+              : closed
+                ? `${r.state === "kept" ? "Original kept" : "Removed"}. Use Undo to change it`
+                : r.approvable && !actionsOff
+                  ? r.recordOnly
+                    ? `Record the decision for note ${id}`
+                    : `Approve note ${id}`
+                  : "Nothing to approve";
+            const canClickCircle = (approved ? r.undoable : !closed && r.approvable) && !actionsOff && !busy && !editing;
+            const ringColor = approved || r.approvable ? ok : r.state === "kept" ? "#70C9CC" : r.state === "removed" ? theme.palette.error.main : "text.disabled";
             return (
               <Box
                 key={id}
@@ -485,8 +515,8 @@ export function ReviewList(props: ReviewListProps) {
                       boxSizing: "border-box",
                       borderRadius: "50%",
                       border: "2px solid",
-                      borderStyle: approved || r.approvable ? "solid" : "dashed",
-                      borderColor: approved || r.approvable ? ok : "text.disabled",
+                      borderStyle: approved || r.approvable || closed ? "solid" : "dashed",
+                      borderColor: ringColor,
                       bgcolor: approved ? ok : "transparent",
                       display: "flex",
                       alignItems: "center",
@@ -496,6 +526,16 @@ export function ReviewList(props: ReviewListProps) {
                     {approved && (
                       <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
                         <path d="M2.5 6.2l2.3 2.3 4.7-5" fill="none" stroke="#fff" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+                      </svg>
+                    )}
+                    {r.state === "kept" && (
+                      <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+                        <path d="M2 3.5h6M2 6.5h6" fill="none" stroke="#70C9CC" strokeWidth="1.8" strokeLinecap="round" />
+                      </svg>
+                    )}
+                    {r.state === "removed" && (
+                      <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+                        <path d="M2.5 2.5l5 5M7.5 2.5l-5 5" fill="none" stroke={theme.palette.error.main} strokeWidth="1.8" strokeLinecap="round" />
                       </svg>
                     )}
                   </Box>
@@ -524,7 +564,7 @@ export function ReviewList(props: ReviewListProps) {
                   }}
                 >
                   <Box component="span" sx={{ display: "flex", alignItems: "center", gap: 0.75, flexWrap: "wrap" }}>
-                    {r.item.row_gone ? <GoneChip /> : r.recordOnly ? <NotRecordedChip /> : r.draft ? <DraftChip /> : <ReviewStatusChip status={r.status} />}
+                    <StateChip state={r.state} />
                     <Typography component="span" sx={{ fontSize: "0.6875rem", color: "text.secondary" }}>
                       {r.item.ref_raw}
                     </Typography>

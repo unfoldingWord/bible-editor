@@ -1816,7 +1816,7 @@ export interface ExportInstanceStatus {
 
 // ── Note review (AI note rewrites) ────────────────────────────────────────
 // Mirrors api/src/noteReview.ts (GET/POST /api/note-review/*).
-export type NoteReviewStatus = "pending" | "approved" | "edited" | "kept";
+export type NoteReviewStatus = "pending" | "approved" | "edited" | "kept" | "removed";
 
 export interface NoteReviewItem {
   id: string;
@@ -1846,7 +1846,11 @@ export interface NoteReviewItem {
   current_note: string | null;
   /** tn_rows.version now. */
   current_version: number | null;
-  /** The tn row is missing, deleted, or trashed. */
+  /** The text an approve put in the note; null unless approved/edited. */
+  landed_note: string | null;
+  /** What the note held before the first approve: what undo puts back (null: master_note). */
+  replaced_note: string | null;
+  /** The tn row is missing or deleted, or trashed when the review is not "removed". */
   row_gone: boolean;
 }
 
@@ -1857,6 +1861,7 @@ export interface NoteReviewBookSummary {
   approved: number;
   edited: number;
   kept: number;
+  removed: number;
   source_branch: string;
   imported_at: number;
 }
@@ -1896,6 +1901,8 @@ export interface NoteReviewResolveBody {
   status: NoteReviewStatus;
   version?: number;
   note?: string;
+  /** First approve only: what the note held before the PATCH (what undo puts back). */
+  replaced?: string;
   /** The item's draft_rev as last seen: a draft saved since then is a 409. */
   draft_rev: number;
 }
