@@ -691,13 +691,14 @@ export interface TsvEditLogEntry {
 // REIMPORT_SOURCE, hardcoded in its logEdit / logEditStmt / gatedLogEditStmt).
 const SYNC_WRITE_SOURCE = "dcs_reimport";
 
-// Issue #1090. Advance a row's content ancestor past the export boundary
-// through the sync's OWN later writes, for a LOCKED book only (the caller
-// decides that). A locked book skips the export, so master_confirmed_at stops
-// moving and the bounded fold stays at the last pre-lock export. Without this,
-// a field the sync adopted from Door43 on night 1 (v0 -> v1) reads on night N
-// (Door43 now v2) as base v0, ours v1, theirs v2: "both changed", flagged as a
-// Door43 edit over an app-side change nobody made.
+// Issues #1090 and #1536. Advance a row's content ancestor past the export
+// boundary through the sync's OWN later writes, on every book. The boundary
+// moves only when an export confirms master: a locked book skips the export,
+// and on an unlocked book two Door43 pulls can land between exports (a manual
+// "Pull from Door43"), so the bounded fold can sit behind the sync's own
+// writes. Without this, a field the sync adopted from Door43 on pull 1
+// (v0 -> v1) reads on pull 2 (Door43 now v2) as base v0, ours v1, theirs v2:
+// "both changed", flagged as a Door43 edit over an app-side change nobody made.
 //
 // Every TSV edit_log row the sync writes carries master's own value for each
 // content field in its payload (an adoption logs only the fields it wrote, all

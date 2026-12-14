@@ -6092,6 +6092,18 @@ console.log("\n[#1090: locked book, Door43 edits a field on two nights]");
     eq([row.response, n2.merge_adopted, n2.merge_conflicts, row.review_kind], ["v2", 1, 0, null],
       "unlocked: the second pull adopts cleanly, no flag");
   }
+  // D'. The same on 0050's warm-up boundary (no edit id, created_at only): the
+  //     split between the bounded fold and the overlay happens in code since
+  //     #1536, so it is checked on both boundary kinds.
+  {
+    const { sqlite, env } = freshEnv();
+    seed(sqlite, { locked: false });
+    await night(env, null, "v1");
+    const n2 = await night(env, null, "v2");
+    const row = readRow(sqlite);
+    eq([row.response, n2.merge_adopted, n2.merge_conflicts, row.review_kind], ["v2", 1, 0, null],
+      "unlocked, timestamp boundary: the second pull adopts cleanly, no flag");
+  }
 
   // E. Unlocked hazard 1 (#1536): a REAL conflict (app edit, then Door43 edits
   //    the same field and wins) keeps its flag through a later Door43 pull.
