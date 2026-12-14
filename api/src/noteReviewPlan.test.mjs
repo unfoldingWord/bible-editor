@@ -209,6 +209,43 @@ const plan = (o) => planNoteReviewImport({ branchRows: [], baseRows: [], editorR
   assert(z.error === "no_changes", "zero commits is no_changes");
 }
 
+// A1: duplicate IDs in branch or base are never proposed and never touch an existing row.
+{
+  const p = plan({
+    branchRows: [tsv("aaaa", "n1"), tsv("aaaa", "n1b"), tsv("bbbb", "n2"), tsv("cccc", "n3")],
+    baseRows: [tsv("aaaa", "o"), tsv("bbbb", "o"), tsv("bbbb", "o2"), tsv("cccc", "o")],
+    editorRows: [ed("aaaa", "o"), ed("bbbb", "o"), ed("cccc", "o")],
+    existing: [{ id: "aaaa", status: "pending", hasDraft: false }, { id: "bbbb", status: "pending", hasDraft: false }],
+  });
+  assert(p.inserts.length === 1 && p.inserts[0].id === "cccc", "duplicate IDs (branch or base) are not proposed");
+  assert(p.updates.length === 0 && p.deletes.length === 0 && p.markApplied.length === 0, "duplicate IDs: existing rows neither refreshed nor deleted");
+  assert(p.counts.duplicateId === 2, "duplicateId counts distinct duplicated IDs");
+}
+
+// A6: changedSinceBase counts only rows the import inserts or refreshes.
+{
+  const p = plan({
+    branchRows: [tsv("aaaa", "ai a"), tsv("bbbb", "ai b"), tsv("cccc", "ai c")],
+    baseRows: [tsv("aaaa", "o"), tsv("bbbb", "o"), tsv("cccc", "o")],
+    editorRows: [ed("aaaa", "human a"), ed("bbbb", "human b"), ed("cccc", "human c")],
+    existing: [
+      { id: "aaaa", status: "approved", hasDraft: false },
+      { id: "bbbb", status: "pending", hasDraft: true },
+      { id: "cccc", status: "pending", hasDraft: false },
+    ],
+  });
+  assert(p.counts.changedSinceBase === 1 && p.updates.length === 1 && p.updates[0].id === "cccc",
+    "changedSinceBase ignores resolved and drafted rows");
+}
+
+// A7: deriveMergeBase ignores parents without a string sha.
+{
+  const r = deriveMergeBase([{ sha: "c1", parents: [{}] }], 1);
+  assert(r.error === "ambiguous", "parent without a sha is ambiguous, not a base");
+  const q = deriveMergeBase([{ sha: "c1", parents: [{ sha: 5 }, { sha: "base" }] }], 1);
+  assert(q.sha === "base", "non-string parent sha is ignored");
+}
+
 if (failed) {
   console.error(`\n${failed} failure(s)`);
   process.exit(1);

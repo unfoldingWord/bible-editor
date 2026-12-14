@@ -50,6 +50,8 @@ export interface PlanCounts {
   hasDraft: number;
   alreadyApplied: number;
   changedSinceBase: number;
+  /** Distinct IDs that appear more than once in the branch or base TSV: never proposed, never touched. */
+  duplicateId: number;
   markedApplied: number;
   missingInEditor: number;
   blankOnBranch: number;
@@ -82,6 +84,18 @@ export function planNoteReviewImport(input: {
   editorRows: EditorRow[];
   existing: ExistingReview[];
 }): NoteReviewPlan {
+  // An ID that appears twice in either file has no single "its row", so the
+  // planner cannot tell which copy the AI rewrote: skip it entirely.
+  const dupIds = new Set<string>();
+  for (const rows of [input.branchRows, input.baseRows]) {
+    const seen = new Set<string>();
+    for (const r of rows) {
+      if (!r.ID) continue;
+      const id = coerceRowId(r.ID);
+      if (seen.has(id)) dupIds.add(id);
+      seen.add(id);
+    }
+  }
   const baseById = new Map<string, TsvRow>();
   for (const r of input.baseRows) {
     if (r.ID) baseById.set(coerceRowId(r.ID), r);
@@ -100,6 +114,7 @@ export function planNoteReviewImport(input: {
     hasDraft: 0,
     alreadyApplied: 0,
     changedSinceBase: 0,
+    duplicateId: dupIds.size,
     markedApplied: 0,
     missingInEditor: 0,
     blankOnBranch: 0,
@@ -114,6 +129,7 @@ export function planNoteReviewImport(input: {
   for (const b of input.branchRows) {
     if (!b.ID) continue;
     const id = coerceRowId(b.ID);
+    if (dupIds.has(id)) continue;
     branchIds.add(id);
 
     const base = baseById.get(id);
@@ -157,10 +173,10 @@ export function planNoteReviewImport(input: {
       });
       continue;
     }
-    // A person changed this note after the AI copied it. Still a proposal (the
-    // AI did rewrite it), but approving it would replace that person's edit:
-    // the screen flags it and bulk approve skips it.
-    if (normalizeNoteBreaks(editor.note ?? "") !== normalizeNoteBreaks(baseNote)) counts.changedSinceBase++;
+    // A person may have changed this note after the AI copied it. Still a
+    // proposal (the AI did rewrite it), but approving it would replace that
+    // person's edit: the screen flags it and bulk approve skips it. Counted
+    // below, only for rows this import inserts or refreshes.
     candidates.set(id, {
       id,
       chapter: editor.chapter,
@@ -173,22 +189,25 @@ export function planNoteReviewImport(input: {
   }
 
   for (const id of baseById.keys()) {
-    if (!branchIds.has(id)) counts.removedOnBranch++;
+    if (!branchIds.has(id) && !dupIds.has(id)) counts.removedOnBranch++;
   }
 
   const inserts: ReviewCandidate[] = [];
   const updates: ReviewCandidate[] = [];
   for (const cand of candidates.values()) {
     const existing = existingById.get(cand.id);
+    const edited = normalizeNoteBreaks(cand.master_note) !== normalizeNoteBreaks(cand.base_note);
     if (existing === undefined) {
       inserts.push(cand);
       counts.created++;
+      if (edited) counts.changedSinceBase++;
     } else if (existing.status === "pending" && existing.hasDraft) {
       // A saved draft is the reviewer's work: treated like a decided row.
       counts.hasDraft++;
     } else if (existing.status === "pending") {
       updates.push(cand);
       counts.refreshed++;
+      if (edited) counts.changedSinceBase++;
     } else {
       counts.alreadyResolved++;
     }
@@ -199,7 +218,7 @@ export function planNoteReviewImport(input: {
   const deletes: string[] = [];
   const markApplied: Array<ReviewCandidate & { version: number }> = [];
   for (const e of input.existing) {
-    if (e.status !== "pending" || candidates.has(e.id)) continue;
+    if (e.status !== "pending" || candidates.has(e.id) || dupIds.has(e.id)) continue;
     if (draftedIds.has(e.id)) {
       // Kept as is, whether or not it is still a candidate (counted once).
       counts.hasDraft++;
@@ -222,7 +241,7 @@ export function planNoteReviewImport(input: {
 
 export interface CompareCommit {
   sha: string;
-  parents?: Array<{ sha: string }>;
+  parents?: Array<{ sha?: unknown }>;
 }
 
 export type MergeBaseResult =
@@ -244,6 +263,8 @@ export function deriveMergeBase(
   const outside = new Set<string>();
   for (const c of commits) {
     for (const p of c.parents ?? []) {
+      // A parent without a string sha is unreadable, not a branch point.
+      if (typeof p?.sha !== "string") continue;
       if (!inList.has(p.sha)) outside.add(p.sha);
     }
   }

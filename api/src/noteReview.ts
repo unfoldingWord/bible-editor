@@ -221,6 +221,11 @@ noteReview.post("/:book/import", requireAdmin, async (c) => {
     if ("error" in derived) {
       return c.json({ error: "base_not_derivable", reason: derived.error }, 422);
     }
+    // The derived sha comes from a remote body: hold it to the same shape as
+    // an explicit `base` before it is used as a ref.
+    if (!SHA_RE.test(derived.sha)) {
+      return c.json({ error: "base_not_derivable", reason: "ambiguous" }, 422);
+    }
     baseSha = derived.sha;
   }
 
@@ -270,12 +275,13 @@ noteReview.post("/:book/import", requireAdmin, async (c) => {
      ON CONFLICT (book, id) DO NOTHING`,
   );
   // status = 'pending' in the WHERE so a decision recorded while this import
-  // ran is never overwritten.
+  // ran is never overwritten. draft_rev is bumped so a reviewer's draft save
+  // based on the old AI text gets a 409 instead of landing on the new one.
   const updateSql = c.env.DB.prepare(
     `UPDATE note_review
         SET chapter = ?3, verse = ?4, ref_raw = ?5, base_note = ?6, ai_note = ?7,
             source_branch = ?8, source_sha = ?9, base_sha = ?10, imported_at = ?11,
-            master_note = ?12
+            master_note = ?12, draft_rev = draft_rev + 1
       WHERE book = ?1 AND id = ?2 AND status = 'pending' AND draft_note IS NULL`,
   );
   const deleteSql = c.env.DB.prepare(
@@ -344,6 +350,12 @@ noteReview.post("/:book/:id/draft", requireEditor, async (c) => {
   if (note !== null && normalizeNoteBreaks(note).trim() === "") {
     return c.json({ error: "validation_failed", reason: "blank_note" }, 400);
   }
+  const live = await c.env.DB.prepare(
+    `SELECT 1 AS ok FROM tn_rows WHERE book = ?1 AND id = ?2 AND deleted_at IS NULL AND trashed_at IS NULL`,
+  )
+    .bind(book, id)
+    .first();
+  if (!live) return c.json({ error: "row_gone" }, 404);
 
   // Text identical to the AI rewrite is no draft at all.
   const clear = note === null || normalizeNoteBreaks(note) === normalizeNoteBreaks(review.ai_note);
@@ -373,6 +385,9 @@ const ResolveBody = z.object({
   status: z.enum(["approved", "edited", "kept", "pending"]),
   version: z.number().int().optional(),
   note: z.string().optional(),
+  // The draft_rev the client last saw: a draft saved since then means the
+  // reviewer is deciding on stale text.
+  draft_rev: z.number().int().nonnegative(),
 });
 
 noteReview.post("/:book/:id/resolve", requireEditor, async (c) => {
@@ -383,13 +398,13 @@ noteReview.post("/:book/:id/resolve", requireEditor, async (c) => {
   if (!parsed.success) {
     return c.json({ error: "validation_failed", issues: parsed.error.issues }, 400);
   }
-  const { status, version, note } = parsed.data;
+  const { status, version, note, draft_rev } = parsed.data;
 
   const review = await c.env.DB.prepare(
-    `SELECT status, ai_note FROM note_review WHERE book = ?1 AND id = ?2`,
+    `SELECT status, ai_note, master_note, draft_note FROM note_review WHERE book = ?1 AND id = ?2`,
   )
     .bind(book, id)
-    .first<{ status: string; ai_note: string }>();
+    .first<{ status: string; ai_note: string; master_note: string; draft_note: string | null }>();
   if (!review) return c.json({ error: "not_found" }, 404);
 
   const userId = currentUserId(c);
@@ -406,9 +421,9 @@ noteReview.post("/:book/:id/resolve", requireEditor, async (c) => {
     const res = await c.env.DB.prepare(
       `UPDATE note_review
           SET status = 'pending', resolved_by = NULL, resolved_at = NULL, resolved_version = NULL
-        WHERE book = ?1 AND id = ?2 AND status = 'kept'`,
+        WHERE book = ?1 AND id = ?2 AND status = 'kept' AND draft_rev = ?3`,
     )
-      .bind(book, id)
+      .bind(book, id, draft_rev)
       .run();
     if (!res.meta.changes) return conflict();
   } else if (status === "kept") {
@@ -421,17 +436,26 @@ noteReview.post("/:book/:id/resolve", requireEditor, async (c) => {
       .bind(book, id)
       .first<{ version: number; note: string | null }>();
     if (!tn) return c.json({ error: "row_gone" }, 404);
-    // If the AI text already landed (an approve whose resolve call was lost),
-    // "kept" would describe a row that does not hold the kept note.
-    if (normalizeNoteBreaks(tn.note ?? "") === normalizeNoteBreaks(review.ai_note)) {
+    // If the AI text (or the reviewer's saved draft) already landed (an
+    // approve whose resolve call was lost), "kept" would describe a row that
+    // does not hold the kept note.
+    const landed = normalizeNoteBreaks(tn.note ?? "");
+    if (
+      landed === normalizeNoteBreaks(review.ai_note) ||
+      (review.draft_note !== null && landed === normalizeNoteBreaks(review.draft_note))
+    ) {
       return c.json({ error: "already_applied" }, 409);
     }
+    // The EXISTS pins the tn row to the version just read: if it moved since,
+    // no decision is recorded against a note nobody looked at.
     const res = await c.env.DB.prepare(
       `UPDATE note_review
           SET status = 'kept', resolved_by = ?3, resolved_at = ?4, resolved_version = ?5
-        WHERE book = ?1 AND id = ?2 AND status = 'pending'`,
+        WHERE book = ?1 AND id = ?2 AND status = 'pending' AND draft_rev = ?6
+          AND EXISTS (SELECT 1 FROM tn_rows WHERE book = ?1 AND id = ?2 AND version = ?5
+                        AND deleted_at IS NULL AND trashed_at IS NULL)`,
     )
-      .bind(book, id, userId, now, tn.version)
+      .bind(book, id, userId, now, tn.version, draft_rev)
       .run();
     if (!res.meta.changes) return conflict();
   } else {
@@ -451,14 +475,23 @@ noteReview.post("/:book/:id/resolve", requireEditor, async (c) => {
     if (tn.version !== version || tn.note !== note) {
       return c.json({ error: "row_moved", current: { version: tn.version, note: tn.note } }, 409);
     }
-    // "approved" iff what landed is the AI text; any other text is an edit.
-    const recorded = normalizeNoteBreaks(note) === normalizeNoteBreaks(review.ai_note) ? "approved" : "edited";
+    // Text equal to master changed nothing: 'kept'. Otherwise "approved" iff
+    // what landed is the AI text; any other text is an edit.
+    const landed = normalizeNoteBreaks(note);
+    const recorded =
+      landed === normalizeNoteBreaks(review.master_note)
+        ? "kept"
+        : landed === normalizeNoteBreaks(review.ai_note)
+          ? "approved"
+          : "edited";
     const res = await c.env.DB.prepare(
       `UPDATE note_review
           SET status = ?3, resolved_by = ?4, resolved_at = ?5, resolved_version = ?6
-        WHERE book = ?1 AND id = ?2 AND status = ?7 AND ai_note = ?8`,
+        WHERE book = ?1 AND id = ?2 AND status = ?7 AND ai_note = ?8 AND draft_rev = ?9
+          AND EXISTS (SELECT 1 FROM tn_rows WHERE book = ?1 AND id = ?2 AND version = ?6
+                        AND deleted_at IS NULL AND trashed_at IS NULL)`,
     )
-      .bind(book, id, recorded, userId, now, version, review.status, review.ai_note)
+      .bind(book, id, recorded, userId, now, version, review.status, review.ai_note, draft_rev)
       .run();
     if (!res.meta.changes) return conflict();
   }
