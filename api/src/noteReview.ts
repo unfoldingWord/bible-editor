@@ -220,8 +220,11 @@ noteReview.post("/:book/import", requireAdmin, async (c) => {
     fetchDcsMasterTextVerified(c.env, "en_tn", path, branchSha),
     fetchDcsMasterTextVerified(c.env, "en_tn", path, baseSha),
   ]);
-  if (branchText.text == null) return c.json({ error: "fetch_failed", which: "branch" }, 502);
-  if (baseText.text == null) return c.json({ error: "fetch_failed", which: "base" }, 502);
+  // Both refs are pinned commit SHAs, so a verified body is complete. An
+  // unverified one could be truncated, and a short file would make the plan
+  // delete pending proposals for rows that are merely missing from it.
+  if (branchText.text == null || !branchText.verified) return c.json({ error: "fetch_failed", which: "branch" }, 502);
+  if (baseText.text == null || !baseText.verified) return c.json({ error: "fetch_failed", which: "base" }, 502);
 
   const branchTsv = parseTsv(branchText.text);
   const baseTsv = parseTsv(baseText.text);
@@ -270,7 +273,8 @@ noteReview.post("/:book/import", requireAdmin, async (c) => {
   );
   // resolved_by stays NULL: the reviewer who applied it is not known here.
   const markAppliedSql = c.env.DB.prepare(
-    `UPDATE note_review SET status = 'approved', resolved_at = ?3, resolved_version = ?4
+    `UPDATE note_review SET status = 'approved', resolved_at = ?3, resolved_version = ?4,
+            ai_note = ?5, base_note = ?6, source_branch = ?7, source_sha = ?8, base_sha = ?9
       WHERE book = ?1 AND id = ?2 AND status = 'pending'`,
   );
   const bindCand = (s: D1PreparedStatement, r: ReviewCandidate) =>
@@ -281,7 +285,7 @@ noteReview.post("/:book/import", requireAdmin, async (c) => {
     ...plan.inserts.map((r) => bindCand(insertSql, r)),
     ...plan.updates.map((r) => bindCand(updateSql, r)),
     ...plan.deletes.map((id) => deleteSql.bind(book, id)),
-    ...plan.markApplied.map((m) => markAppliedSql.bind(book, m.id, now, m.version)),
+    ...plan.markApplied.map((m) => markAppliedSql.bind(book, m.id, now, m.version, m.ai_note, m.base_note, branch, branchSha, baseSha)),
   ];
   for (let i = 0; i < stmts.length; i += WRITE_BATCH) {
     await c.env.DB.batch(stmts.slice(i, i + WRITE_BATCH));
@@ -294,6 +298,7 @@ noteReview.post("/:book/import", requireAdmin, async (c) => {
     baseSha,
     counts: plan.counts,
     otherColumnsChanged: plan.otherColumnsChanged.slice(0, 50),
+    otherColumnsChangedTotal: plan.otherColumnsChanged.length,
   });
 });
 
@@ -346,13 +351,14 @@ noteReview.post("/:book/:id/resolve", requireEditor, async (c) => {
       return review.status === "kept" ? c.json(await loadItem(c.env, book, id)) : c.json({ error: "already_applied" }, 409);
     }
     const tn = await c.env.DB.prepare(
-      `SELECT version, note FROM tn_rows WHERE book = ?1 AND id = ?2 AND deleted_at IS NULL`,
+      `SELECT version, note FROM tn_rows WHERE book = ?1 AND id = ?2 AND deleted_at IS NULL AND trashed_at IS NULL`,
     )
       .bind(book, id)
       .first<{ version: number; note: string | null }>();
+    if (!tn) return c.json({ error: "row_gone" }, 404);
     // If the AI text already landed (an approve whose resolve call was lost),
     // "kept" would describe a row that does not hold the kept note.
-    if (tn && normalizeNoteBreaks(tn.note ?? "") === normalizeNoteBreaks(review.ai_note)) {
+    if (normalizeNoteBreaks(tn.note ?? "") === normalizeNoteBreaks(review.ai_note)) {
       return c.json({ error: "already_applied" }, 409);
     }
     const res = await c.env.DB.prepare(
@@ -360,7 +366,7 @@ noteReview.post("/:book/:id/resolve", requireEditor, async (c) => {
           SET status = 'kept', resolved_by = ?3, resolved_at = ?4, resolved_version = ?5
         WHERE book = ?1 AND id = ?2 AND status = 'pending'`,
     )
-      .bind(book, id, userId, now, tn?.version ?? null)
+      .bind(book, id, userId, now, tn.version)
       .run();
     if (!res.meta.changes) return conflict();
   } else {
@@ -369,7 +375,7 @@ noteReview.post("/:book/:id/resolve", requireEditor, async (c) => {
     }
     if (review.status !== "pending" && review.status !== "kept") return conflict();
     const tn = await c.env.DB.prepare(
-      `SELECT version, note FROM tn_rows WHERE book = ?1 AND id = ?2 AND deleted_at IS NULL`,
+      `SELECT version, note FROM tn_rows WHERE book = ?1 AND id = ?2 AND deleted_at IS NULL AND trashed_at IS NULL`,
     )
       .bind(book, id)
       .first<{ version: number; note: string | null }>();
@@ -387,9 +393,9 @@ noteReview.post("/:book/:id/resolve", requireEditor, async (c) => {
     const res = await c.env.DB.prepare(
       `UPDATE note_review
           SET status = ?3, resolved_by = ?4, resolved_at = ?5, resolved_version = ?6
-        WHERE book = ?1 AND id = ?2 AND status = ?7`,
+        WHERE book = ?1 AND id = ?2 AND status = ?7 AND ai_note = ?8`,
     )
-      .bind(book, id, recorded, userId, now, version, review.status)
+      .bind(book, id, recorded, userId, now, version, review.status, review.ai_note)
       .run();
     if (!res.meta.changes) return conflict();
   }

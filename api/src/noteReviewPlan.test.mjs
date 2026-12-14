@@ -122,7 +122,7 @@ const plan = (o) => planNoteReviewImport({ branchRows: [], baseRows: [], editorR
     editorRows: [ed("aaaa", "new", { version: 4 })],
     existing: [{ id: "aaaa", status: "pending" }],
   });
-  assert(p.deletes.length === 0 && p.markApplied.length === 1 && p.markApplied[0].version === 4
+  assert(p.deletes.length === 0 && p.markApplied.length === 1 && p.markApplied[0].version === 4 && p.markApplied[0].ai_note === "new"
     && p.counts.markedApplied === 1, "pending row already applied is marked approved, not deleted");
 }
 

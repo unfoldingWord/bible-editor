@@ -58,7 +58,7 @@ export interface NoteReviewPlan {
   deletes: string[];
   /** Pending rows whose AI text is already in tn_rows (an approve whose
    *  resolve call was lost): recorded as approved, never deleted. */
-  markApplied: Array<{ id: string; version: number }>;
+  markApplied: Array<ReviewCandidate & { version: number }>;
   counts: PlanCounts;
   otherColumnsChanged: string[];
 }
@@ -102,7 +102,7 @@ export function planNoteReviewImport(input: {
   const otherColumnsChanged: string[] = [];
   const candidates = new Map<string, ReviewCandidate>();
   const branchIds = new Set<string>();
-  const applied = new Map<string, number>();
+  const applied = new Map<string, ReviewCandidate & { version: number }>();
 
   for (const b of input.branchRows) {
     if (!b.ID) continue;
@@ -138,7 +138,15 @@ export function planNoteReviewImport(input: {
     }
     if (normalizeNoteBreaks(editor.note ?? "") === normalizeNoteBreaks(aiNote)) {
       counts.alreadyApplied++;
-      applied.set(id, editor.version);
+      applied.set(id, {
+        id,
+        chapter: editor.chapter,
+        verse: editor.verse,
+        ref_raw: editor.ref_raw,
+        base_note: baseNote,
+        ai_note: aiNote,
+        version: editor.version,
+      });
       continue;
     }
     // A person changed this note after the AI copied it. Still a proposal (the
@@ -177,12 +185,14 @@ export function planNoteReviewImport(input: {
   // A pending proposal that is no longer a candidate (the AI changed its mind,
   // or the note was applied another way) goes away. Resolved rows stay.
   const deletes: string[] = [];
-  const markApplied: Array<{ id: string; version: number }> = [];
+  const markApplied: Array<ReviewCandidate & { version: number }> = [];
   for (const e of input.existing) {
     if (e.status !== "pending" || candidates.has(e.id)) continue;
-    const version = applied.get(e.id);
-    if (version !== undefined) {
-      markApplied.push({ id: e.id, version });
+    const hit = applied.get(e.id);
+    if (hit !== undefined) {
+      // Carries the branch's AI text too: what landed is this text, which may
+      // differ from the ai_note an earlier import stored.
+      markApplied.push(hit);
       counts.markedApplied++;
     } else {
       deletes.push(e.id);
