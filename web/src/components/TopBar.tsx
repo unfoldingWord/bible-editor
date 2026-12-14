@@ -26,6 +26,7 @@ import NavigateNextIcon from "@mui/icons-material/NavigateNext";
 import ArrowForwardIcon from "@mui/icons-material/ArrowForward";
 import MenuOpenIcon from "@mui/icons-material/MenuOpen";
 import MenuIcon from "@mui/icons-material/Menu";
+import RateReviewIcon from "@mui/icons-material/RateReview";
 import Brightness4Icon from "@mui/icons-material/Brightness4";
 import Brightness7Icon from "@mui/icons-material/Brightness7";
 import CloudDownloadIcon from "@mui/icons-material/CloudDownload";
@@ -209,6 +210,7 @@ const COLLAPSE_ORDER = [
   "totals",
   "logos",
   "version",
+  "review",
   "admin",
   "dark",
   "logout",
@@ -366,6 +368,20 @@ export function TopBar({
     ) : null,
     logos: logosSyncToggle ?? null,
     version: <VersionIndicator onRequestReload={onRequestReload} />,
+    review: (
+      <Tooltip title="Review AI note rewrites">
+        <IconButton
+          size="small"
+          onClick={() => {
+            setMoreOpen(false);
+            window.location.hash = `#/review/${book}/${chapter}`;
+          }}
+          aria-label="Review AI note rewrites"
+        >
+          <RateReviewIcon fontSize="small" />
+        </IconButton>
+      </Tooltip>
+    ),
     admin:
       isAdmin || bookLocksButton ? (
         <>
@@ -744,6 +760,7 @@ export function TopBar({
       <Divider orientation="vertical" flexItem sx={{ my: 0.5 }} />
       {pipelineMenu}
       {pipelineStatus}
+      {inBar("review")}
       {inBar("admin")}
       {inBar("logout")}
       {collapsed.size > 0 && (

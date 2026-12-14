@@ -28,6 +28,10 @@ const AdminPanel = lazy(() =>
   import("./components/AdminPanel").then((m) => ({ default: m.AdminPanel })),
 );
 
+const NoteReviewScreen = lazy(() =>
+  import("./components/noteReview/NoteReviewScreen").then((m) => ({ default: m.NoteReviewScreen })),
+);
+
 // OBA (Obadiah) is the shortest book in the canon — one chapter, 21 verses.
 // Loads faster than ZEC on a cold cache and keeps the default landing page
 // snappy. Bookmarks / direct links still win because parseHash only falls
@@ -492,6 +496,30 @@ export function App() {
         }
       >
         <AdminPanel onClose={backToApp} />
+      </Suspense>
+    );
+  }
+
+  // #/review/BOOK/CH is the note review screen (AI note rewrites): a separate
+  // full-page view like admin. Any signed-in user may open it; viewers see it
+  // read-only (the screen checks isViewerReadOnly itself).
+  if (loc.review) {
+    return (
+      <Suspense
+        fallback={
+          <Stack alignItems="center" justifyContent="center" sx={{ height: "100vh" }} spacing={2}>
+            <CircularProgress />
+          </Stack>
+        }
+      >
+        <NoteReviewScreen
+          book={loc.book}
+          chapter={loc.chapter}
+          onNavigate={(b, c) => {
+            location.hash = `#/review/${b}/${c}`;
+          }}
+          onExit={() => navigate(loc.book, loc.chapter, 1)}
+        />
       </Suspense>
     );
   }
