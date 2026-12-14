@@ -160,12 +160,15 @@ Highlights that bite repeatedly:
   run's own `adopt_conflict` may reactivate a resolved flag. Structure paths honor the lock since #999
   (#949); tn/tq/twl follow it since #950 (PR #1091).
 
-- **On a locked book the TSV ancestor advances through the sync's own writes; the verse ancestor cannot (#1090).**
+- **The TSV ancestor advances through the sync's own writes on every book; the verse ancestor cannot (#1090, #1536).**
   Every tn/tq/twl edit_log row with `source = 'dcs_reimport'` carries master's own value for each content field it
-  names (adoptions log only `merge.writeFields`, overwrites/creates log master's row), so right after it D1 and
-  Door43 agreed on that field: a valid ancestor. `reconstructTsvBases(..., bookLocked)` overlays those writes past
-  the frozen boundary, so a second Door43 edit to an already-adopted note adopts cleanly instead of flagging
-  "merged over your app-side change". The same trick is unsafe for verses: the source-attr reconcile writes
+  names (adoptions log `merge.writeFields` plus master's occurrence and the tags/whitespace merge, all master's
+  values; overwrites/creates/the locked mirror log master's row; a D1-kept conflict logs only review fields), so
+  right after it D1 and Door43 agreed on that field: a valid ancestor. `reconstructTsvBases` overlays those writes
+  past the boundary, so a second Door43 edit to an already-adopted note adopts cleanly instead of flagging "merged
+  over a different change saved in the app". #1090 did this for locked books only (frozen boundary); #1536 found
+  the same false flag on unlocked JER, where two manual pulls landed between exports, so it now applies to all
+  books. The overlay rides the bounded read (one query returns both sides), so it costs no extra subrequest. The same trick is unsafe for verses: the source-attr reconcile writes
   `dcs_reimport` rows over a translator's wording (`verseMerge.ts` step 3b comment), so verse step 3b keeps the
   false flag by design. A row whose LATEST edit is an AI apply never reaches the TSV merge at all (it is AI-only,
   overwritten via `update_ai`).

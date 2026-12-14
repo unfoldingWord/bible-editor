@@ -2383,10 +2383,11 @@ export async function applyTsvRows(
     const bases =
       masterConfirmedAt != null
         ? await reconstructTsvBases(
+            // The sync's own writes above the boundary advance the content
+            // ancestor on every book (#1090 locked, #1536 unlocked): a lock
+            // freezes the boundary, and two Door43 pulls with no export
+            // between them leave it just as still.
             env, book, kind, editedCandidates.map((c) => c.row.id), masterConfirmedAt, masterEditId,
-            // #1090: while locked the boundary is frozen, so the sync's own
-            // later writes advance the content ancestor.
-            bookLocked,
             // #1461: a version the surviving history cannot reach is a gap.
             new Map(editedCandidates.map((c) => [c.row.id, Number(c.cur.version)])),
           )
@@ -3890,7 +3891,10 @@ function sweptHistoryCut(
 // before this change; the conditional read here adds to that worst case. Left as
 // a follow-up: hoist ancestor reconstruction to the book level (collect all
 // edited-candidate ids across chapters, one batched read) so the full-book paths
-// pay a fixed, not per-chapter, cost.
+// pay a fixed, not per-chapter, cost. The sync-write overlay (#1090, #1536)
+// rides that same read, which also returns the entries above the boundary but
+// only the sync's own ('dcs_reimport') writes, so it adds no subrequest on any
+// book: a locked book now makes one read per batch here, not two.
 async function reconstructTsvBases(
   env: Env,
   book: string,
@@ -3898,7 +3902,6 @@ async function reconstructTsvBases(
   ids: string[],
   cutoff: number,
   boundaryId: number | null,
-  advanceThroughSyncWrites = false,
   rowVersions: ReadonlyMap<string, number> = new Map(),
 ): Promise<Map<string, TsvBaseRecord>> {
   const out = new Map<string, TsvBaseRecord>();
@@ -3906,28 +3909,53 @@ async function reconstructTsvBases(
   // edit_log ids of entriesById's entries, index for index, so a swept-history
   // cut (#1461, below) can drop the entries before a gap.
   const entryLogIds = new Map<string, number[]>();
+  // The row's content entries ABOVE the boundary, with their edit_log source,
+  // for the sync-write overlay below (#1090, #1536). Same read as the bounded
+  // entries: one query returns the bounded entries plus the sync's writes above
+  // the boundary, and the split happens here, so the overlay costs no extra
+  // subrequest.
+  const postBoundaryById = new Map<string, TsvEditLogEntry[]>();
   // P1.3: cut at the precise id boundary when we have one, else the timestamp.
-  // Either way ?3 carries the single bound value; only the column/operator swaps.
+  // The two predicates below are exact complements of the old SQL clauses
+  // (`id <= ?` / `created_at < ?` and `id > ?` / `created_at >= ?`); an entry
+  // with no readable created_at matched neither in SQL and matches neither here.
   const boundaryClause = boundaryId != null ? `id <= ?3` : `created_at < ?3`;
   const boundaryBind = boundaryId != null ? boundaryId : cutoff;
+  const isBounded = (r: { id: number; created_at: number | null }): boolean | null => {
+    if (boundaryId != null) return r.id <= boundaryId;
+    if (typeof r.created_at !== "number" || !Number.isFinite(r.created_at)) return null;
+    return r.created_at < cutoff;
+  };
   for (let i = 0; i < ids.length; i += WRITE_BATCH) {
     const slice = ids.slice(i, i + WRITE_BATCH);
     // ?1 book, ?2 kind, ?3 boundary (id or created_at), ids from ?4. Ordered by
     // (row_key, id) so each group folds oldest→newest. `id` is monotonic per row,
     // so it is a valid chronological tiebreak within a row_key even at identical
-    // created_at.
+    // created_at. Above the boundary only the sync's own writes come back: the
+    // overlay reads nothing else, and an unswept tn row's app/AI history can be
+    // long.
     const inClause = slice.map((_, j) => `?${j + 4}`).join(", ");
     const rs = await env.DB.prepare(
-      `SELECT row_key, id, action, payload_json, book FROM edit_log
+      `SELECT row_key, id, created_at, action, payload_json, book, source FROM edit_log
         WHERE kind = ?2 AND (book = ?1 OR book IS NULL)
           AND action IN (${TSV_ANCESTOR_ACTIONS_SQL})
-          AND ${boundaryClause}
+          AND (${boundaryClause} OR source = '${REIMPORT_SOURCE}')
           AND row_key IN (${inClause})
         ORDER BY row_key ASC, id ASC`,
     )
       .bind(book, kind, boundaryBind, ...slice)
-      .all<{ row_key: string; id: number; action: string; payload_json: string | null; book: string | null }>();
+      .all<{
+        row_key: string;
+        id: number;
+        created_at: number | null;
+        action: string;
+        payload_json: string | null;
+        book: string | null;
+        source: string | null;
+      }>();
     for (const r of rs.results) {
+      const bounded = isBounded(r);
+      if (bounded == null) continue;
       let payload: Record<string, unknown> | null = null;
       if (r.payload_json) {
         try {
@@ -3936,6 +3964,12 @@ async function reconstructTsvBases(
         } catch {
           /* unparseable payload — treat as no content for this entry */
         }
+      }
+      if (!bounded) {
+        const above = postBoundaryById.get(r.row_key) ?? [];
+        above.push({ action: r.action, payload, bookKnown: r.book != null, source: r.source });
+        postBoundaryById.set(r.row_key, above);
+        continue;
       }
       const list = entriesById.get(r.row_key) ?? [];
       list.push({ action: r.action, payload, bookKnown: r.book != null });
@@ -4159,48 +4193,16 @@ async function reconstructTsvBases(
       entriesById.set(id, entries.filter((_, k) => logIds[k] >= cut));
     }
   }
-  // LOCKED BOOK: ADVANCE THROUGH THE SYNC'S OWN WRITES (#1090). Only when the
-  // caller says the book is locked, so an unlocked book's ancestor is exactly
-  // the bounded fold above, as before. The entries ABOVE the boundary (the
-  // bounded read's exact complement) are read once per WRITE_BATCH ids, with
-  // their edit_log source; advanceTsvBaseThroughSyncWrites (tsvMerge.ts)
-  // overlays only the sync's ('dcs_reimport') writes onto the content
-  // ancestor. Not applied to a provisional row (#653): its base already sits
-  // above the boundary and may only exonerate, a rule this does not revisit.
-  // Not applied to the reference ancestor either, which keeps bounded entries
-  // only, for the reason the fallback block above gives.
-  const postBoundaryById = new Map<string, TsvEditLogEntry[]>();
-  if (advanceThroughSyncWrites) {
-    const aboveClause = boundaryId != null ? `id > ?3` : `created_at >= ?3`;
-    for (let i = 0; i < ids.length; i += WRITE_BATCH) {
-      const slice = ids.slice(i, i + WRITE_BATCH);
-      const inClause = slice.map((_, j) => `?${j + 4}`).join(", ");
-      const rs = await env.DB.prepare(
-        `SELECT row_key, action, payload_json, book, source FROM edit_log
-          WHERE kind = ?2 AND (book = ?1 OR book IS NULL)
-            AND action IN (${TSV_ANCESTOR_ACTIONS_SQL})
-            AND ${aboveClause}
-            AND row_key IN (${inClause})
-          ORDER BY row_key ASC, id ASC`,
-      )
-        .bind(book, kind, boundaryBind, ...slice)
-        .all<{ row_key: string; action: string; payload_json: string | null; book: string | null; source: string | null }>();
-      for (const r of rs.results) {
-        let payload: Record<string, unknown> | null = null;
-        if (r.payload_json) {
-          try {
-            const p = JSON.parse(r.payload_json);
-            if (p && typeof p === "object" && !Array.isArray(p)) payload = p as Record<string, unknown>;
-          } catch {
-            /* unparseable payload — treat as no content for this entry */
-          }
-        }
-        const list = postBoundaryById.get(r.row_key) ?? [];
-        list.push({ action: r.action, payload, bookKnown: r.book != null, source: r.source });
-        postBoundaryById.set(r.row_key, list);
-      }
-    }
-  }
+  // ADVANCE THROUGH THE SYNC'S OWN WRITES (#1090 locked books; #1536 all
+  // books). The boundary moves only when an export confirms master, so any
+  // Door43 pull between two exports (a locked book's every night, or a manual
+  // "Pull from Door43" on an unlocked one) leaves the sync's earlier writes
+  // above it. advanceTsvBaseThroughSyncWrites (tsvMerge.ts) overlays only those
+  // ('dcs_reimport') writes from postBoundaryById onto the content ancestor.
+  // Not applied to a provisional row (#653): its base already sits above the
+  // boundary and may only exonerate, a rule this does not revisit. Not applied
+  // to the reference ancestor either, which keeps bounded entries only, for the
+  // reason the fallback block above gives.
   for (const id of ids) {
     const entries = entriesById.get(id) ?? [];
     const provisional = provisionalIds.has(id);
@@ -4215,10 +4217,7 @@ async function reconstructTsvBases(
     // a field leaves that field absent, which computeTsvMerge reads as
     // unattributable (no_base) for that field alone.
     out.set(id, {
-      content:
-        advanceThroughSyncWrites && !provisional
-          ? advanceTsvBaseThroughSyncWrites(kind, content, postBoundaryById.get(id) ?? [])
-          : content,
+      content: provisional ? content : advanceTsvBaseThroughSyncWrites(kind, content, postBoundaryById.get(id) ?? []),
       ref: provisional ? null : foldTsvRefBase(entries),
       provisional,
     });
