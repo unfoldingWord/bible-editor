@@ -1,0 +1,147 @@
+// Unit tests for the note-review import planner (noteReviewPlan.ts).
+// Run from api/: node --experimental-strip-types --no-warnings src/noteReviewPlan.test.mjs
+import { planNoteReviewImport, deriveMergeBase } from "./noteReviewPlan.ts";
+
+let failed = 0;
+function assert(cond, msg) {
+  if (!cond) {
+    console.error(`FAIL: ${msg}`);
+    failed++;
+  } else {
+    console.log(`  ok: ${msg}`);
+  }
+}
+
+const tsv = (id, note, over = {}) => ({
+  Reference: "1:1", ID: id, Tags: "", SupportReference: "", Quote: "", Occurrence: "1", Note: note, ...over,
+});
+const ed = (id, note, over = {}) => ({
+  id, chapter: 1, verse: 1, ref_raw: "1:1", note, deleted_at: null, trashed_at: null, ...over,
+});
+const plan = (o) => planNoteReviewImport({ branchRows: [], baseRows: [], editorRows: [], existing: [], ...o });
+
+// Key safety rule: AI did not change the note, editor note differs (a human
+// edited it after the branch was cut) -> never a proposal.
+{
+  const p = plan({
+    branchRows: [tsv("aaaa", "orig")],
+    baseRows: [tsv("aaaa", "orig")],
+    editorRows: [ed("aaaa", "human edit later")],
+  });
+  assert(p.inserts.length === 0 && p.counts.unchanged === 1, "AI-unchanged note skipped even when editor note differs");
+}
+
+// Rewritten note becomes a candidate, with editor row's position fields.
+{
+  const p = plan({
+    branchRows: [tsv("aaaa", "new")],
+    baseRows: [tsv("aaaa", "orig")],
+    editorRows: [ed("aaaa", "orig", { chapter: 3, verse: 7, ref_raw: "3:7" })],
+  });
+  assert(p.inserts.length === 1 && p.counts.created === 1, "rewritten note becomes an insert");
+  const i = p.inserts[0];
+  assert(i.base_note === "orig" && i.ai_note === "new" && i.chapter === 3 && i.verse === 7 && i.ref_raw === "3:7",
+    "candidate carries base/ai notes and the editor row's ref");
+}
+
+// Blank branch note.
+{
+  const p = plan({
+    branchRows: [tsv("aaaa", " \\n ")],
+    baseRows: [tsv("aaaa", "orig")],
+    editorRows: [ed("aaaa", "orig")],
+  });
+  assert(p.inserts.length === 0 && p.counts.blankOnBranch === 1, "blank branch note skipped and counted");
+}
+
+// Missing / deleted / trashed editor rows.
+{
+  const p = plan({
+    branchRows: [tsv("aaaa", "n1"), tsv("bbbb", "n2"), tsv("cccc", "n3")],
+    baseRows: [tsv("aaaa", "o"), tsv("bbbb", "o"), tsv("cccc", "o")],
+    editorRows: [ed("bbbb", "o", { deleted_at: 5 }), ed("cccc", "o", { trashed_at: 5 })],
+  });
+  assert(p.inserts.length === 0 && p.counts.missingInEditor === 3, "missing, deleted and trashed editor rows skipped");
+}
+
+// alreadyApplied: literal \n in TSV vs real newline in D1.
+{
+  const p = plan({
+    branchRows: [tsv("aaaa", "line one\\nline two")],
+    baseRows: [tsv("aaaa", "old")],
+    editorRows: [ed("aaaa", "line one\nline two")],
+  });
+  assert(p.inserts.length === 0 && p.counts.alreadyApplied === 1, "alreadyApplied matches literal \\n against real newline");
+  const q = plan({
+    branchRows: [tsv("aaaa", "x")],
+    baseRows: [tsv("aaaa", "old")],
+    editorRows: [ed("aaaa", "x")],
+  });
+  assert(q.counts.alreadyApplied === 1, "alreadyApplied on identical text");
+}
+
+// Existing rows.
+{
+  const p = plan({
+    branchRows: [tsv("aaaa", "n1"), tsv("bbbb", "n2")],
+    baseRows: [tsv("aaaa", "o"), tsv("bbbb", "o")],
+    editorRows: [ed("aaaa", "o"), ed("bbbb", "o")],
+    existing: [{ id: "aaaa", status: "approved" }, { id: "bbbb", status: "pending" }],
+  });
+  assert(p.inserts.length === 0 && p.updates.length === 1 && p.updates[0].id === "bbbb", "existing pending is refreshed");
+  assert(p.counts.alreadyResolved === 1 && p.counts.refreshed === 1, "existing non-pending untouched and counted");
+  assert(!p.updates.some((u) => u.id === "aaaa") && !p.deletes.includes("aaaa"), "non-pending row has no write");
+}
+{
+  const p = plan({
+    branchRows: [tsv("aaaa", "o")],
+    baseRows: [tsv("aaaa", "o")],
+    editorRows: [ed("aaaa", "o")],
+    existing: [{ id: "aaaa", status: "pending" }, { id: "bbbb", status: "kept" }, { id: "cccc", status: "edited" }],
+  });
+  assert(p.deletes.length === 1 && p.deletes[0] === "aaaa" && p.counts.removed === 1, "stale pending deleted; resolved rows never deleted");
+}
+
+// otherColumnsChanged.
+{
+  const p = plan({
+    branchRows: [tsv("aaaa", "n", { Quote: "changed" }), tsv("bbbb", "n")],
+    baseRows: [tsv("aaaa", "o"), tsv("bbbb", "o")],
+    editorRows: [ed("aaaa", "o"), ed("bbbb", "o")],
+  });
+  assert(p.otherColumnsChanged.length === 1 && p.otherColumnsChanged[0] === "aaaa", "otherColumnsChanged lists the row");
+  assert(p.inserts.length === 2, "otherColumnsChanged row is still a proposal");
+}
+
+// addedOnBranch / removedOnBranch.
+{
+  const p = plan({
+    branchRows: [tsv("aaaa", "n"), tsv("zzzz", "brand new")],
+    baseRows: [tsv("aaaa", "o"), tsv("gone", "o")],
+    editorRows: [ed("aaaa", "o")],
+  });
+  assert(p.counts.addedOnBranch === 1 && p.counts.removedOnBranch === 1 && p.counts.branchRows === 2,
+    "addedOnBranch / removedOnBranch / branchRows counts");
+  assert(p.inserts.length === 1 && p.inserts[0].id === "aaaa", "added row is not a proposal");
+}
+
+// deriveMergeBase.
+{
+  const r = deriveMergeBase([{ sha: "c2", parents: [{ sha: "c1" }] }, { sha: "c1", parents: [{ sha: "base" }] }], 2);
+  assert(r.sha === "base", "single parent outside the list is the merge base");
+  const m = deriveMergeBase([
+    { sha: "m", parents: [{ sha: "c1" }, { sha: "other" }] },
+    { sha: "c1", parents: [{ sha: "base" }] },
+  ], 2);
+  assert(m.error === "ambiguous", "merge commit with two outside parents is ambiguous");
+  const t = deriveMergeBase([{ sha: "c1", parents: [{ sha: "base" }] }], 5);
+  assert(t.error === "ambiguous", "truncated list is ambiguous");
+  const z = deriveMergeBase([], 0);
+  assert(z.error === "no_changes", "zero commits is no_changes");
+}
+
+if (failed) {
+  console.error(`\n${failed} failure(s)`);
+  process.exit(1);
+}
+console.log("\nall ok");

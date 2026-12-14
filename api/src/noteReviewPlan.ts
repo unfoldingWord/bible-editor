@@ -1,0 +1,205 @@
+// Pure planning for the note-review import (no Env, no DB, so it unit-tests
+// without a database). The route in noteReview.ts reads the two TSVs and D1,
+// calls planNoteReviewImport, and applies the result to note_review only.
+//
+// The key safety rule: a note becomes a proposal only if the AI branch's Note
+// differs from the Note at the branch's merge base. Comparing branch to
+// master or to Bible Editor instead would turn every later human edit into a
+// fake "AI rewrite" that an approval could then overwrite.
+
+import { coerceRowId } from "./rowId.ts";
+
+export type TsvRow = Record<string, string>;
+
+export interface EditorRow {
+  id: string;
+  chapter: number;
+  verse: number;
+  ref_raw: string;
+  note: string | null;
+  deleted_at: number | null;
+  trashed_at: number | null;
+}
+
+export interface ExistingReview {
+  id: string;
+  status: string;
+}
+
+export interface ReviewCandidate {
+  id: string;
+  chapter: number;
+  verse: number;
+  ref_raw: string;
+  base_note: string;
+  ai_note: string;
+}
+
+export interface PlanCounts {
+  branchRows: number;
+  unchanged: number;
+  created: number;
+  refreshed: number;
+  removed: number;
+  alreadyResolved: number;
+  alreadyApplied: number;
+  missingInEditor: number;
+  blankOnBranch: number;
+  addedOnBranch: number;
+  removedOnBranch: number;
+}
+
+export interface NoteReviewPlan {
+  inserts: ReviewCandidate[];
+  updates: ReviewCandidate[];
+  deletes: string[];
+  counts: PlanCounts;
+  otherColumnsChanged: string[];
+}
+
+// TSV cells hold a literal two-character `\n`; notes a person edited in the
+// editor hold real newlines. Compare on one form.
+export function normalizeNoteBreaks(s: string): string {
+  return s.replace(/\r\n/g, "\n").replace(/\\n/g, "\n");
+}
+
+const OTHER_COLUMNS = ["Reference", "SupportReference", "Quote", "Occurrence"] as const;
+
+export function planNoteReviewImport(input: {
+  branchRows: TsvRow[];
+  baseRows: TsvRow[];
+  editorRows: EditorRow[];
+  existing: ExistingReview[];
+}): NoteReviewPlan {
+  const baseById = new Map<string, TsvRow>();
+  for (const r of input.baseRows) {
+    if (r.ID) baseById.set(coerceRowId(r.ID), r);
+  }
+  const editorById = new Map(input.editorRows.map((r) => [r.id, r]));
+  const existingById = new Map(input.existing.map((r) => [r.id, r.status]));
+
+  const counts: PlanCounts = {
+    branchRows: input.branchRows.length,
+    unchanged: 0,
+    created: 0,
+    refreshed: 0,
+    removed: 0,
+    alreadyResolved: 0,
+    alreadyApplied: 0,
+    missingInEditor: 0,
+    blankOnBranch: 0,
+    addedOnBranch: 0,
+    removedOnBranch: 0,
+  };
+  const otherColumnsChanged: string[] = [];
+  const candidates = new Map<string, ReviewCandidate>();
+  const branchIds = new Set<string>();
+
+  for (const b of input.branchRows) {
+    if (!b.ID) continue;
+    const id = coerceRowId(b.ID);
+    branchIds.add(id);
+
+    const base = baseById.get(id);
+    if (!base) {
+      counts.addedOnBranch++;
+      continue;
+    }
+    const aiNote = b.Note ?? "";
+    const baseNote = base.Note ?? "";
+    if (aiNote === baseNote) {
+      counts.unchanged++;
+      continue;
+    }
+    // The apply PATCH rejects a blank note (422), so a blank rewrite is not
+    // reviewable.
+    if (aiNote.replace(/\\n/g, "\n").trim() === "") {
+      counts.blankOnBranch++;
+      continue;
+    }
+    // Only the Note is reviewed; the other columns are flagged so an admin can
+    // see the AI touched more than it should have.
+    if (OTHER_COLUMNS.some((col) => (b[col] ?? "") !== (base[col] ?? ""))) {
+      otherColumnsChanged.push(id);
+    }
+    const editor = editorById.get(id);
+    if (!editor || editor.deleted_at != null || editor.trashed_at != null) {
+      counts.missingInEditor++;
+      continue;
+    }
+    if (normalizeNoteBreaks(editor.note ?? "") === normalizeNoteBreaks(aiNote)) {
+      counts.alreadyApplied++;
+      continue;
+    }
+    candidates.set(id, {
+      id,
+      chapter: editor.chapter,
+      verse: editor.verse,
+      ref_raw: editor.ref_raw,
+      base_note: baseNote,
+      ai_note: aiNote,
+    });
+  }
+
+  for (const id of baseById.keys()) {
+    if (!branchIds.has(id)) counts.removedOnBranch++;
+  }
+
+  const inserts: ReviewCandidate[] = [];
+  const updates: ReviewCandidate[] = [];
+  for (const cand of candidates.values()) {
+    const status = existingById.get(cand.id);
+    if (status === undefined) {
+      inserts.push(cand);
+      counts.created++;
+    } else if (status === "pending") {
+      updates.push(cand);
+      counts.refreshed++;
+    } else {
+      counts.alreadyResolved++;
+    }
+  }
+
+  // A pending proposal that is no longer a candidate (the AI changed its mind,
+  // or the note was applied another way) goes away. Resolved rows stay.
+  const deletes: string[] = [];
+  for (const e of input.existing) {
+    if (e.status === "pending" && !candidates.has(e.id)) {
+      deletes.push(e.id);
+      counts.removed++;
+    }
+  }
+
+  return { inserts, updates, deletes, counts, otherColumnsChanged };
+}
+
+export interface CompareCommit {
+  sha: string;
+  parents?: Array<{ sha: string }>;
+}
+
+export type MergeBaseResult =
+  | { sha: string }
+  | { error: "no_changes" | "ambiguous" };
+
+// Gitea's compare endpoint has no merge_base field, so derive it: the branch's
+// own commits are the list; their parents that are not in the list are where
+// the branch left master. Exactly one such parent (and a complete list) means
+// a plain branch; anything else (merge commits, truncated list) is not safe
+// to guess, so the admin passes `base` explicitly.
+export function deriveMergeBase(
+  commits: CompareCommit[],
+  totalCommits: number,
+): MergeBaseResult {
+  if (totalCommits === 0) return { error: "no_changes" };
+  if (commits.length !== totalCommits) return { error: "ambiguous" };
+  const inList = new Set(commits.map((c) => c.sha));
+  const outside = new Set<string>();
+  for (const c of commits) {
+    for (const p of c.parents ?? []) {
+      if (!inList.has(p.sha)) outside.add(p.sha);
+    }
+  }
+  if (outside.size !== 1) return { error: "ambiguous" };
+  return { sha: [...outside][0] };
+}
