@@ -3,9 +3,10 @@
 //   GET  /api/note-review/books               per-book progress
 //   GET  /api/note-review/:book?chapter=N     chapter list (+ items for one chapter)
 //   POST /api/note-review/:book/import        admin: read an en_tn branch, store proposals
+//   POST /api/note-review/:book/:id/draft    editor: save (or clear) an edit without approving
 //   POST /api/note-review/:book/:id/resolve   editor: record a decision
 //
-// Never writes tn_rows. AI text enters tn_rows only when a person approves it,
+// Never writes tn_rows (a saved draft lives on note_review only). AI text enters tn_rows only when a person approves it,
 // through the normal PATCH /api/rows/tn/:id; resolve afterwards just records
 // that decision and checks it matches what landed. The Door43 branch is only
 // read. Planning lives in noteReviewPlan.ts so it tests without a database.
@@ -42,6 +43,11 @@ interface ItemRow {
   ref_raw: string;
   base_note: string;
   ai_note: string;
+  master_note: string;
+  draft_note: string | null;
+  draft_rev: number;
+  draft_at: string | null;
+  draft_by_username: string | null;
   status: string;
   resolved_by_username: string | null;
   resolved_at: number | null;
@@ -56,6 +62,8 @@ interface ItemRow {
 
 const ITEM_SELECT = `
   SELECT nr.id, nr.chapter, nr.verse, nr.ref_raw, nr.base_note, nr.ai_note, nr.status,
+         nr.master_note, nr.draft_note, nr.draft_rev, nr.draft_at,
+         du.dcs_username AS draft_by_username,
          u.dcs_username AS resolved_by_username, nr.resolved_at, nr.resolved_version,
          nr.source_branch, nr.source_sha, nr.imported_at,
          t.note AS current_note, t.version AS current_version,
@@ -63,7 +71,8 @@ const ITEM_SELECT = `
               THEN 1 ELSE 0 END AS row_gone
     FROM note_review nr
     LEFT JOIN tn_rows t ON t.book = nr.book AND t.id = nr.id
-    LEFT JOIN users u ON u.id = nr.resolved_by`;
+    LEFT JOIN users u ON u.id = nr.resolved_by
+    LEFT JOIN users du ON du.id = nr.draft_by`;
 const ITEM_ORDER = `ORDER BY nr.verse, t.sort_order IS NULL, t.sort_order, nr.id`;
 
 function toItem(r: ItemRow) {
@@ -240,24 +249,24 @@ noteReview.post("/:book/import", requireAdmin, async (c) => {
     )
       .bind(book)
       .all<EditorRow>(),
-    c.env.DB.prepare(`SELECT id, status FROM note_review WHERE book = ?1`)
+    c.env.DB.prepare(`SELECT id, status, draft_note IS NOT NULL AS hasDraft FROM note_review WHERE book = ?1`)
       .bind(book)
-      .all<ExistingReview>(),
+      .all<{ id: string; status: string; hasDraft: number }>(),
   ]);
 
   const plan = planNoteReviewImport({
     branchRows: branchTsv.rows,
     baseRows: baseTsv.rows,
     editorRows: editorRs.results ?? [],
-    existing: existingRs.results ?? [],
+    existing: (existingRs.results ?? []).map((r): ExistingReview => ({ id: r.id, status: r.status, hasDraft: r.hasDraft === 1 })),
   });
 
   const now = Math.floor(Date.now() / 1000);
   const insertSql = c.env.DB.prepare(
     `INSERT INTO note_review
        (book, id, chapter, verse, ref_raw, base_note, ai_note,
-        source_branch, source_sha, base_sha, status, imported_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending', ?11)
+        source_branch, source_sha, base_sha, status, imported_at, master_note)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending', ?11, ?12)
      ON CONFLICT (book, id) DO NOTHING`,
   );
   // status = 'pending' in the WHERE so a decision recorded while this import
@@ -265,21 +274,22 @@ noteReview.post("/:book/import", requireAdmin, async (c) => {
   const updateSql = c.env.DB.prepare(
     `UPDATE note_review
         SET chapter = ?3, verse = ?4, ref_raw = ?5, base_note = ?6, ai_note = ?7,
-            source_branch = ?8, source_sha = ?9, base_sha = ?10, imported_at = ?11
-      WHERE book = ?1 AND id = ?2 AND status = 'pending'`,
+            source_branch = ?8, source_sha = ?9, base_sha = ?10, imported_at = ?11,
+            master_note = ?12
+      WHERE book = ?1 AND id = ?2 AND status = 'pending' AND draft_note IS NULL`,
   );
   const deleteSql = c.env.DB.prepare(
-    `DELETE FROM note_review WHERE book = ?1 AND id = ?2 AND status = 'pending'`,
+    `DELETE FROM note_review WHERE book = ?1 AND id = ?2 AND status = 'pending' AND draft_note IS NULL`,
   );
   // resolved_by stays NULL: the reviewer who applied it is not known here.
   const markAppliedSql = c.env.DB.prepare(
     `UPDATE note_review SET status = 'approved', resolved_at = ?3, resolved_version = ?4,
             ai_note = ?5, base_note = ?6, source_branch = ?7, source_sha = ?8, base_sha = ?9
-      WHERE book = ?1 AND id = ?2 AND status = 'pending'`,
+      WHERE book = ?1 AND id = ?2 AND status = 'pending' AND draft_note IS NULL`,
   );
   const bindCand = (s: D1PreparedStatement, r: ReviewCandidate) =>
     s.bind(book, r.id, r.chapter, r.verse, r.ref_raw, r.base_note, r.ai_note,
-      branch, branchSha, baseSha, now);
+      branch, branchSha, baseSha, now, r.master_note);
 
   const stmts: D1PreparedStatement[] = [
     ...plan.inserts.map((r) => bindCand(insertSql, r)),
@@ -300,6 +310,61 @@ noteReview.post("/:book/import", requireAdmin, async (c) => {
     otherColumnsChanged: plan.otherColumnsChanged.slice(0, 50),
     otherColumnsChangedTotal: plan.otherColumnsChanged.length,
   });
+});
+
+// ── Draft ──────────────────────────────────────────────────────────────────
+
+const DraftBody = z.object({
+  note: z.string().nullable(),
+  rev: z.number().int().nonnegative(),
+});
+
+// Save a reviewer's edit without approving it. Writes note_review only, never
+// tn_rows: the nightly export pushes tn_rows to Door43 master. `note: null`
+// restores the AI rewrite.
+noteReview.post("/:book/:id/draft", requireEditor, async (c) => {
+  const book = bookOr400(c);
+  if (!book) return c.json({ error: "unknown_book" }, 400);
+  const id = c.req.param("id");
+  const parsed = DraftBody.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json({ error: "validation_failed", issues: parsed.error.issues }, 400);
+  }
+  const { note, rev } = parsed.data;
+
+  const review = await c.env.DB.prepare(
+    `SELECT status, ai_note FROM note_review WHERE book = ?1 AND id = ?2`,
+  )
+    .bind(book, id)
+    .first<{ status: string; ai_note: string }>();
+  if (!review) return c.json({ error: "not_found" }, 404);
+  if (review.status !== "pending") {
+    return c.json({ error: "decision_conflict", item: await loadItem(c.env, book, id) }, 409);
+  }
+  if (note !== null && normalizeNoteBreaks(note).trim() === "") {
+    return c.json({ error: "validation_failed", reason: "blank_note" }, 400);
+  }
+
+  // Text identical to the AI rewrite is no draft at all.
+  const clear = note === null || normalizeNoteBreaks(note) === normalizeNoteBreaks(review.ai_note);
+  const res = await c.env.DB.prepare(
+    `UPDATE note_review
+        SET draft_note = ?3, draft_by = ?4, draft_at = ?5, draft_rev = draft_rev + 1
+      WHERE book = ?1 AND id = ?2 AND status = 'pending' AND draft_rev = ?6`,
+  )
+    .bind(
+      book,
+      id,
+      clear ? null : note,
+      clear ? null : currentUserId(c),
+      clear ? null : new Date().toISOString(),
+      rev,
+    )
+    .run();
+  if (!res.meta.changes) {
+    return c.json({ error: "decision_conflict", item: await loadItem(c.env, book, id) }, 409);
+  }
+  return c.json(await loadItem(c.env, book, id));
 });
 
 // ── Resolve ────────────────────────────────────────────────────────────────
@@ -386,10 +451,8 @@ noteReview.post("/:book/:id/resolve", requireEditor, async (c) => {
     if (tn.version !== version || tn.note !== note) {
       return c.json({ error: "row_moved", current: { version: tn.version, note: tn.note } }, 409);
     }
-    // "approved" means the AI text as it stands now. If a re-import changed
-    // ai_note after the reviewer loaded it, what landed is not that text, so
-    // record it as an edit rather than refuse a write that already happened.
-    const recorded = status === "approved" && note !== review.ai_note ? "edited" : status;
+    // "approved" iff what landed is the AI text; any other text is an edit.
+    const recorded = normalizeNoteBreaks(note) === normalizeNoteBreaks(review.ai_note) ? "approved" : "edited";
     const res = await c.env.DB.prepare(
       `UPDATE note_review
           SET status = ?3, resolved_by = ?4, resolved_at = ?5, resolved_version = ?6

@@ -86,7 +86,7 @@ const plan = (o) => planNoteReviewImport({ branchRows: [], baseRows: [], editorR
     branchRows: [tsv("aaaa", "n1"), tsv("bbbb", "n2")],
     baseRows: [tsv("aaaa", "o"), tsv("bbbb", "o")],
     editorRows: [ed("aaaa", "o"), ed("bbbb", "o")],
-    existing: [{ id: "aaaa", status: "approved" }, { id: "bbbb", status: "pending" }],
+    existing: [{ id: "aaaa", status: "approved", hasDraft: false }, { id: "bbbb", status: "pending", hasDraft: false }],
   });
   assert(p.inserts.length === 0 && p.updates.length === 1 && p.updates[0].id === "bbbb", "existing pending is refreshed");
   assert(p.counts.alreadyResolved === 1 && p.counts.refreshed === 1, "existing non-pending untouched and counted");
@@ -97,7 +97,7 @@ const plan = (o) => planNoteReviewImport({ branchRows: [], baseRows: [], editorR
     branchRows: [tsv("aaaa", "o")],
     baseRows: [tsv("aaaa", "o")],
     editorRows: [ed("aaaa", "o")],
-    existing: [{ id: "aaaa", status: "pending" }, { id: "bbbb", status: "kept" }, { id: "cccc", status: "edited" }],
+    existing: [{ id: "aaaa", status: "pending", hasDraft: false }, { id: "bbbb", status: "kept", hasDraft: false }, { id: "cccc", status: "edited", hasDraft: false }],
   });
   assert(p.deletes.length === 1 && p.deletes[0] === "aaaa" && p.counts.removed === 1, "stale pending deleted; resolved rows never deleted");
 }
@@ -120,7 +120,7 @@ const plan = (o) => planNoteReviewImport({ branchRows: [], baseRows: [], editorR
     branchRows: [tsv("aaaa", "new")],
     baseRows: [tsv("aaaa", "orig")],
     editorRows: [ed("aaaa", "new", { version: 4 })],
-    existing: [{ id: "aaaa", status: "pending" }],
+    existing: [{ id: "aaaa", status: "pending", hasDraft: false }],
   });
   assert(p.deletes.length === 0 && p.markApplied.length === 1 && p.markApplied[0].version === 4 && p.markApplied[0].ai_note === "new"
     && p.counts.markedApplied === 1, "pending row already applied is marked approved, not deleted");
@@ -147,6 +147,51 @@ const plan = (o) => planNoteReviewImport({ branchRows: [], baseRows: [], editorR
   assert(p.counts.addedOnBranch === 1 && p.counts.removedOnBranch === 1 && p.counts.branchRows === 2,
     "addedOnBranch / removedOnBranch / branchRows counts");
   assert(p.inserts.length === 1 && p.inserts[0].id === "aaaa", "added row is not a proposal");
+}
+
+// master_note: inserts and refreshes carry the editor row's current note.
+{
+  const p = plan({
+    branchRows: [tsv("aaaa", "n1"), tsv("bbbb", "n2")],
+    baseRows: [tsv("aaaa", "o"), tsv("bbbb", "o")],
+    editorRows: [ed("aaaa", "master a"), ed("bbbb", "master b")],
+    existing: [{ id: "bbbb", status: "pending", hasDraft: false }],
+  });
+  assert(p.inserts[0].id === "aaaa" && p.inserts[0].master_note === "master a", "insert carries master_note");
+  assert(p.updates[0].id === "bbbb" && p.updates[0].master_note === "master b", "refresh of a pending row without a draft updates master_note");
+}
+
+// A pending row with a saved draft is left alone, like a decided row.
+{
+  const p = plan({
+    branchRows: [tsv("aaaa", "ai changed again")],
+    baseRows: [tsv("aaaa", "o")],
+    editorRows: [ed("aaaa", "o")],
+    existing: [{ id: "aaaa", status: "pending", hasDraft: true }],
+  });
+  assert(p.updates.length === 0 && p.inserts.length === 0 && p.deletes.length === 0 && p.markApplied.length === 0,
+    "drafted row survives a re-import where the branch changed");
+  assert(p.counts.hasDraft === 1 && p.counts.refreshed === 0, "drafted row counted as hasDraft, not refreshed");
+}
+{
+  const p = plan({
+    branchRows: [tsv("aaaa", "o")],
+    baseRows: [tsv("aaaa", "o")],
+    editorRows: [ed("aaaa", "o")],
+    existing: [{ id: "aaaa", status: "pending", hasDraft: true }],
+  });
+  assert(p.deletes.length === 0 && p.counts.hasDraft === 1 && p.counts.removed === 0,
+    "drafted row survives a re-import where it stopped being a candidate");
+}
+{
+  const p = plan({
+    branchRows: [tsv("aaaa", "new")],
+    baseRows: [tsv("aaaa", "orig")],
+    editorRows: [ed("aaaa", "new", { version: 4 })],
+    existing: [{ id: "aaaa", status: "pending", hasDraft: true }],
+  });
+  assert(p.markApplied.length === 0 && p.deletes.length === 0 && p.counts.hasDraft === 1,
+    "drafted row is not marked applied even when the AI text is already in the editor");
 }
 
 // deriveMergeBase.
