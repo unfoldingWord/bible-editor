@@ -1303,16 +1303,19 @@ console.log("\n[AI-vs-human conflict policy at the caller]");
 
     // COLD REVIEW F1 at THIS site, which is the one whose dedup guard compares
     // reason text (bookReimport.ts: stripHumanCommitEvidence on both sides).
-    // The translator re-edits the row, so tonight's run re-detects the very same
-    // both-changed finding — but the window now holds one more human commit, so
-    // the clause renders differently. The reason must NOT be rewritten: the
-    // finding did not change, and only the identity drifted.
+    // The translator re-edits the row and a maintainer edits it again on
+    // Door43, so tonight's run re-detects the very same both-changed finding —
+    // but the window now holds one more human commit, so the clause renders
+    // differently. The reason must NOT be rewritten: the finding did not
+    // change, and only the identity drifted. (Master has to move again: since
+    // #1536 the first run's adoption is the ancestor, so an unchanged master
+    // would read as the translator's edit alone and be kept.)
     //
     // ABLATION: replace the guard with the pre-fix `cur.review_reason !== reason`
     // and this assertion fails (the reason is rewritten to name Richard Mahn).
     sqlite.prepare(`UPDATE tq_rows SET response = 'our response', version = 5 WHERE id='ai01'`).run();
     const reasonBefore = readRow(sqlite).review_reason;
-    await applyTsvRows(env, BOOK, "tq", [masterRowAt("a maintainer's fix")], null, {
+    await applyTsvRows(env, BOOK, "tq", [masterRowAt("a maintainer's second fix")], null, {
       confirmedAt: 200,
       editId: boundary,
       lineage: {
@@ -1326,7 +1329,7 @@ console.log("\n[AI-vs-human conflict policy at the caller]");
       },
     });
     const reRun = readRow(sqlite);
-    eq(reRun.response, "a maintainer's fix", "the re-detected conflict still resolves master-wins");
+    eq(reRun.response, "a maintainer's second fix", "the re-detected conflict still resolves master-wins");
     eq(reRun.review_kind, "merge_conflict", "…still flagged the same way");
     eq(reRun.review_reason, reasonBefore, "…and the reason is NOT rewritten for identity drift alone");
     eq(reRun.review_reason.includes(ISO_NAME("Richard Mahn")), false, "…so no churn from the newly measured commit");
