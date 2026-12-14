@@ -3892,8 +3892,9 @@ function sweptHistoryCut(
 // a follow-up: hoist ancestor reconstruction to the book level (collect all
 // edited-candidate ids across chapters, one batched read) so the full-book paths
 // pay a fixed, not per-chapter, cost. The sync-write overlay (#1090, #1536)
-// rides that same read (it also returns the entries above the boundary), so it
-// adds no subrequest on any book.
+// rides that same read, which also returns the entries above the boundary but
+// only the sync's own ('dcs_reimport') writes, so it adds no subrequest on any
+// book: a locked book now makes one read per batch here, not two.
 async function reconstructTsvBases(
   env: Env,
   book: string,
@@ -3910,13 +3911,16 @@ async function reconstructTsvBases(
   const entryLogIds = new Map<string, number[]>();
   // The row's content entries ABOVE the boundary, with their edit_log source,
   // for the sync-write overlay below (#1090, #1536). Same read as the bounded
-  // entries: one query returns both sides and the split happens here, so the
-  // overlay costs no extra subrequest.
+  // entries: one query returns the bounded entries plus the sync's writes above
+  // the boundary, and the split happens here, so the overlay costs no extra
+  // subrequest.
   const postBoundaryById = new Map<string, TsvEditLogEntry[]>();
   // P1.3: cut at the precise id boundary when we have one, else the timestamp.
   // The two predicates below are exact complements of the old SQL clauses
   // (`id <= ?` / `created_at < ?` and `id > ?` / `created_at >= ?`); an entry
   // with no readable created_at matched neither in SQL and matches neither here.
+  const boundaryClause = boundaryId != null ? `id <= ?3` : `created_at < ?3`;
+  const boundaryBind = boundaryId != null ? boundaryId : cutoff;
   const isBounded = (r: { id: number; created_at: number | null }): boolean | null => {
     if (boundaryId != null) return r.id <= boundaryId;
     if (typeof r.created_at !== "number" || !Number.isFinite(r.created_at)) return null;
@@ -3924,18 +3928,22 @@ async function reconstructTsvBases(
   };
   for (let i = 0; i < ids.length; i += WRITE_BATCH) {
     const slice = ids.slice(i, i + WRITE_BATCH);
-    // ?1 book, ?2 kind, ids from ?3. Ordered by (row_key, id) so each group
-    // folds oldest→newest. `id` is monotonic per row, so it is a valid
-    // chronological tiebreak within a row_key even at identical created_at.
-    const inClause = slice.map((_, j) => `?${j + 3}`).join(", ");
+    // ?1 book, ?2 kind, ?3 boundary (id or created_at), ids from ?4. Ordered by
+    // (row_key, id) so each group folds oldest→newest. `id` is monotonic per row,
+    // so it is a valid chronological tiebreak within a row_key even at identical
+    // created_at. Above the boundary only the sync's own writes come back: the
+    // overlay reads nothing else, and an unswept tn row's app/AI history can be
+    // long.
+    const inClause = slice.map((_, j) => `?${j + 4}`).join(", ");
     const rs = await env.DB.prepare(
       `SELECT row_key, id, created_at, action, payload_json, book, source FROM edit_log
         WHERE kind = ?2 AND (book = ?1 OR book IS NULL)
           AND action IN (${TSV_ANCESTOR_ACTIONS_SQL})
+          AND (${boundaryClause} OR source = '${REIMPORT_SOURCE}')
           AND row_key IN (${inClause})
         ORDER BY row_key ASC, id ASC`,
     )
-      .bind(book, kind, ...slice)
+      .bind(book, kind, boundaryBind, ...slice)
       .all<{
         row_key: string;
         id: number;
