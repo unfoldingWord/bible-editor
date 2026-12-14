@@ -82,3 +82,25 @@ export function ChangedChip() {
     </Tooltip>
   );
 }
+
+// The note already holds the rewrite but the approval was never recorded.
+export function NotRecordedChip() {
+  const theme = useTheme();
+  return (
+    <Tooltip title="The rewrite is already in the note, but the decision wasn't recorded. Approve it to record it.">
+      <Chip
+        size="small"
+        label="Saved, not recorded"
+        sx={{
+          height: 20,
+          fontSize: "0.6875rem",
+          fontWeight: 700,
+          color: theme.palette.text.primary,
+          bgcolor: alpha(theme.palette.warning.main, 0.25),
+          border: "1px solid",
+          borderColor: alpha(theme.palette.warning.main, 0.7),
+        }}
+      />
+    </Tooltip>
+  );
+}

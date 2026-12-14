@@ -18,6 +18,11 @@ import {
   importErrorMessage,
   importSummaryLines,
   LOCKED_MESSAGE,
+  canKeep,
+  canUndoKeep,
+  shouldSkipPatch,
+  isTransientError,
+  otherColumnsChangedLine,
 } from "./noteReview.ts";
 
 const item = (o = {}) => ({
@@ -101,6 +106,47 @@ test("visibleItems: pending only keeps rows touched this visit", () => {
   assert.deepEqual(visibleItems(rows, "pending", new Set()).map((r) => r.id), ["a"]);
   assert.deepEqual(visibleItems(rows, "pending", new Set(["b"])).map((r) => r.id), ["a", "b"]);
   assert.deepEqual(visibleItems(rows, "all", new Set()).map((r) => r.id), ["a", "b", "c"]);
+});
+
+test("visibleItems: a derived-approved row with DB status pending stays under Pending only", () => {
+  const saved = item({ id: "s", current_note: "new text" });
+  assert.equal(effectiveStatus(saved), "approved");
+  assert.deepEqual(visibleItems([saved], "pending", new Set()).map((r) => r.id), ["s"]);
+});
+
+test("shouldSkipPatch: only when the note already equals the text exactly", () => {
+  const { text } = approveDecision(item(), undefined);
+  assert.equal(shouldSkipPatch(item({ current_note: "new text" }), text), true);
+  assert.equal(shouldSkipPatch(item({ current_note: "new text " }), text), false);
+  assert.equal(shouldSkipPatch(item({ current_note: "old text" }), text), false);
+  assert.equal(shouldSkipPatch(item({ current_note: null }), text), false);
+  // The derived-approved row is still approvable (resolve only).
+  assert.equal(canApprove(item({ current_note: "new text" }), { locked: false, viewer: false }), true);
+});
+
+test("isTransientError: network, timeout and 5xx retry; 4xx does not", () => {
+  assert.equal(isTransientError(new Error("request timeout")), true);
+  assert.equal(isTransientError({ status: 503 }), true);
+  assert.equal(isTransientError({ status: 409, body: { error: "decision_conflict" } }), false);
+  assert.equal(isTransientError({ status: 404 }), false);
+});
+
+test("canKeep / canUndoKeep", () => {
+  assert.equal(canKeep(item()), true);
+  assert.equal(canKeep(item({ current_note: "new text" })), false); // already the AI note
+  assert.equal(canKeep(item({ row_gone: true })), false);
+  assert.equal(canKeep(item({ status: "kept" })), false);
+  assert.equal(canUndoKeep(item({ status: "kept" })), true);
+  assert.equal(canUndoKeep(item({ status: "kept", row_gone: true })), false);
+  assert.equal(canUndoKeep(item()), false);
+});
+
+test("importErrorMessage: validation_failed and the 50-note cap line", () => {
+  assert.match(importErrorMessage({ status: 400, body: { error: "validation_failed" } }), /40-character commit ID/);
+  const fifty = Array.from({ length: 50 }, (_, i) => `n${i}`);
+  assert.match(otherColumnsChangedLine(fifty), /^Other columns also changed on these notes \(first 50 shown\): n0, n1/);
+  assert.match(otherColumnsChangedLine(["a", "b"]), /on 2 notes; only the note text is reviewed: a, b$/);
+  assert.match(otherColumnsChangedLine(["a"]), /on 1 note;/);
 });
 
 test("nextPendingIndex finds the next pending row, wrapping once", () => {

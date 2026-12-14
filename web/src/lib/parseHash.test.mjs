@@ -106,6 +106,8 @@ const DEFAULT_BOOK = "OBA";
   const bcs = parseHashString("#/review/ZEC/5/", DEFAULT_BOOK);
   assert(bcs.review === true && bcs.chapter === 5, "trailing slash is fine");
   assert(parseHashString("#/ZEC/5", DEFAULT_BOOK).review === undefined, "normal route does not set review");
+  const bcv = parseHashString("#/review/ZEC/5/3", DEFAULT_BOOK);
+  assert(bcv.review === true && bcv.book === "ZEC" && bcv.chapter === 5 && bcv.verse === 1, "#/review/ZEC/5/3 still parses as review; the verse is ignored");
   // A book code that merely starts with "review" stays a book.
   const rb = parseHashString("#/REVX/2", DEFAULT_BOOK);
   assert(rb.review === undefined && rb.book === "REVX", "REVX is a book, not the review route");

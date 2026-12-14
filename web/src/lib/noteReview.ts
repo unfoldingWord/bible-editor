@@ -85,14 +85,43 @@ export function canApprove(item: ReviewItemLike, ctx: { locked: boolean; viewer:
   return item.status === "pending" || item.status === "kept";
 }
 
+// Keep current is for a note still waiting for a decision whose current note
+// is not already the AI note (then the rewrite is in, and keeping makes no sense).
+export function canKeep(item: ReviewItemLike): boolean {
+  return item.status === "pending" && !item.row_gone && effectiveStatus(item) !== "approved";
+}
+
+// Undo keep needs a note that still exists.
+export function canUndoKeep(item: ReviewItemLike): boolean {
+  return item.status === "kept" && !item.row_gone;
+}
+
+// True when the note already holds the text an approve would write (exact
+// string compare). The PATCH is then skipped and only the decision is recorded
+// (a PATCH that landed earlier whose resolve call failed).
+export function shouldSkipPatch(item: Pick<ReviewItemLike, "current_note">, text: string): boolean {
+  return item.current_note != null && item.current_note === text;
+}
+
+// A failure worth one retry: no HTTP answer at all (network, timeout) or a 5xx.
+export function isTransientError(e: unknown): boolean {
+  const { status } = errCode(e);
+  return status == null || status >= 500;
+}
+
+export const NOT_RECORDED_MESSAGE =
+  "The note was saved, but your decision wasn't recorded. Press Approve again to record it.";
+
 export type FilterMode = "pending" | "all";
 
 // Rows shown for the filter. A row resolved during this visit (touched) stays
 // listed under "Pending only" until the chapter is reloaded or the filter
-// changes, so the cursor does not jump.
+// changes, so the cursor does not jump. A row whose database status is still
+// pending stays too, even when its note already equals the rewrite (saved but
+// not recorded): it still needs its decision recorded.
 export function visibleItems<T extends ReviewItemLike>(items: T[], filter: FilterMode, touched: ReadonlySet<string>): T[] {
   if (filter === "all") return items;
-  return items.filter((i) => touched.has(i.id) || effectiveStatus(i) === "pending");
+  return items.filter((i) => touched.has(i.id) || i.status === "pending");
 }
 
 // The row after `from` (or the first row when from < 0) that still needs a
@@ -207,6 +236,9 @@ export function bulkResultMessage(verb: "Approved" | "Kept", done: number, total
 export function importErrorMessage(e: unknown): string {
   const { status, code } = errCode(e);
   const body = (e as { body?: { reason?: unknown; which?: unknown } })?.body;
+  if (status === 400 && code === "validation_failed") {
+    return "Check the branch name, and that the base commit is a full 40-character commit ID.";
+  }
   if (code === "branch_not_found") return "That branch doesn't exist in the Door43 tN repository. Check the spelling.";
   if (code === "base_not_derivable") {
     const reason = body && typeof body === "object" ? body.reason : null;
@@ -259,4 +291,14 @@ export function importSummaryLines(c: ImportCountsLike): string[] {
   for (const [n, what] of extra) if (n > 0) lines.push(`${n} ${what}.`);
   lines.push(`${c.unchanged} of ${c.branchRows} branch notes were not rewritten by the AI.`);
   return lines;
+}
+
+// The server caps the list of notes with other changed columns at 50.
+export const OTHER_COLUMNS_CAP = 50;
+
+export function otherColumnsChangedLine(ids: string[]): string {
+  if (ids.length >= OTHER_COLUMNS_CAP) {
+    return `Other columns also changed on these notes (first ${OTHER_COLUMNS_CAP} shown): ${ids.join(", ")}`;
+  }
+  return `The AI also changed other columns (reference, support reference, quote or occurrence) on ${ids.length} ${ids.length === 1 ? "note" : "notes"}; only the note text is reviewed: ${ids.join(", ")}`;
 }

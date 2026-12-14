@@ -237,6 +237,7 @@ export function App() {
     hydratedRef.current = true;
     const me = auth.me;
     if (!me?.lastBook || me.lastChapter === null || me.lastVerse === null) return;
+    if (loc.review || loc.admin) return;
     if (!isDefaultLoc(loc)) return;
     navigate(me.lastBook, me.lastChapter, me.lastVerse);
   }, [auth, loc]);

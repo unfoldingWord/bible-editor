@@ -12,7 +12,7 @@ import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
 import { api, type NoteReviewImportResult } from "../../sync/api";
 import { bookName } from "../../lib/bookNames";
-import { importErrorMessage, importSummaryLines } from "../../lib/noteReview";
+import { importErrorMessage, importSummaryLines, otherColumnsChangedLine } from "../../lib/noteReview";
 
 export function NoteReviewImportCard({ bookOptions }: { bookOptions: string[] }) {
   const [book, setBook] = useState("");
@@ -77,9 +77,7 @@ export function NoteReviewImportCard({ bookOptions }: { bookOptions: string[] })
               ))}
               {result.otherColumnsChanged.length > 0 && (
                 <Typography variant="body2">
-                  The AI also changed other columns (reference, support reference, quote or occurrence) on{" "}
-                  {result.otherColumnsChanged.length} {result.otherColumnsChanged.length === 1 ? "note" : "notes"}; only
-                  the note text is reviewed: {result.otherColumnsChanged.join(", ")}
+                  {otherColumnsChangedLine(result.otherColumnsChanged)}
                 </Typography>
               )}
             </Stack>

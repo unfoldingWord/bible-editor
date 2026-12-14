@@ -15,7 +15,7 @@ import type { NoteReviewItem } from "../../sync/api";
 import { carryRapidSelection, NO_RAPID_SELECTION, type RapidSelection } from "../../lib/rapidSelection";
 import { ORIGINAL_FONT_STACK, diffSegments, display, type ReviewStatus } from "../../lib/noteReview";
 import type { DiffOp } from "../../lib/wordDiff";
-import { ChangedChip, GoneChip, INSPIRE, ReviewStatusChip } from "./StatusChip";
+import { ChangedChip, GoneChip, INSPIRE, NotRecordedChip, ReviewStatusChip } from "./StatusChip";
 
 export interface ReviewRow {
   item: NoteReviewItem;
@@ -25,6 +25,8 @@ export interface ReviewRow {
   quote: string;
   supportRef: string;
   isCurrent: boolean;
+  /** The note already holds the rewrite but the decision was never recorded. */
+  recordOnly: boolean;
   /** The circle can approve this row right now. */
   approvable: boolean;
 }
@@ -36,7 +38,8 @@ export interface ReviewListProps {
   selectionScope: string;
   /** The verse panel, pinned above the list. */
   header: ReactNode;
-  editing: boolean;
+  /** The note the editor is open on, or null. */
+  editingId: string | null;
   editor: ReactNode;
   /** The action bar for the current row; null when there is none. */
   footer: ReactNode;
@@ -123,7 +126,7 @@ function NoteCells({ row, editing, editor, actionsOff, onEdit }: { row: ReviewRo
         )}
       </Typography>
       <Box sx={{ minWidth: 0 }}>
-        {row.isCurrent && editing ? (
+        {editing ? (
           editor
         ) : (
           <Box
@@ -159,13 +162,14 @@ function NoteCells({ row, editing, editor, actionsOff, onEdit }: { row: ReviewRo
 
 export function ReviewList(props: ReviewListProps) {
   const {
-    rows, currentId, selectionScope, header, editing, editor, footer, busy, actionsOff, showChecks,
+    rows, currentId, selectionScope, header, editingId, editor, footer, busy, actionsOff, showChecks,
     onSelect, onEdit, onApprove, onNext, onPrev, onPrevVerse, onNextVerse, onApproveCurrent,
     onStartEdit, onStopEdit, onSaveEdit, bulk,
   } = props;
   const theme = useTheme();
   const dark = theme.palette.mode === "dark";
   const ok = theme.palette.success.main;
+  const editing = editingId != null;
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickyRef = useRef<HTMLDivElement>(null);
@@ -221,7 +225,8 @@ export function ReviewList(props: ReviewListProps) {
     setSelected(next, anchor ?? currentId);
   };
   const allChecked = rows.length > 0 && selectedIds.length === rows.length;
-  const selLocked = busy || bulk.running;
+  // Checks and the bulk bar are off while an editor is open.
+  const selLocked = busy || bulk.running || editing;
   const runBulk = (action: (ids: string[]) => Promise<string[]>) => {
     const scope = selectionScope;
     void action(selectedIds).then((left) => {
@@ -245,6 +250,14 @@ export function ReviewList(props: ReviewListProps) {
       return;
     }
     if (isInFormControl(target)) return;
+    if (editing) {
+      // Only Esc leaves an open editor; no other shortcut acts meanwhile.
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onStopEdit();
+      }
+      return;
+    }
     if (e.altKey || e.ctrlKey || e.metaKey) return;
     // Letters match the physical key (e.code), so they work on any layout.
     const code = e.code;
@@ -263,7 +276,7 @@ export function ReviewList(props: ReviewListProps) {
     }
     // Space or X checks a row: the one whose checkbox or select button has
     // focus, else the current row. Space on a checkbox is left to its own click.
-    const boxId = target.dataset.reviewCheckbox ?? target.dataset.reviewSelect;
+    const boxId = target.dataset.reviewCheckbox ?? target.dataset.reviewSelect ?? target.dataset.reviewApprove;
     if (code === "KeyX" || (e.key === " " && target.dataset.reviewCheckbox == null && (boxId != null || target === e.currentTarget))) {
       e.preventDefault();
       if (e.repeat || selLocked || !showChecks) return;
@@ -363,13 +376,15 @@ export function ReviewList(props: ReviewListProps) {
         >
           {rows.map((r) => {
             const id = r.item.id;
-            const approved = r.status === "approved" || r.status === "edited";
+            const approved = (r.status === "approved" || r.status === "edited") && !r.recordOnly;
             const circleLabel = approved
               ? "Already applied"
               : r.approvable && !actionsOff
-                ? `Approve the rewrite of note ${id}`
+                ? r.recordOnly
+                  ? `Record the decision for note ${id}`
+                  : `Approve the rewrite of note ${id}`
                 : "Nothing to approve";
-            const canClickCircle = !approved && r.approvable && !actionsOff && !busy;
+            const canClickCircle = !approved && r.approvable && !actionsOff && !busy && !editing;
             return (
               <Box
                 key={id}
@@ -488,7 +503,7 @@ export function ReviewList(props: ReviewListProps) {
                   }}
                 >
                   <Box component="span" sx={{ display: "flex", alignItems: "center", gap: 0.75, flexWrap: "wrap" }}>
-                    {r.item.row_gone ? <GoneChip /> : <ReviewStatusChip status={r.status} />}
+                    {r.item.row_gone ? <GoneChip /> : r.recordOnly ? <NotRecordedChip /> : <ReviewStatusChip status={r.status} />}
                     <Typography component="span" sx={{ fontSize: "0.6875rem", color: "text.secondary" }}>
                       {r.item.ref_raw}
                     </Typography>
@@ -511,7 +526,7 @@ export function ReviewList(props: ReviewListProps) {
                   {r.quote || "—"}
                 </Typography>
 
-                <NoteCells row={r} editing={editing} editor={editor} actionsOff={actionsOff} onEdit={() => onEdit(id)} />
+                <NoteCells row={r} editing={editingId === id} editor={editor} actionsOff={actionsOff} onEdit={() => onEdit(id)} />
               </Box>
             );
           })}

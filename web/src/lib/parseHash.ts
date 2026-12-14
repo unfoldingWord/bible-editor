@@ -13,7 +13,7 @@ export interface Location {
   // with defaults so callers that ignore this flag keep working.
   admin?: true;
   // True on the note review route (`#/review`, `#/review/BOOK`,
-  // `#/review/BOOK/CH`). book/chapter carry the route's values.
+  // `#/review/BOOK/CH`; a trailing verse is ignored). book/chapter carry the route's values.
   review?: true;
 }
 
@@ -40,7 +40,7 @@ export function parseHashString(hash: string, defaultBook: string): Location {
   }
   // Note review route: #/review, #/review/, #/review/BOOK, #/review/BOOK/CH.
   // Also before the book regex, for the same reason as admin.
-  const rv = hash.match(/^#\/?review(?:\/([A-Za-z0-9]+)(?:\/(\d+))?)?\/?(?:\?.*)?$/i);
+  const rv = hash.match(/^#\/?review(?:\/([A-Za-z0-9]+)(?:\/(\d+)(?:\/\d+)?)?)?\/?(?:\?.*)?$/i);
   if (rv) {
     return {
       book: rv[1] ? rv[1].toUpperCase() : defaultBook,
