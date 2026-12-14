@@ -28,6 +28,11 @@ export interface ReviewItemLike {
   row_trashed?: boolean;
   /** What undo puts back after an approve (null or absent: master_note). */
   replaced_note?: string | null;
+  /** Note types (SupportReference); absent in older fixtures, read as "no change". */
+  master_support_reference?: string | null;
+  draft_support_reference?: string | null;
+  current_support_reference?: string | null;
+  replaced_support_reference?: string | null;
   resolved_version?: number | null;
 }
 
@@ -54,6 +59,22 @@ export function diffSegments(
 // edit if there is one, else the AI rewrite (verbatim TSV form).
 export function workingText(item: Pick<ReviewItemLike, "draft_note" | "ai_note">): string {
   return item.draft_note ?? item.ai_note;
+}
+
+// Note types compare with a missing type as "".
+export function sameType(a: string | null | undefined, b: string | null | undefined): boolean {
+  return (a ?? "") === (b ?? "");
+}
+
+// The type that goes with workingText: the saved edit's, else the original.
+export function workingType(item: ReviewItemLike): string | null {
+  return item.draft_note != null ? (item.draft_support_reference ?? null) : (item.master_support_reference ?? null);
+}
+
+// The type shown with rightText.
+export function rightType(item: ReviewItemLike): string | null {
+  if (item.status === "pending" || item.current_note == null) return workingType(item);
+  return item.current_support_reference ?? item.master_support_reference ?? null;
 }
 
 // The right column's text (verbatim). While the note still waits for a
@@ -144,6 +165,7 @@ export function effectiveStatus(item: ReviewItemLike): ReviewStatus {
     !item.row_gone &&
     item.current_note != null &&
     display(item.current_note) === display(workingText(item)) &&
+    (item.current_support_reference === undefined || sameType(item.current_support_reference, workingType(item))) &&
     display(item.current_note) !== display(item.master_note)
   ) {
     return "approved";
@@ -151,7 +173,7 @@ export function effectiveStatus(item: ReviewItemLike): ReviewStatus {
   return item.status;
 }
 
-export type ApproveDecision = { text: string; status: "approved" | "edited" };
+export type ApproveDecision = { text: string; type: string | null; status: "approved" | "edited" };
 
 // What an approve writes. No edit: the working text verbatim (the saved edit,
 // else ai_note; not its display form). Typed text that only equals the working
@@ -159,11 +181,13 @@ export type ApproveDecision = { text: string; status: "approved" | "edited" };
 // NoteCard saves a note (line breaks as the TSV's literal \n). The status is
 // "approved" iff the text equals the AI rewrite, else "edited" (the server
 // records it the same way).
-export function approveDecision(item: Pick<ReviewItemLike, "ai_note" | "draft_note">, typed?: string): ApproveDecision {
+export function approveDecision(item: ReviewItemLike, typed?: string, typedType?: string | null): ApproveDecision {
   const working = workingText(item);
   const text =
     typed === undefined || typed === working || typed === display(working) ? working : typed.replace(/\r?\n/g, "\\n");
-  return { text, status: display(text) === display(item.ai_note) ? "approved" : "edited" };
+  const type = typedType === undefined ? workingType(item) : typedType;
+  const sameAsAi = display(text) === display(item.ai_note) && sameType(type, item.master_support_reference);
+  return { text, type, status: sameAsAi ? "approved" : "edited" };
 }
 
 type Ctx = { locked: boolean; viewer: boolean };
@@ -190,6 +214,11 @@ export function canUndo(item: ReviewItemLike, ctx: Ctx): boolean {
 // What undoing an approve puts back in the note.
 export function undoTarget(item: ReviewItemLike): string {
   return item.replaced_note ?? item.master_note;
+}
+
+// The type undoing an approve puts back.
+export function undoTargetType(item: ReviewItemLike): string | null {
+  return (item.replaced_note != null ? item.replaced_support_reference : item.master_support_reference) ?? null;
 }
 
 // Remove: any note not already removed (an approved one is undone first).
@@ -228,8 +257,9 @@ export function canKeep(item: ReviewItemLike): boolean {
 // True when the note already holds the text an approve would write (exact
 // string compare). The PATCH is then skipped and only the decision is recorded
 // (a PATCH that landed earlier whose resolve call failed).
-export function shouldSkipPatch(item: Pick<ReviewItemLike, "current_note">, text: string): boolean {
-  return item.current_note != null && item.current_note === text;
+export function shouldSkipPatch(item: ReviewItemLike, text: string, type?: string | null): boolean {
+  if (item.current_note == null || item.current_note !== text) return false;
+  return type === undefined || item.current_support_reference === undefined || sameType(item.current_support_reference, type);
 }
 
 // A failure worth one retry: no HTTP answer at all (network, timeout) or a 5xx.

@@ -30,6 +30,9 @@ import {
   undoTarget,
   editorText,
   rowState,
+  workingType,
+  rightType,
+  undoTargetType,
   shouldSkipPatch,
   isTransientError,
   otherColumnsChangedLine,
@@ -126,26 +129,26 @@ test("effectiveStatus derives approved when the note already equals the text to 
 
 test("approveDecision: unedited approve sends ai_note verbatim", () => {
   const it = item({ ai_note: "line one\\nline two" });
-  assert.deepEqual(approveDecision(it), { text: "line one\\nline two", status: "approved" });
+  assert.deepEqual(approveDecision(it), { text: "line one\\nline two", type: null, status: "approved" });
 });
 
 test("approveDecision: with a saved edit, approve lands the edit (edited unless it equals the AI text)", () => {
   const it = item({ draft_note: "my\\nedit" });
-  assert.deepEqual(approveDecision(it), { text: "my\\nedit", status: "edited" });
-  assert.deepEqual(approveDecision(it, "my\nedit"), { text: "my\\nedit", status: "edited" });
-  assert.deepEqual(approveDecision(it, "other"), { text: "other", status: "edited" });
+  assert.deepEqual(approveDecision(it), { text: "my\\nedit", type: null, status: "edited" });
+  assert.deepEqual(approveDecision(it, "my\nedit"), { text: "my\\nedit", type: null, status: "edited" });
+  assert.deepEqual(approveDecision(it, "other"), { text: "other", type: null, status: "edited" });
   // Typing the AI text back is an unchanged approve.
-  assert.deepEqual(approveDecision(it, "new text"), { text: "new text", status: "approved" });
+  assert.deepEqual(approveDecision(it, "new text"), { text: "new text", type: null, status: "approved" });
 });
 
 test("approveDecision: edit encodes line breaks as the TSV literal, status edited", () => {
   const it = item({ ai_note: "line one\\nline two" });
-  assert.deepEqual(approveDecision(it, "line one\nline 2"), { text: "line one\\nline 2", status: "edited" });
+  assert.deepEqual(approveDecision(it, "line one\nline 2"), { text: "line one\\nline 2", type: null, status: "edited" });
 });
 
 test("approveDecision: typed text equal to the AI display form is an unchanged approve", () => {
   const it = item({ ai_note: "line one\\nline two" });
-  assert.deepEqual(approveDecision(it, "line one\nline two"), { text: "line one\\nline two", status: "approved" });
+  assert.deepEqual(approveDecision(it, "line one\nline two"), { text: "line one\\nline two", type: null, status: "approved" });
 });
 
 test("canApprove", () => {
@@ -248,6 +251,20 @@ test("canKeep / canUndo / canEdit / canRemove: every decision can be changed", (
 test("undoTarget: what the approve replaced, else the original", () => {
   assert.equal(undoTarget(item({ status: "approved", replaced_note: "someone's edit" })), "someone's edit");
   assert.equal(undoTarget(item({ status: "approved" })), "old text");
+});
+
+test("note type: a changed type is an edit, and the type goes with the text", () => {
+  const typed = item({ master_support_reference: "rc://a", current_support_reference: "rc://a" });
+  assert.deepEqual(approveDecision(typed), { text: "new text", type: "rc://a", status: "approved" });
+  assert.deepEqual(approveDecision(typed, "new text", "rc://b"), { text: "new text", type: "rc://b", status: "edited" });
+  const drafted = { ...typed, draft_note: "new text", draft_support_reference: "rc://b" };
+  assert.equal(workingType(drafted), "rc://b");
+  assert.equal(rightType(drafted), "rc://b");
+  assert.equal(rowState(drafted), "saved");
+  assert.equal(shouldSkipPatch({ ...typed, current_note: "new text" }, "new text", "rc://b"), false);
+  assert.equal(shouldSkipPatch({ ...typed, current_note: "new text" }, "new text", "rc://a"), true);
+  assert.equal(undoTargetType({ ...typed, status: "approved", replaced_note: "x", replaced_support_reference: "rc://c" }), "rc://c");
+  assert.equal(undoTargetType({ ...typed, status: "approved" }), "rc://a");
 });
 
 test("rowState and the editor open on the text the row shows", () => {

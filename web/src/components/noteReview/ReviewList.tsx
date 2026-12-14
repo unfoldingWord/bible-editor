@@ -24,6 +24,8 @@ export interface ReviewRow {
   changed: boolean;
   quote: string;
   supportRef: string;
+  /** The note type before review; shown crossed out when the new type differs. */
+  originalType: string;
   isCurrent: boolean;
   /** The note already holds the text to land but the decision was never recorded. */
   recordOnly: boolean;
@@ -66,6 +68,7 @@ export interface ReviewListProps {
   onApproveCurrent: () => void;
   onKeepCurrent: () => void;
   onUndoCurrent: () => void;
+  onHistoryCurrent: () => void;
   onStartEdit: () => void;
   onStopEdit: () => void;
   onSaveEdit: () => void;
@@ -190,7 +193,7 @@ export function ReviewList(props: ReviewListProps) {
   const {
     rows, currentId, selectionScope, header, editingId, editor, footer, busy, actionsOff, showChecks,
     onSelect, onEdit, onApprove, onNext, onPrev, onPrevVerse, onNextVerse, onApproveCurrent,
-    onStartEdit, onStopEdit, onSaveEdit, onSaveDraft, onRestoreAi, onKeepCurrent, onUndoCurrent, bulk,
+    onStartEdit, onStopEdit, onSaveEdit, onSaveDraft, onRestoreAi, onKeepCurrent, onUndoCurrent, onHistoryCurrent, bulk,
   } = props;
   const theme = useTheme();
   const dark = theme.palette.mode === "dark";
@@ -340,6 +343,9 @@ export function ReviewList(props: ReviewListProps) {
     } else if (code === "KeyO" && !e.shiftKey) {
       e.preventDefault();
       if (!e.repeat && !busy && !actionsOff) onKeepCurrent();
+    } else if (code === "KeyH" && !e.shiftKey) {
+      e.preventDefault();
+      if (!e.repeat && !busy) onHistoryCurrent();
     } else if (code === "KeyU" && !e.shiftKey) {
       e.preventDefault();
       if (!e.repeat && !busy && !actionsOff) onUndoCurrent();
@@ -576,7 +582,16 @@ export function ReviewList(props: ReviewListProps) {
                   </Box>
                   {r.changed && <ChangedChip />}
                   <Typography component="span" sx={{ fontSize: "0.75rem", fontWeight: 600, lineHeight: 1.25 }}>
-                    {r.supportRef || "—"}
+                    {r.originalType !== r.supportRef ? (
+                      <>
+                        <Box component="del" sx={{ color: "text.secondary", fontWeight: 400 }}>
+                          {r.originalType || "no type"}
+                        </Box>{" "}
+                        → {r.supportRef || "no type"}
+                      </>
+                    ) : (
+                      r.supportRef || "—"
+                    )}
                   </Typography>
                 </Box>
 

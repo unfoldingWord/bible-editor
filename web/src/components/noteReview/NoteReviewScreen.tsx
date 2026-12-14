@@ -47,6 +47,10 @@ import {
   rowState,
   STATE_LABEL,
   undoTarget,
+  undoTargetType,
+  rightType,
+  sameType,
+  workingType,
   display,
   editedSinceImport,
   effectiveStatus,
@@ -66,6 +70,10 @@ import {
 import { ReviewList, type ReviewRow } from "./ReviewList";
 import { VersePanel } from "./VersePanel";
 import { ConfirmDialog } from "../ConfirmDialog";
+import { RowHistoryDialog } from "../RowHistoryDialog";
+import { EditorTools } from "./EditorTools";
+import { currentHistoryVersion, reviewHistoryVersions, REVIEW_HISTORY_FIELDS } from "../../lib/noteReviewHistory";
+import type { RowHistoryEntry } from "../../sync/api";
 
 interface Props {
   book: string;
@@ -87,7 +95,7 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   // An approve or an edit save waiting on the "Replace a newer edit?" confirm.
-  const [confirmStale, setConfirmStale] = useState<{ item: NoteReviewItem; typed?: string } | null>(null);
+  const [confirmStale, setConfirmStale] = useState<{ item: NoteReviewItem; typed?: string; typedType?: string | null } | null>(null);
   // An undo that would replace someone's later change, waiting on a confirm.
   const [confirmUndo, setConfirmUndo] = useState<{ run: () => void } | null>(null);
   const [filter, setFilter] = useState<FilterMode>("pending");
@@ -99,6 +107,10 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
   const [editingId, setEditingId] = useState<string | null>(null);
   // The text in the open editor.
   const [editText, setEditText] = useState("");
+  // The note type in the open editor (SupportReference, rc:// form).
+  const [editType, setEditType] = useState<string | null>(null);
+  // The note whose version history is open.
+  const [historyId, setHistoryId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [bulkRunning, setBulkRunning] = useState(false);
   const [banner, setBanner] = useState<Banner | null>(null);
@@ -109,7 +121,7 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
   const busyRef = useRef(false);
   // What a PATCH replaced, per book and note, kept until its approve is recorded, so a
   // retry that skips the PATCH can still tell the server what undo puts back.
-  const replacedRef = useRef(new Map<string, string>());
+  const replacedRef = useRef(new Map<string, { note: string; type: string | null }>());
   const bookRef = useRef(book);
   bookRef.current = book;
   // The book and chapter on screen now. An action that started on another one
@@ -217,7 +229,9 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
           status,
           changed: editedSinceImport(item),
           quote: tn?.quote ?? "",
-          supportRef: shortSupportRef(tn?.support_reference),
+          // The type shown with the right column's text, and the original type.
+          supportRef: shortSupportRef(rightType(item) ?? (item.master_support_reference === undefined ? tn?.support_reference : null)),
+          originalType: shortSupportRef(item.master_support_reference ?? tn?.support_reference),
           isCurrent: item.id === currentId,
           // Saved but not recorded: the note already holds the text to land, the decision is missing.
           recordOnly: status === "approved" && item.status === "pending",
@@ -262,16 +276,24 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
   // Writes the note, then records the decision. Returns an error, or null.
   // A note that already holds the text (a PATCH that landed earlier) skips the
   // PATCH. A resolve that fails for a network or server reason is retried once.
-  const approveOne = async (item: NoteReviewItem, typed: string | undefined, moveCursor: boolean): Promise<ReviewError | null> => {
+  const approveOne = async (
+    item: NoteReviewItem,
+    typed: string | undefined,
+    moveCursor: boolean,
+    typedType?: string | null,
+  ): Promise<ReviewError | null> => {
     if (item.current_version == null) return { message: "Couldn't save. Try again.", reload: false };
     const scope = scopeRef.current;
-    const { text, status } = approveDecision(item, typed);
+    const { text, type, status } = approveDecision(item, typed, typedType);
     let version = item.current_version;
     let note = item.current_note ?? text;
     let patched: TnRow | null = null;
-    if (!shouldSkipPatch(item, text)) {
+    if (!shouldSkipPatch(item, text, type)) {
+      // The type goes in the same PATCH, only when it changes.
+      const patch: Record<string, unknown> = { note: text };
+      if (!sameType(item.current_support_reference, type)) patch.support_reference = type;
       try {
-        patched = await api.patchRow<TnRow>("tn", item.id, item.current_version, { note: text }, { book });
+        patched = await api.patchRow<TnRow>("tn", item.id, item.current_version, patch, { book });
       } catch (e) {
         return reviewErrorMessage(e, "patch");
       }
@@ -283,10 +305,19 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
     // Keyed by book too: note IDs are only unique within a book.
     const rkey = `${book}:${item.id}`;
     if (patched && first && item.current_note != null && !replacedRef.current.has(rkey)) {
-      replacedRef.current.set(rkey, item.current_note);
+      replacedRef.current.set(rkey, { note: item.current_note, type: item.current_support_reference });
     }
-    const replaced = first ? replacedRef.current.get(rkey) : undefined;
-    const resolveOnce = () => api.resolveNoteReview(book, item.id, { status, version, note, replaced, draft_rev: item.draft_rev });
+    const was = first ? replacedRef.current.get(rkey) : undefined;
+    const resolveOnce = () =>
+      api.resolveNoteReview(book, item.id, {
+        status,
+        version,
+        note,
+        support_reference: type,
+        replaced: was?.note,
+        ...(was ? { replaced_support_reference: was.type } : {}),
+        draft_rev: item.draft_rev,
+      });
     let failure: unknown;
     try {
       commit(await resolveOnce(), moveCursor, scope);
@@ -318,10 +349,10 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
 
   // Saves (note: text) or clears (note: null) the reviewer's draft. note_review
   // only; tn_rows is never written. The cursor stays where it is.
-  const draftOne = async (item: NoteReviewItem, note: string | null): Promise<ReviewError | null> => {
+  const draftOne = async (item: NoteReviewItem, note: string | null, type?: string | null): Promise<ReviewError | null> => {
     const scope = scopeRef.current;
     try {
-      commit(await api.saveNoteReviewDraft(book, item.id, note, item.draft_rev), false, scope);
+      commit(await api.saveNoteReviewDraft(book, item.id, note, item.draft_rev, note === null ? undefined : type), false, scope);
       return null;
     } catch (e) {
       return reviewErrorMessage(e, "draft");
@@ -335,17 +366,21 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
   // a saved edit). A removal: restore the note, then record it.
   const undoOne = async (item: NoteReviewItem): Promise<ReviewError | null> => {
     const scope = scopeRef.current;
-    const resolve = (body: { version?: number; note?: string }) =>
+    const resolve = (body: { version?: number; note?: string; support_reference?: string | null }) =>
       api.resolveNoteReview(book, item.id, { status: "pending", draft_rev: item.draft_rev, ...body });
     if (item.status === "approved" || item.status === "edited") {
       if (item.current_version == null) return { message: "Couldn't undo. Try again.", reload: true };
       const target = undoTarget(item);
+      const targetType = undoTargetType(item);
       let version = item.current_version;
       let note = item.current_note ?? "";
       let patched = false;
-      if (note !== target) {
+      const typeBack = !sameType(item.current_support_reference, targetType);
+      if (note !== target || typeBack) {
+        const patch: Record<string, unknown> = { note: target };
+        if (typeBack) patch.support_reference = targetType;
         try {
-          const row = await api.patchRow<TnRow>("tn", item.id, version, { note: target }, { book });
+          const row = await api.patchRow<TnRow>("tn", item.id, version, patch, { book });
           version = row.version;
           note = row.note ?? target;
           patched = true;
@@ -354,12 +389,14 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
         }
       }
       try {
-        commit(await resolve({ version, note }), false, scope);
+        commit(await resolve({ version, note, support_reference: targetType }), false, scope);
         return null;
       } catch (e) {
         if (patched && scopeRef.current === scope) {
           // The note is back; remember its version so pressing Undo again only records it.
-          const nextItems = itemsRef.current.map((i) => (i.id === item.id ? { ...i, current_note: note, current_version: version } : i));
+          const nextItems = itemsRef.current.map((i) =>
+            i.id === item.id ? { ...i, current_note: note, current_version: version, current_support_reference: targetType } : i,
+          );
           itemsRef.current = nextItems;
           setItems(nextItems);
           const why = reviewErrorMessage(e, "resolve");
@@ -462,15 +499,16 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
     if (editing || busyRef.current || actionsOff || !canEdit(item, ctx)) return;
     setCursorId(item.id);
     setEditText(editorText(item));
+    setEditType(rightType(item));
     setEditingId(item.id);
   };
   const startEdit = () => {
     if (current) openEditor(current);
   };
   const stopEdit = () => setEditingId(null);
-  const writeEdit = (item: NoteReviewItem, typed: string) => {
+  const writeEdit = (item: NoteReviewItem, typed: string, typedType: string | null) => {
     const decided = item.status === "approved" || item.status === "edited";
-    void guarded(() => approveOne(item, typed, !decided)).then((ok) => {
+    void guarded(() => approveOne(item, typed, !decided, typedType)).then((ok) => {
       if (ok) setEditingId((id) => (id === item.id ? null : id));
     });
   };
@@ -481,11 +519,11 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
     const item = editedItem();
     // An approved note: saving changes the note and it stays approved.
     if (item && (item.status === "approved" || item.status === "edited") && canEdit(item, ctx)) {
-      if (display(editText) === editorText(item)) {
+      if (display(editText) === editorText(item) && sameType(editType, rightType(item))) {
         setEditingId(null);
         return;
       }
-      writeEdit(item, editText);
+      writeEdit(item, editText, editType);
       return;
     }
     if (!item || !canApprove(item, ctx)) {
@@ -495,10 +533,10 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
     }
     // The same newer-edit check as approving the text as it is.
     if (editedSinceImport(item)) {
-      setConfirmStale({ item, typed: editText });
+      setConfirmStale({ item, typed: editText, typedType: editType });
       return;
     }
-    writeEdit(item, editText);
+    writeEdit(item, editText, editType);
   };
   // Save: keep the typed text as the reviewer's edit, still pending.
   const saveDraft = () => {
@@ -509,12 +547,12 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
       return;
     }
     // Nothing changed: just close.
-    if (display(editText) === display(workingText(item))) {
+    if (display(editText) === display(workingText(item)) && sameType(editType, workingType(item))) {
       setEditingId(null);
       return;
     }
     const note = editText.replace(/\r?\n/g, "\\n");
-    void guarded(() => draftOne(item, note)).then((ok) => {
+    void guarded(() => draftOne(item, note, editType)).then((ok) => {
       if (ok) setEditingId((id) => (id === item.id ? null : id));
     });
   };
@@ -533,6 +571,33 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
       if (ok) setEditingId((id) => (id === item.id ? null : id));
     });
   };
+  // Version history: the original, the AI rewrite, then every saved edit and
+  // approved text. "Use this version" puts it in the editor; nothing is saved
+  // until Save or Save & approve.
+  const [historyVersions, setHistoryVersions] = useState<RowHistoryEntry[] | null>(null);
+  const openHistory = (item: NoteReviewItem) => {
+    if (editing) return;
+    setCursorId(item.id);
+    setHistoryId(item.id);
+    setHistoryVersions(null);
+    api
+      .getNoteReviewHistory(book, item.id)
+      .then((r) => setHistoryVersions(reviewHistoryVersions(item, r.entries)))
+      .catch(() => {
+        setHistoryId(null);
+        setBanner({ severity: "error", text: "Couldn't load the history. Try again." });
+      });
+  };
+  const historyItem = historyId != null ? items.find((i) => i.id === historyId) : undefined;
+  const applyHistoryVersion = (snap: Record<string, string | null>) => {
+    const item = historyItem;
+    if (!item || !canEdit(item, ctx)) return;
+    setCursorId(item.id);
+    setEditText(display(snap.note ?? ""));
+    setEditType(snap.support_reference ?? null);
+    setEditingId(item.id);
+  };
+
   const keepItem = (item: NoteReviewItem) => {
     if (editing || actionsOff || !canKeep(item)) return;
     confirmIfMoved(item, () => void guarded(() => keepOne(item, true)));
@@ -720,6 +785,13 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
   const editorItem = editingId != null ? items.find((i) => i.id === editingId) : undefined;
   const editor = (
     <Box data-review-editor="">
+      <EditorTools
+        type={editType}
+        onTypeChange={setEditType}
+        text={editText}
+        onApplyTemplate={setEditText}
+        disabled={busy || actionsOff}
+      />
       <TextField
         multiline
         fullWidth
@@ -816,6 +888,9 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
                   Go back to the AI rewrite (R)
                 </Button>
               )}
+              <Button disabled={busy || editing} onClick={() => openHistory(current)} sx={{ minHeight: 36, fontWeight: 700 }}>
+                History (H)
+              </Button>
               {decided && current.resolved_by_username && (
                 <Typography variant="caption" color="text.secondary">
                   {STATE_LABEL[curState!]} by {current.resolved_by_username}
@@ -824,7 +899,7 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
             </>
           )}
           <Typography variant="caption" color="text.secondary" sx={{ marginInlineStart: "auto !important", textAlign: "end" }}>
-            J/K move · A approve · E edit · O keep original · U undo · R back to AI rewrite · X check · [ ] verse
+            J/K move · A approve · E edit · O keep original · U undo · H history · R back to AI rewrite · X check · [ ] verse
           </Typography>
         </Stack>
       </Box>
@@ -895,6 +970,7 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
         onNextVerse={verseJump(1)}
         onApproveCurrent={approveCurrent}
         onKeepCurrent={keepCurrent}
+        onHistoryCurrent={() => current && openHistory(current)}
         onUndoCurrent={undoCurrent}
         onStartEdit={startEdit}
         onStopEdit={stopEdit}
@@ -925,6 +1001,24 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
         </Alert>
       )}
       {body}
+      {historyItem && historyVersions && (
+        <RowHistoryDialog
+          open
+          kind="tn"
+          rowId={historyItem.id}
+          book={book}
+          fields={REVIEW_HISTORY_FIELDS}
+          title="Note history"
+          versions={historyVersions}
+          currentVersion={currentHistoryVersion(historyItem, historyVersions)}
+          effectiveVersion={currentHistoryVersion(historyItem, historyVersions)}
+          canRestore={!actionsOff && canEdit(historyItem, ctx)}
+          lockedLabel={actionsOff ? "Read only" : "Undo the decision first"}
+          restoreLabel="Use this version"
+          onClose={() => setHistoryId(null)}
+          onUseVersion={(snap) => applyHistoryVersion(snap)}
+        />
+      )}
       <ConfirmDialog
         open={confirmUndo != null}
         title="Undo a note someone changed?"
@@ -956,7 +1050,7 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
           // The latest copy of the note: it may have changed while the dialog was open.
           const item = itemsRef.current.find((i) => i.id === pending.item.id);
           if (!item || !canApprove(item, ctx)) return;
-          if (pending.typed !== undefined) writeEdit(item, pending.typed);
+          if (pending.typed !== undefined) writeEdit(item, pending.typed, pending.typedType ?? null);
           else void guarded(() => approveOne(item, undefined, true));
         }}
       />

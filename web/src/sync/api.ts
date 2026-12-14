@@ -918,6 +918,8 @@ export interface RowHistoryEntry {
   // dialog. The snapshot is identical to v{N}'s, so the UI hides these
   // phantom entries and surfaces the restored version as current instead.
   restored_from_version: number | null;
+  // A caller-supplied name for the entry (the note review screen's "AI rewrite").
+  label?: string;
 }
 
 export interface RowHistory {
@@ -1850,10 +1852,28 @@ export interface NoteReviewItem {
   landed_note: string | null;
   /** What the note held before the first approve: what undo puts back (null: master_note). */
   replaced_note: string | null;
+  /** The note type (SupportReference) at import: the original type. */
+  master_support_reference: string | null;
+  /** The saved edit's type (read only when draft_note is set). */
+  draft_support_reference: string | null;
+  landed_support_reference: string | null;
+  replaced_support_reference: string | null;
+  /** tn_rows.support_reference now. */
+  current_support_reference: string | null;
   /** The tn row is in the trash (restorable until the nightly sync). */
   row_trashed: boolean;
   /** The tn row is missing or deleted, or trashed when the review is not "removed". */
   row_gone: boolean;
+}
+
+export interface NoteReviewHistoryEntry {
+  seq: number;
+  action: "saved" | "approved";
+  note: string;
+  support_reference: string | null;
+  created_at: number;
+  user_id: number | null;
+  username: string | null;
 }
 
 export interface NoteReviewBookSummary {
@@ -1905,6 +1925,10 @@ export interface NoteReviewResolveBody {
   note?: string;
   /** First approve only: what the note held before the PATCH (what undo puts back). */
   replaced?: string;
+  /** The type the PATCH landed or put back. */
+  support_reference?: string | null;
+  /** First approve only: the type before the PATCH. */
+  replaced_support_reference?: string | null;
   /** The item's draft_rev as last seen: a draft saved since then is a 409. */
   draft_rev: number;
 }
@@ -2478,10 +2502,15 @@ export const api = {
 
   // Save a reviewer's edit without approving (note_review only, never tn_rows).
   // note: null restores the AI rewrite. 409 decision_conflict: someone else got there first.
-  saveNoteReviewDraft: (book: string, id: string, note: string | null, rev: number) =>
+  saveNoteReviewDraft: (book: string, id: string, note: string | null, rev: number, supportReference?: string | null) =>
     request<NoteReviewItem>(
       `/api/note-review/${encodeURIComponent(book)}/${encodeURIComponent(id)}/draft`,
-      { method: "POST", body: JSON.stringify({ note, rev }) },
+      { method: "POST", body: JSON.stringify({ note, rev, support_reference: supportReference }) },
+    ),
+
+  getNoteReviewHistory: (book: string, id: string) =>
+    request<{ entries: NoteReviewHistoryEntry[] }>(
+      `/api/note-review/${encodeURIComponent(book)}/${encodeURIComponent(id)}/history`,
     ),
 
   resolveNoteReview: (book: string, id: string, body: NoteReviewResolveBody) =>
