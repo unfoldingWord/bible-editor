@@ -10,11 +10,16 @@
 // trash/restore), then resolve records the decision against what landed.
 // Saving an edit without approving writes note_review only (never the tn row).
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Alert from "@mui/material/Alert";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import CircularProgress from "@mui/material/CircularProgress";
+import IconButton from "@mui/material/IconButton";
+import Tooltip from "@mui/material/Tooltip";
+import Brightness4Icon from "@mui/icons-material/Brightness4";
+import Brightness7Icon from "@mui/icons-material/Brightness7";
+import { ThemeModeContext } from "../../theme";
 import MenuItem from "@mui/material/MenuItem";
 import Select from "@mui/material/Select";
 import Stack from "@mui/material/Stack";
@@ -78,6 +83,7 @@ type Banner = { severity: "success" | "warning" | "error" | "info"; text: string
 
 export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
   const viewer = isViewerReadOnly();
+  const { mode: themeMode, toggle: toggleTheme } = useContext(ThemeModeContext);
   const [reviewBooks, setReviewBooks] = useState<NoteReviewBookSummary[]>([]);
   const [chapters, setChapters] = useState<NoteReviewChapterSummary[]>([]);
   const [locked, setLocked] = useState(false);
@@ -712,6 +718,12 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
         <ToggleButton value="pending">Pending only</ToggleButton>
         <ToggleButton value="all">All</ToggleButton>
       </ToggleButtonGroup>
+      {/* The same light/dark switch as the editor's top bar (one shared setting). */}
+      <Tooltip title={themeMode === "dark" ? "Switch to light mode" : "Switch to dark mode"}>
+        <IconButton size="small" onClick={toggleTheme} aria-label="Switch light or dark mode">
+          {themeMode === "dark" ? <Brightness7Icon fontSize="small" /> : <Brightness4Icon fontSize="small" />}
+        </IconButton>
+      </Tooltip>
     </Stack>
   );
 

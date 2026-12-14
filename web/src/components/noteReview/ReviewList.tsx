@@ -145,10 +145,12 @@ function NoteCells({ row, editing, editor, actionsOff, onEdit }: { row: ReviewRo
           editor
         ) : (
           <Box
-            component="button"
-            type="button"
-            disabled={!editable}
-            onClick={onEdit}
+            // Not editable (kept, removed, locked, a viewer): plain text, so a
+            // click falls through to the row and selects it. A disabled button
+            // would swallow the click.
+            component={editable ? "button" : "div"}
+            type={editable ? "button" : undefined}
+            onClick={editable ? onEdit : undefined}
             data-review-ai-note=""
             sx={{
               display: "block",
