@@ -1872,6 +1872,8 @@ export interface NoteReviewImportResult {
     removed: number;
     alreadyResolved: number;
     alreadyApplied: number;
+    changedSinceBase: number;
+    markedApplied: number;
     missingInEditor: number;
     blankOnBranch: number;
     addedOnBranch: number;

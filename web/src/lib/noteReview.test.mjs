@@ -73,9 +73,9 @@ test("approveDecision: unedited approve sends ai_note verbatim", () => {
   assert.deepEqual(approveDecision(it), { text: "line one\\nline two", status: "approved" });
 });
 
-test("approveDecision: edit sends typed text verbatim as edited", () => {
+test("approveDecision: edit encodes line breaks as the TSV literal, status edited", () => {
   const it = item({ ai_note: "line one\\nline two" });
-  assert.deepEqual(approveDecision(it, "line one\nline 2"), { text: "line one\nline 2", status: "edited" });
+  assert.deepEqual(approveDecision(it, "line one\nline 2"), { text: "line one\\nline 2", status: "edited" });
 });
 
 test("approveDecision: typed text equal to the AI display form is an unchanged approve", () => {
@@ -151,8 +151,10 @@ test("reviewErrorMessage maps the documented failures", () => {
   assert.equal(reviewErrorMessage(e(423), "patch").message, LOCKED_MESSAGE);
   assert.match(reviewErrorMessage(e(422, "blank_note"), "patch").message, /rewrite is empty/);
   assert.equal(reviewErrorMessage(e(409, "row_moved"), "resolve").reload, true);
-  // A 409 from resolve that is not row_moved (already_applied) is not a reload.
-  assert.equal(reviewErrorMessage(e(409, "already_applied"), "resolve").message, "Couldn't save. Try again.");
+  // already_applied and decision_conflict: someone else settled it; reload.
+  assert.equal(reviewErrorMessage(e(409, "already_applied"), "resolve").reload, true);
+  assert.match(reviewErrorMessage(e(409, "decision_conflict"), "resolve").message, /Another reviewer/);
+  assert.equal(reviewErrorMessage(e(409, "something_else"), "resolve").message, "Couldn't save. Try again.");
   assert.equal(reviewErrorMessage(new Error("network"), "patch").message, "Couldn't save. Try again.");
 });
 

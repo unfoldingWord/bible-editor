@@ -278,11 +278,19 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
     const left: string[] = [];
     let firstError: ReviewError | null = null;
     let reloadNeeded = false;
+    let skippedEdited = 0;
     try {
       for (const id of ids) {
         const item = itemsRef.current.find((i) => i.id === id);
         if (!item || !canApprove(item, ctx)) {
           left.push(id);
+          continue;
+        }
+        // Someone edited this note after the AI copied it: approving would
+        // replace their edit, so bulk approve leaves it for a one-by-one look.
+        if (verb === "Approved" && changedSinceBase(item)) {
+          left.push(id);
+          skippedEdited++;
           continue;
         }
         const err = await one(item);
@@ -303,7 +311,12 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
       setBulkRunning(false);
     }
     const done = ids.length - left.length;
-    const text = bulkResultMessage(verb, done, ids.length) + (firstError ? ` ${firstError.message}` : "");
+    const text =
+      bulkResultMessage(verb, done, ids.length) +
+      (skippedEdited > 0
+        ? ` ${skippedEdited} ${skippedEdited === 1 ? "was" : "were"} edited by someone after the AI copy; approve ${skippedEdited === 1 ? "it" : "them"} one at a time.`
+        : "") +
+      (firstError ? ` ${firstError.message}` : "");
     setBanner({ severity: left.length === 0 ? "success" : "warning", text });
     if (reloadNeeded) reload();
     else loadSummary();

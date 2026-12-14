@@ -69,7 +69,8 @@ export function approveDecision(item: Pick<ReviewItemLike, "ai_note">, typed?: s
   if (typed === item.ai_note || typed === display(item.ai_note)) {
     return { text: item.ai_note, status: "approved" };
   }
-  return { text: typed, status: "edited" };
+  // Stored the way NoteCard saves a note: line breaks as the TSV's literal \n.
+  return { text: typed.replace(/\r?\n/g, "\\n"), status: "edited" };
 }
 
 export function canApprove(item: ReviewItemLike, ctx: { locked: boolean; viewer: boolean }): boolean {
@@ -176,6 +177,12 @@ export function reviewErrorMessage(e: unknown, step: "patch" | "resolve"): Revie
   if (step === "patch" && status === 409) {
     return { message: "Someone else changed this note. It has been reloaded; check it again.", reload: true };
   }
+  if (step === "resolve" && status === 409 && code === "decision_conflict") {
+    return { message: "Another reviewer decided this note at the same time. The list has been reloaded.", reload: true };
+  }
+  if (step === "resolve" && status === 409 && code === "already_applied") {
+    return { message: "This rewrite is already applied to the note. The list has been reloaded.", reload: true };
+  }
   if (step === "resolve" && status === 409 && code === "row_moved") {
     return { message: "Someone else changed this note. It has been reloaded; check it again.", reload: true };
   }
@@ -219,6 +226,8 @@ export interface ImportCountsLike {
   removed: number;
   alreadyResolved: number;
   alreadyApplied: number;
+  changedSinceBase: number;
+  markedApplied: number;
   missingInEditor: number;
   blankOnBranch: number;
   addedOnBranch: number;
@@ -232,6 +241,8 @@ export function importSummaryLines(c: ImportCountsLike): string[] {
   ];
   const extra: Array<[number, string]> = [
     [c.alreadyResolved, "already reviewed (left as they are)"],
+    [c.changedSinceBase, "were edited by someone after the AI copied them; they are flagged, and bulk approve skips them"],
+    [c.markedApplied, "already had the rewrite applied, so they were marked approved"],
     [c.alreadyApplied, "already match the rewrite in Bible Editor (skipped)"],
     [c.missingInEditor, "not found in Bible Editor, or deleted there (skipped)"],
     [c.blankOnBranch, "blank on the AI branch (skipped)"],
