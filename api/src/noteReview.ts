@@ -331,6 +331,11 @@ noteReview.post("/:book/:id/resolve", requireEditor, async (c) => {
       .bind(book, id)
       .run();
   } else if (status === "kept") {
+    // An approved or edited note is already in tn_rows; calling it "kept"
+    // would record a decision that is not what the row holds.
+    if (review.status === "approved" || review.status === "edited") {
+      return c.json({ error: "already_applied" }, 409);
+    }
     const tn = await c.env.DB.prepare(
       `SELECT version FROM tn_rows WHERE book = ?1 AND id = ?2 AND deleted_at IS NULL`,
     )
