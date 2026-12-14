@@ -4,7 +4,7 @@
 //   GET  /api/note-review/:book?chapter=N     chapter list (+ items for one chapter)
 //   POST /api/note-review/:book/import        admin: read an en_tn branch, store proposals
 //   POST /api/note-review/:book/:id/draft    editor: save (or clear) an edit without approving
-//   POST /api/note-review/:book/:id/resolve   editor: record a decision
+//   POST /api/note-review/:book/:id/resolve   editor: record, change or undo a decision
 //
 // Never writes tn_rows (a saved draft lives on note_review only). AI text enters tn_rows only when a person approves it,
 // through the normal PATCH /api/rows/tn/:id; resolve afterwards just records
@@ -17,6 +17,7 @@ import type { Env } from "./index";
 import { requireAuth, requireAdmin, requireEditor, currentUserId } from "./auth";
 import { dcsUrls, fetchDcsMasterTextVerified, DCS_OWNER } from "./dcsSources";
 import { parseTsv } from "./importParsers";
+import { effectiveBookLock, bookLockedResponseBody, BOOK_LOCKED_STATUS } from "./bookLock";
 import {
   planNoteReviewImport,
   deriveMergeBase,
@@ -57,6 +58,8 @@ interface ItemRow {
   imported_at: number;
   current_note: string | null;
   current_version: number | null;
+  landed_note: string | null;
+  replaced_note: string | null;
   row_gone: number;
 }
 
@@ -67,7 +70,9 @@ const ITEM_SELECT = `
          u.dcs_username AS resolved_by_username, nr.resolved_at, nr.resolved_version,
          nr.source_branch, nr.source_sha, nr.imported_at,
          t.note AS current_note, t.version AS current_version,
-         CASE WHEN t.id IS NULL OR t.deleted_at IS NOT NULL OR t.trashed_at IS NOT NULL
+         nr.landed_note, nr.replaced_note,
+         CASE WHEN t.id IS NULL OR t.deleted_at IS NOT NULL
+                OR (t.trashed_at IS NOT NULL AND nr.status <> 'removed')
               THEN 1 ELSE 0 END AS row_gone
     FROM note_review nr
     LEFT JOIN tn_rows t ON t.book = nr.book AND t.id = nr.id
@@ -100,6 +105,7 @@ noteReview.get("/books", requireAuth, async (c) => {
             SUM(nr.status = 'approved') AS approved,
             SUM(nr.status = 'edited') AS edited,
             SUM(nr.status = 'kept') AS kept,
+            SUM(nr.status = 'removed') AS removed,
             (SELECT x.source_branch FROM note_review x WHERE x.book = nr.book
               ORDER BY x.imported_at DESC, x.id LIMIT 1) AS source_branch,
             MAX(nr.imported_at) AS imported_at
@@ -380,11 +386,28 @@ noteReview.post("/:book/:id/draft", requireEditor, async (c) => {
 });
 
 // ── Resolve ────────────────────────────────────────────────────────────────
+//
+// Every decision can be changed. The client does the tn_rows half (PATCH the
+// note, or trash/restore the row) through the normal routes, then calls
+// resolve, which checks tn_rows really holds what the decision describes and
+// records it. Each write is conditional on the status and draft_rev this
+// request read, so two reviewers at once cannot overwrite each other.
+//
+//   pending          → approved/edited (note landed), kept, removed (row trashed)
+//   kept             → pending (undo), approved/edited, removed
+//   approved/edited  → approved/edited (re-edit), pending (undo: the client put
+//                      replaced_note back first; the landed text becomes the draft)
+//   removed          → pending (undo: the client restored the row first)
+//
+// To go from approved to kept or removed, the client undoes first.
 
 const ResolveBody = z.object({
-  status: z.enum(["approved", "edited", "kept", "pending"]),
+  status: z.enum(["approved", "edited", "kept", "removed", "pending"]),
   version: z.number().int().optional(),
   note: z.string().optional(),
+  // What tn_rows held before this approve's PATCH (first approve only): what
+  // undo puts back. Defaults to master_note.
+  replaced: z.string().optional(),
   // The draft_rev the client last saw: a draft saved since then means the
   // reviewer is deciding on stale text.
   draft_rev: z.number().int().nonnegative(),
@@ -398,103 +421,171 @@ noteReview.post("/:book/:id/resolve", requireEditor, async (c) => {
   if (!parsed.success) {
     return c.json({ error: "validation_failed", issues: parsed.error.issues }, 400);
   }
-  const { status, version, note, draft_rev } = parsed.data;
+  const { status, version, note, replaced, draft_rev } = parsed.data;
+
+  // Keep, remove and undo never PATCH tn_rows, so the lock is checked here
+  // (the trash route is lock-exempt by design).
+  const lock = await effectiveBookLock(c.env, book);
+  if (lock) return c.json(bookLockedResponseBody(lock), BOOK_LOCKED_STATUS);
 
   const review = await c.env.DB.prepare(
-    `SELECT status, ai_note, master_note, draft_note FROM note_review WHERE book = ?1 AND id = ?2`,
+    `SELECT status, ai_note, master_note, draft_note, landed_note, replaced_note
+       FROM note_review WHERE book = ?1 AND id = ?2`,
   )
     .bind(book, id)
-    .first<{ status: string; ai_note: string; master_note: string; draft_note: string | null }>();
+    .first<{
+      status: string;
+      ai_note: string;
+      master_note: string;
+      draft_note: string | null;
+      landed_note: string | null;
+      replaced_note: string | null;
+    }>();
   if (!review) return c.json({ error: "not_found" }, 404);
+  const tn = await c.env.DB.prepare(
+    `SELECT version, note, trashed_at, deleted_at FROM tn_rows WHERE book = ?1 AND id = ?2`,
+  )
+    .bind(book, id)
+    .first<{ version: number; note: string | null; trashed_at: number | null; deleted_at: number | null }>();
+  if (!tn || tn.deleted_at != null) return c.json({ error: "row_gone" }, 404);
+  const live = tn.trashed_at == null;
 
   const userId = currentUserId(c);
   const now = Math.floor(Date.now() / 1000);
-  // Every write below is conditional on the status this request read, so two
-  // reviewers deciding the same note at once cannot overwrite each other:
-  // the second gets a 409 with the item as it now stands.
+  const item = async () => c.json(await loadItem(c.env, book, id));
   const conflict = async () =>
     c.json({ error: "decision_conflict", item: await loadItem(c.env, book, id) }, 409);
+  const was = review.status;
+  const landedNow = normalizeNoteBreaks(tn.note ?? "");
+  // The tn row still at the version just read, live or trashed as the decision needs.
+  const pinned = (trashed: boolean) =>
+    `EXISTS (SELECT 1 FROM tn_rows WHERE book = ?1 AND id = ?2 AND version = ?3
+               AND deleted_at IS NULL AND trashed_at IS ${trashed ? "NOT NULL" : "NULL"})`;
 
   if (status === "pending") {
-    // Undo is only for 'kept': an approved or edited note is already in tn_rows.
-    if (review.status !== "kept") return c.json({ error: "already_applied" }, 409);
-    const res = await c.env.DB.prepare(
-      `UPDATE note_review
-          SET status = 'pending', resolved_by = NULL, resolved_at = NULL, resolved_version = NULL
-        WHERE book = ?1 AND id = ?2 AND status = 'kept' AND draft_rev = ?3`,
-    )
-      .bind(book, id, draft_rev)
-      .run();
-    if (!res.meta.changes) return conflict();
-  } else if (status === "kept") {
-    if (review.status !== "pending") {
-      return review.status === "kept" ? c.json(await loadItem(c.env, book, id)) : c.json({ error: "already_applied" }, 409);
+    if (was === "pending") return item();
+    let res;
+    if (was === "kept") {
+      res = await c.env.DB.prepare(
+        `UPDATE note_review
+            SET status = 'pending', resolved_by = NULL, resolved_at = NULL, resolved_version = NULL
+          WHERE book = ?1 AND id = ?2 AND status = 'kept' AND draft_rev = ?4 AND ${pinned(false)}`,
+      )
+        .bind(book, id, tn.version, draft_rev)
+        .run();
+    } else if (was === "removed") {
+      if (!live) return c.json({ error: "still_removed" }, 409);
+      res = await c.env.DB.prepare(
+        `UPDATE note_review
+            SET status = 'pending', resolved_by = NULL, resolved_at = NULL, resolved_version = NULL
+          WHERE book = ?1 AND id = ?2 AND status = 'removed' AND draft_rev = ?4 AND ${pinned(false)}`,
+      )
+        .bind(book, id, tn.version, draft_rev)
+        .run();
+    } else {
+      // Undo an approve: the client has already put replaced_note back.
+      if (!live) return c.json({ error: "row_gone" }, 404);
+      if (version === undefined || note === undefined) {
+        return c.json({ error: "validation_failed", reason: "version_and_note_required" }, 400);
+      }
+      if (tn.version !== version || tn.note !== note) {
+        return c.json({ error: "row_moved", current: { version: tn.version, note: tn.note } }, 409);
+      }
+      if (landedNow !== normalizeNoteBreaks(review.replaced_note ?? review.master_note)) {
+        return c.json({ error: "not_reverted" }, 409);
+      }
+      // The reviewer's own wording survives as a draft; the AI text needs none.
+      const landed = review.landed_note;
+      const draft =
+        landed != null && normalizeNoteBreaks(landed) !== normalizeNoteBreaks(review.ai_note) ? landed : null;
+      res = await c.env.DB.prepare(
+        `UPDATE note_review
+            SET status = 'pending', resolved_by = NULL, resolved_at = NULL, resolved_version = NULL,
+                landed_note = NULL, replaced_note = NULL,
+                draft_note = ?5, draft_by = CASE WHEN ?5 IS NULL THEN NULL ELSE ?6 END,
+                draft_at = CASE WHEN ?5 IS NULL THEN NULL ELSE ?7 END, draft_rev = draft_rev + 1
+          WHERE book = ?1 AND id = ?2 AND status = ?8 AND draft_rev = ?4 AND ${pinned(false)}`,
+      )
+        .bind(book, id, tn.version, draft_rev, draft, userId, new Date().toISOString(), was)
+        .run();
     }
-    const tn = await c.env.DB.prepare(
-      `SELECT version, note FROM tn_rows WHERE book = ?1 AND id = ?2 AND deleted_at IS NULL AND trashed_at IS NULL`,
-    )
-      .bind(book, id)
-      .first<{ version: number; note: string | null }>();
-    if (!tn) return c.json({ error: "row_gone" }, 404);
+    if (!res.meta.changes) return conflict();
+    return item();
+  }
+
+  if (status === "kept") {
+    if (was === "kept") return item();
+    if (was !== "pending") return c.json({ error: "already_applied" }, 409);
+    if (!live) return c.json({ error: "row_gone" }, 404);
     // If the AI text (or the reviewer's saved draft) already landed (an
     // approve whose resolve call was lost), "kept" would describe a row that
     // does not hold the kept note.
-    const landed = normalizeNoteBreaks(tn.note ?? "");
     if (
-      landed === normalizeNoteBreaks(review.ai_note) ||
-      (review.draft_note !== null && landed === normalizeNoteBreaks(review.draft_note))
+      landedNow === normalizeNoteBreaks(review.ai_note) ||
+      (review.draft_note !== null && landedNow === normalizeNoteBreaks(review.draft_note))
     ) {
       return c.json({ error: "already_applied" }, 409);
     }
-    // The EXISTS pins the tn row to the version just read: if it moved since,
-    // no decision is recorded against a note nobody looked at.
     const res = await c.env.DB.prepare(
       `UPDATE note_review
-          SET status = 'kept', resolved_by = ?3, resolved_at = ?4, resolved_version = ?5
-        WHERE book = ?1 AND id = ?2 AND status = 'pending' AND draft_rev = ?6
-          AND EXISTS (SELECT 1 FROM tn_rows WHERE book = ?1 AND id = ?2 AND version = ?5
-                        AND deleted_at IS NULL AND trashed_at IS NULL)`,
+          SET status = 'kept', resolved_by = ?5, resolved_at = ?6, resolved_version = ?3
+        WHERE book = ?1 AND id = ?2 AND status = 'pending' AND draft_rev = ?4 AND ${pinned(false)}`,
     )
-      .bind(book, id, userId, now, tn.version, draft_rev)
+      .bind(book, id, tn.version, draft_rev, userId, now)
       .run();
     if (!res.meta.changes) return conflict();
-  } else {
-    if (version === undefined || note === undefined) {
-      return c.json({ error: "validation_failed", reason: "version_and_note_required" }, 400);
-    }
-    if (review.status !== "pending" && review.status !== "kept") return conflict();
-    const tn = await c.env.DB.prepare(
-      `SELECT version, note FROM tn_rows WHERE book = ?1 AND id = ?2 AND deleted_at IS NULL AND trashed_at IS NULL`,
-    )
-      .bind(book, id)
-      .first<{ version: number; note: string | null }>();
-    if (!tn) return c.json({ error: "row_gone" }, 404);
-    // The client calls resolve only after its PATCH succeeded, so a mismatch
-    // means the row moved on (or the PATCH never landed): refuse to record a
-    // decision that does not match what is in tn_rows.
-    if (tn.version !== version || tn.note !== note) {
-      return c.json({ error: "row_moved", current: { version: tn.version, note: tn.note } }, 409);
-    }
-    // Text equal to master changed nothing: 'kept'. Otherwise "approved" iff
-    // what landed is the AI text; any other text is an edit.
-    const landed = normalizeNoteBreaks(note);
-    const recorded =
-      landed === normalizeNoteBreaks(review.master_note)
-        ? "kept"
-        : landed === normalizeNoteBreaks(review.ai_note)
-          ? "approved"
-          : "edited";
-    const res = await c.env.DB.prepare(
-      `UPDATE note_review
-          SET status = ?3, resolved_by = ?4, resolved_at = ?5, resolved_version = ?6
-        WHERE book = ?1 AND id = ?2 AND status = ?7 AND ai_note = ?8 AND draft_rev = ?9
-          AND EXISTS (SELECT 1 FROM tn_rows WHERE book = ?1 AND id = ?2 AND version = ?6
-                        AND deleted_at IS NULL AND trashed_at IS NULL)`,
-    )
-      .bind(book, id, recorded, userId, now, version, review.status, review.ai_note, draft_rev)
-      .run();
-    if (!res.meta.changes) return conflict();
+    return item();
   }
 
-  return c.json(await loadItem(c.env, book, id));
+  if (status === "removed") {
+    if (was === "removed") return item();
+    if (was !== "pending" && was !== "kept") return c.json({ error: "already_applied" }, 409);
+    // The client trashes the row first.
+    if (live) return c.json({ error: "not_removed" }, 409);
+    const res = await c.env.DB.prepare(
+      `UPDATE note_review
+          SET status = 'removed', resolved_by = ?5, resolved_at = ?6, resolved_version = ?3
+        WHERE book = ?1 AND id = ?2 AND status = ?7 AND draft_rev = ?4 AND ${pinned(true)}`,
+    )
+      .bind(book, id, tn.version, draft_rev, userId, now, was)
+      .run();
+    if (!res.meta.changes) return conflict();
+    return item();
+  }
+
+  // approved / edited: the client's PATCH has landed.
+  if (version === undefined || note === undefined) {
+    return c.json({ error: "validation_failed", reason: "version_and_note_required" }, 400);
+  }
+  if (was === "removed") return conflict();
+  if (!live) return c.json({ error: "row_gone" }, 404);
+  // The client calls resolve only after its PATCH succeeded, so a mismatch
+  // means the row moved on (or the PATCH never landed): refuse to record a
+  // decision that does not match what is in tn_rows.
+  if (tn.version !== version || tn.note !== note) {
+    return c.json({ error: "row_moved", current: { version: tn.version, note: tn.note } }, 409);
+  }
+  // Text equal to master changed nothing: 'kept'. Otherwise "approved" iff
+  // what landed is the AI text; any other text is an edit.
+  const landed = normalizeNoteBreaks(note);
+  const recorded =
+    landed === normalizeNoteBreaks(review.master_note)
+      ? "kept"
+      : landed === normalizeNoteBreaks(review.ai_note)
+        ? "approved"
+        : "edited";
+  // A first approve remembers what it replaced; a re-edit keeps the original.
+  const firstApprove = was === "pending" || was === "kept";
+  const replacedNote = firstApprove ? (replaced ?? review.master_note) : review.replaced_note;
+  const res = await c.env.DB.prepare(
+    `UPDATE note_review
+        SET status = ?5, resolved_by = ?6, resolved_at = ?7, resolved_version = ?3,
+            landed_note = CASE WHEN ?5 = 'kept' THEN NULL ELSE ?8 END,
+            replaced_note = CASE WHEN ?5 = 'kept' THEN NULL ELSE ?9 END
+      WHERE book = ?1 AND id = ?2 AND status = ?10 AND ai_note = ?11 AND draft_rev = ?4 AND ${pinned(false)}`,
+  )
+    .bind(book, id, version, draft_rev, recorded, userId, now, note, replacedNote, was, review.ai_note)
+    .run();
+  if (!res.meta.changes) return conflict();
+  return item();
 });

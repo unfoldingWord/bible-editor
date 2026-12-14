@@ -10,6 +10,10 @@
 --   approved  the AI note was applied as is
 --   edited    the reviewer's edited text was applied
 --   kept      the reviewer kept the current note (tn_rows untouched)
+--   removed   the reviewer removed the note (tn_rows row trashed; undo restores it
+--             until the nightly finalize makes the delete permanent)
+-- Every decision can be undone back to pending. Undoing an approve puts
+-- replaced_note back in tn_rows and keeps landed_note as the reviewer's draft.
 CREATE TABLE IF NOT EXISTS note_review (
   book TEXT NOT NULL,
   id TEXT NOT NULL,                 -- tn_rows id (same id on the AI branch)
@@ -27,10 +31,12 @@ CREATE TABLE IF NOT EXISTS note_review (
   source_sha TEXT NOT NULL,         -- branch head commit read at import
   base_sha TEXT NOT NULL,           -- merge-base commit read at import
   status TEXT NOT NULL DEFAULT 'pending'
-    CHECK (status IN ('pending', 'approved', 'edited', 'kept')),
+    CHECK (status IN ('pending', 'approved', 'edited', 'kept', 'removed')),
   resolved_by INTEGER,              -- users.id
   resolved_at INTEGER,              -- unix seconds
   resolved_version INTEGER,         -- tn_rows.version after the approved/edited note landed (or the version seen, for 'kept')
+  landed_note TEXT,                 -- the text an approve put in tn_rows (verbatim); NULL unless approved/edited
+  replaced_note TEXT,               -- what tn_rows held before the first approve: what undo puts back
   imported_at INTEGER NOT NULL,
   PRIMARY KEY (book, id)
 );

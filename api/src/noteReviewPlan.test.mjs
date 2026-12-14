@@ -54,6 +54,19 @@ const plan = (o) => planNoteReviewImport({ branchRows: [], baseRows: [], editorR
   assert(p.inserts.length === 0 && p.counts.blankOnBranch === 1, "blank branch note skipped and counted");
 }
 
+// A note a reviewer removed (row trashed, status removed) is left alone by a
+// re-import: not deleted, not refreshed, not re-proposed.
+{
+  const p = plan({
+    branchRows: [tsv("aaaa", "new")],
+    baseRows: [tsv("aaaa", "orig")],
+    editorRows: [ed("aaaa", "orig", { trashed_at: 1 })],
+    existing: [{ id: "aaaa", status: "removed", hasDraft: false }],
+  });
+  assert(p.inserts.length === 0 && p.updates.length === 0 && p.deletes.length === 0 && p.markApplied.length === 0,
+    "removed note untouched by re-import");
+}
+
 // Missing / deleted / trashed editor rows.
 {
   const p = plan({
