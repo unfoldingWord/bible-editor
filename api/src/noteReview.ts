@@ -18,6 +18,9 @@ import { requireAuth, requireAdmin, requireEditor, currentUserId } from "./auth"
 import { dcsUrls, fetchDcsMasterTextVerified, DCS_OWNER } from "./dcsSources";
 import { parseTsv } from "./importParsers";
 import { effectiveBookLock, bookLockedResponseBody, BOOK_LOCKED_STATUS } from "./bookLock";
+import { provenanceSet, provenanceValues, resolveActorUsername } from "./rowProvenance";
+import { broadcastChapter } from "./wsEvents";
+import type { TnRow } from "./types";
 import {
   planNoteReviewImport,
   deriveMergeBase,
@@ -60,6 +63,7 @@ interface ItemRow {
   current_version: number | null;
   landed_note: string | null;
   replaced_note: string | null;
+  row_trashed: number;
   row_gone: number;
 }
 
@@ -71,6 +75,7 @@ const ITEM_SELECT = `
          nr.source_branch, nr.source_sha, nr.imported_at,
          t.note AS current_note, t.version AS current_version,
          nr.landed_note, nr.replaced_note,
+         CASE WHEN t.trashed_at IS NOT NULL AND t.deleted_at IS NULL THEN 1 ELSE 0 END AS row_trashed,
          CASE WHEN t.id IS NULL OR t.deleted_at IS NOT NULL
                 OR (t.trashed_at IS NOT NULL AND nr.status <> 'removed')
               THEN 1 ELSE 0 END AS row_gone
@@ -81,8 +86,8 @@ const ITEM_SELECT = `
 const ITEM_ORDER = `ORDER BY nr.verse, t.sort_order IS NULL, t.sort_order, nr.id`;
 
 function toItem(r: ItemRow) {
-  const { row_gone, ...rest } = r;
-  return { ...rest, row_gone: row_gone === 1 };
+  const { row_gone, row_trashed, ...rest } = r;
+  return { ...rest, row_gone: row_gone === 1, row_trashed: row_trashed === 1 };
 }
 
 async function loadItem(env: Env, book: string, id: string) {
@@ -90,6 +95,14 @@ async function loadItem(env: Env, book: string, id: string) {
     .bind(book, id)
     .first<ItemRow>();
   return r ? toItem(r) : null;
+}
+
+// Tell open chapter rooms (the main editor) that the tn row changed.
+async function broadcastRow(env: Env, book: string, id: string): Promise<void> {
+  const row = await env.DB.prepare(`SELECT * FROM tn_rows WHERE book = ?1 AND id = ?2`)
+    .bind(book, id)
+    .first<TnRow>();
+  if (row) await broadcastChapter(env, row.book, row.chapter, { type: "row.upserted", kind: "tn", row });
 }
 
 function bookOr400(c: { env: Env; req: { param(n: string): string } }): string | null {
@@ -397,9 +410,12 @@ noteReview.post("/:book/:id/draft", requireEditor, async (c) => {
 //   kept             → pending (undo), approved/edited, removed
 //   approved/edited  → approved/edited (re-edit), pending (undo: the client put
 //                      replaced_note back first; the landed text becomes the draft)
-//   removed          → pending (undo: the client restored the row first)
+//   removed          → pending (undo: restores the row)
 //
-// To go from approved to kept or removed, the client undoes first.
+// Remove and undo-remove trash or restore the tn row here, in the same D1
+// batch as the decision, so a note is never trashed without the review saying
+// so (the trash route has no status, version or lock check). To go from
+// approved to kept or removed, the client undoes first.
 
 const ResolveBody = z.object({
   status: z.enum(["approved", "edited", "kept", "removed", "pending"]),
@@ -422,11 +438,6 @@ noteReview.post("/:book/:id/resolve", requireEditor, async (c) => {
     return c.json({ error: "validation_failed", issues: parsed.error.issues }, 400);
   }
   const { status, version, note, replaced, draft_rev } = parsed.data;
-
-  // Keep, remove and undo never PATCH tn_rows, so the lock is checked here
-  // (the trash route is lock-exempt by design).
-  const lock = await effectiveBookLock(c.env, book);
-  if (lock) return c.json(bookLockedResponseBody(lock), BOOK_LOCKED_STATUS);
 
   const review = await c.env.DB.prepare(
     `SELECT status, ai_note, master_note, draft_note, landed_note, replaced_note
@@ -456,6 +467,15 @@ noteReview.post("/:book/:id/resolve", requireEditor, async (c) => {
   const conflict = async () =>
     c.json({ error: "decision_conflict", item: await loadItem(c.env, book, id) }, 409);
   const was = review.status;
+  // Keep, remove and undo of a keep or removal change no note text through
+  // PATCH, so the book lock is checked here. Approve and undo-approve are not
+  // checked again: their PATCH already passed the lock, and refusing to record
+  // a note that already landed would only leave it unrecorded.
+  const patchedFirst = status === "approved" || status === "edited" || (status === "pending" && (was === "approved" || was === "edited"));
+  if (!patchedFirst) {
+    const lock = await effectiveBookLock(c.env, book);
+    if (lock) return c.json(bookLockedResponseBody(lock), BOOK_LOCKED_STATUS);
+  }
   const landedNow = normalizeNoteBreaks(tn.note ?? "");
   // The tn row still at the version just read, live or trashed as the decision needs.
   const pinned = (trashed: boolean) =>
@@ -474,14 +494,27 @@ noteReview.post("/:book/:id/resolve", requireEditor, async (c) => {
         .bind(book, id, tn.version, draft_rev)
         .run();
     } else if (was === "removed") {
-      if (!live) return c.json({ error: "still_removed" }, 409);
-      res = await c.env.DB.prepare(
-        `UPDATE note_review
-            SET status = 'pending', resolved_by = NULL, resolved_at = NULL, resolved_version = NULL
-          WHERE book = ?1 AND id = ?2 AND status = 'removed' AND draft_rev = ?4 AND ${pinned(false)}`,
-      )
-        .bind(book, id, tn.version, draft_rev)
-        .run();
+      // Restored here, unless someone already restored it in the editor.
+      const actor = await resolveActorUsername(c.env.DB, userId, c.get("username"));
+      const reopened = `EXISTS (SELECT 1 FROM note_review WHERE book = ?1 AND id = ?2 AND status = 'pending')`;
+      const [r1] = await c.env.DB.batch([
+        c.env.DB.prepare(
+          `UPDATE note_review
+              SET status = 'pending', resolved_by = NULL, resolved_at = NULL, resolved_version = NULL
+            WHERE book = ?1 AND id = ?2 AND status = 'removed' AND draft_rev = ?4 AND ${pinned(!live)}`,
+        ).bind(book, id, tn.version, draft_rev),
+        c.env.DB.prepare(
+          `UPDATE tn_rows SET trashed_at = NULL, updated_at = ?3, ${provenanceSet(4)}
+            WHERE book = ?1 AND id = ?2 AND deleted_at IS NULL AND trashed_at IS NOT NULL AND ${reopened}`,
+        ).bind(book, id, now, ...provenanceValues({ action: "untrash", source: "user", actor })),
+        c.env.DB.prepare(
+          `INSERT INTO edit_log (kind, row_key, book, user_id, prev_version, new_version, action)
+           SELECT 'tn', ?2, book, ?3, version, version, 'untrash' FROM tn_rows
+            WHERE book = ?1 AND id = ?2 AND deleted_at IS NULL AND ?4 = 1 AND ${reopened}`,
+        ).bind(book, id, userId ?? null, live ? 0 : 1),
+      ]);
+      res = r1;
+      if (res.meta.changes && !live) c.executionCtx.waitUntil(broadcastRow(c.env, book, id));
     } else {
       // Undo an approve: the client has already put replaced_note back.
       if (!live) return c.json({ error: "row_gone" }, 404);
@@ -502,7 +535,7 @@ noteReview.post("/:book/:id/resolve", requireEditor, async (c) => {
         `UPDATE note_review
             SET status = 'pending', resolved_by = NULL, resolved_at = NULL, resolved_version = NULL,
                 landed_note = NULL, replaced_note = NULL,
-                draft_note = ?5, draft_by = CASE WHEN ?5 IS NULL THEN NULL ELSE ?6 END,
+                draft_note = ?5, draft_by = CASE WHEN ?5 IS NULL THEN NULL ELSE COALESCE(resolved_by, ?6) END,
                 draft_at = CASE WHEN ?5 IS NULL THEN NULL ELSE ?7 END, draft_rev = draft_rev + 1
           WHERE book = ?1 AND id = ?2 AND status = ?8 AND draft_rev = ?4 AND ${pinned(false)}`,
       )
@@ -540,16 +573,31 @@ noteReview.post("/:book/:id/resolve", requireEditor, async (c) => {
   if (status === "removed") {
     if (was === "removed") return item();
     if (was !== "pending" && was !== "kept") return c.json({ error: "already_applied" }, 409);
-    // The client trashes the row first.
-    if (live) return c.json({ error: "not_removed" }, 409);
-    const res = await c.env.DB.prepare(
-      `UPDATE note_review
-          SET status = 'removed', resolved_by = ?5, resolved_at = ?6, resolved_version = ?3
-        WHERE book = ?1 AND id = ?2 AND status = ?7 AND draft_rev = ?4 AND ${pinned(true)}`,
-    )
-      .bind(book, id, tn.version, draft_rev, userId, now, was)
-      .run();
+    if (!live) return c.json({ error: "row_gone" }, 404);
+    // Decision, trash and its audit row land together or not at all. The trash
+    // only applies if the decision did (the EXISTS), and the audit row only if
+    // the trash did (trashed_at = this request's timestamp), as setTnTrashed does.
+    const actor = await resolveActorUsername(c.env.DB, userId, c.get("username"));
+    const [res] = await c.env.DB.batch([
+      c.env.DB.prepare(
+        `UPDATE note_review
+            SET status = 'removed', resolved_by = ?5, resolved_at = ?6, resolved_version = ?3
+          WHERE book = ?1 AND id = ?2 AND status = ?7 AND draft_rev = ?4 AND ${pinned(false)}`,
+      ).bind(book, id, tn.version, draft_rev, userId, now, was),
+      c.env.DB.prepare(
+        `UPDATE tn_rows SET trashed_at = ?3, updated_at = ?3, ${provenanceSet(4)}
+          WHERE book = ?1 AND id = ?2 AND deleted_at IS NULL AND trashed_at IS NULL
+            AND EXISTS (SELECT 1 FROM note_review WHERE book = ?1 AND id = ?2 AND status = 'removed'
+                          AND resolved_at = ?3 AND resolved_by IS ?7)`,
+      ).bind(book, id, now, ...provenanceValues({ action: "trash", source: "user", actor }), userId ?? null),
+      c.env.DB.prepare(
+        `INSERT INTO edit_log (kind, row_key, book, user_id, prev_version, new_version, action)
+         SELECT 'tn', ?2, book, ?3, version, version, 'trash' FROM tn_rows
+          WHERE book = ?1 AND id = ?2 AND deleted_at IS NULL AND trashed_at = ?4`,
+      ).bind(book, id, userId ?? null, now),
+    ]);
     if (!res.meta.changes) return conflict();
+    c.executionCtx.waitUntil(broadcastRow(c.env, book, id));
     return item();
   }
 
@@ -581,7 +629,7 @@ noteReview.post("/:book/:id/resolve", requireEditor, async (c) => {
     `UPDATE note_review
         SET status = ?5, resolved_by = ?6, resolved_at = ?7, resolved_version = ?3,
             landed_note = CASE WHEN ?5 = 'kept' THEN NULL ELSE ?8 END,
-            replaced_note = CASE WHEN ?5 = 'kept' THEN NULL ELSE ?9 END
+            replaced_note = ?9
       WHERE book = ?1 AND id = ?2 AND status = ?10 AND ai_note = ?11 AND draft_rev = ?4 AND ${pinned(false)}`,
   )
     .bind(book, id, version, draft_rev, recorded, userId, now, note, replacedNote, was, review.ai_note)
