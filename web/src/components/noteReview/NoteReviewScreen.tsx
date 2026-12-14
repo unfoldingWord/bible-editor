@@ -121,7 +121,7 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
   const busyRef = useRef(false);
   // What a PATCH replaced, per book and note, kept until its approve is recorded, so a
   // retry that skips the PATCH can still tell the server what undo puts back.
-  const replacedRef = useRef(new Map<string, { note: string; type: string | null; version: number }>());
+  const replacedRef = useRef(new Map<string, { note: string; type: string | null; landed: string }>());
   const bookRef = useRef(book);
   bookRef.current = book;
   // The book and chapter on screen now. An action that started on another one
@@ -304,23 +304,28 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
     const first = item.status === "pending" || item.status === "kept";
     // Keyed by book too: note IDs are only unique within a book.
     const rkey = `${book}:${item.id}`;
-    // An entry is only good for the version its PATCH wrote: after a reload
-    // that shows someone else's edit, it is stale and is replaced.
+    // An entry is only good while the note still holds the text its PATCH
+    // wrote: once someone else changes the text, it is stale and is replaced.
     const kept = replacedRef.current.get(rkey);
-    const fresh = kept != null && kept.version === item.current_version;
+    const fresh = kept != null && item.current_note === kept.landed;
     if (patched && first && item.current_note != null) {
       replacedRef.current.set(
         rkey,
         fresh
-          ? { ...kept, version: patched.version }
-          : { note: item.current_note, type: item.current_support_reference ?? null, version: patched.version },
+          ? { ...kept, landed: note }
+          : { note: item.current_note, type: item.current_support_reference ?? null, landed: note },
       );
     } else if (!fresh) {
       replacedRef.current.delete(rkey);
     }
     const entry = first ? replacedRef.current.get(rkey) : undefined;
-    // Without a PATCH of ours, the note's type now is what the approve replaces.
-    const was = entry ?? (first && item.current_support_reference !== undefined ? { note: undefined, type: item.current_support_reference } : undefined);
+    // Without a PATCH of ours, the approve replaced nothing: the note's text
+    // and type now are what undo goes back to.
+    const was =
+      entry ??
+      (first && item.current_note != null && item.current_support_reference !== undefined
+        ? { note: item.current_note, type: item.current_support_reference }
+        : undefined);
     const resolveOnce = () =>
       api.resolveNoteReview(book, item.id, {
         status,
@@ -590,16 +595,25 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
   const [historyVersions, setHistoryVersions] = useState<RowHistoryEntry[] | null>(null);
   // Only the newest history request may fill the dialog.
   const historyTicket = useRef(0);
+  // A history dialog belongs to one book: changing book closes it.
+  useEffect(() => {
+    historyTicket.current++;
+    setHistoryId(null);
+    setHistoryVersions(null);
+  }, [book]);
   const openHistory = (item: NoteReviewItem) => {
     if (editing) return;
     setCursorId(item.id);
     setHistoryId(item.id);
     setHistoryVersions(null);
     const ticket = ++historyTicket.current;
+    const forBook = book;
     api
       .getNoteReviewHistory(book, item.id)
       .then((r) => {
-        if (ticket === historyTicket.current) setHistoryVersions(reviewHistoryVersions(item, r.entries));
+        if (ticket === historyTicket.current && bookRef.current === forBook) {
+          setHistoryVersions(reviewHistoryVersions(item, r.entries));
+        }
       })
       .catch(() => {
         if (ticket !== historyTicket.current) return;
