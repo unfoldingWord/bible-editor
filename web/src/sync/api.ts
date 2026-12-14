@@ -1850,6 +1850,8 @@ export interface NoteReviewItem {
   landed_note: string | null;
   /** What the note held before the first approve: what undo puts back (null: master_note). */
   replaced_note: string | null;
+  /** The tn row is in the trash (restorable until the nightly sync). */
+  row_trashed: boolean;
   /** The tn row is missing or deleted, or trashed when the review is not "removed". */
   row_gone: boolean;
 }

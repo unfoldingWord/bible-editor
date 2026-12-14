@@ -24,6 +24,8 @@ export interface ReviewItemLike {
   current_note: string | null;
   current_version: number | null;
   row_gone: boolean;
+  /** The tn row is in the trash (absent in older fixtures). */
+  row_trashed?: boolean;
   /** What undo puts back after an approve (null or absent: master_note). */
   replaced_note?: string | null;
   resolved_version?: number | null;
@@ -73,8 +75,8 @@ export function hasDraft(item: Pick<ReviewItemLike, "status" | "draft_note">): b
 export type RowState = "review" | "saved" | "notRecorded" | "approved" | "approvedEdited" | "kept" | "removed" | "gone";
 
 export function rowState(item: ReviewItemLike): RowState {
-  if (item.row_gone) return "gone";
   if (item.status === "removed") return "removed";
+  if (item.row_gone) return "gone";
   if (item.status === "kept") return "kept";
   if (item.status === "approved") return "approved";
   if (item.status === "edited") return "approvedEdited";
@@ -108,6 +110,8 @@ export function rowCaption(item: ReviewItemLike): string {
     case "kept":
       return "Original kept: the AI rewrite was not used";
     case "removed":
+      if (item.row_gone) return "Removed: deleted for good by the nightly sync";
+      if (item.row_trashed === false) return "Removed here, but restored in the editor. Undo to review it again";
       return "This note will be deleted. Undo brings it back";
     case "gone":
       return "This note was deleted in Bible Editor";

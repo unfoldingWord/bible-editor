@@ -107,6 +107,9 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
   const itemsRef = useRef(items);
   itemsRef.current = items;
   const busyRef = useRef(false);
+  // What a PATCH replaced, per note, kept until its approve is recorded, so a
+  // retry that skips the PATCH can still tell the server what undo puts back.
+  const replacedRef = useRef(new Map<string, string>());
   const bookRef = useRef(book);
   bookRef.current = book;
   // The book and chapter on screen now. An action that started on another one
@@ -276,11 +279,16 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
       note = patched.note ?? text;
     }
     // A first approve tells the server what it replaced, so undo can put it back.
-    const replaced = patched && (item.status === "pending" || item.status === "kept") ? (item.current_note ?? undefined) : undefined;
+    const first = item.status === "pending" || item.status === "kept";
+    if (patched && first && item.current_note != null && !replacedRef.current.has(item.id)) {
+      replacedRef.current.set(item.id, item.current_note);
+    }
+    const replaced = first ? replacedRef.current.get(item.id) : undefined;
     const resolveOnce = () => api.resolveNoteReview(book, item.id, { status, version, note, replaced, draft_rev: item.draft_rev });
     let failure: unknown;
     try {
       commit(await resolveOnce(), moveCursor, scope);
+      replacedRef.current.delete(item.id);
       return null;
     } catch (e) {
       failure = e;
@@ -288,6 +296,7 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
     if (isTransientError(failure)) {
       try {
         commit(await resolveOnce(), moveCursor, scope);
+        replacedRef.current.delete(item.id);
         return null;
       } catch (e) {
         failure = e;
@@ -351,13 +360,15 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
           const nextItems = itemsRef.current.map((i) => (i.id === item.id ? { ...i, current_note: note, current_version: version } : i));
           itemsRef.current = nextItems;
           setItems(nextItems);
-          if (isTransientError(e)) return { message: "The note was put back, but the undo wasn't recorded. Press Undo again.", reload: false };
+          const why = reviewErrorMessage(e, "resolve");
+          if (!why.reload) return { message: `The original is back in the note, but the undo wasn't recorded. ${why.message === LOCKED_MESSAGE ? "The book is locked; press Undo again once it is unlocked." : "Press Undo again."}`, reload: false };
+          return why;
         }
         return reviewErrorMessage(e, "resolve");
       }
     }
     try {
-      if (item.status === "removed") await api.restoreNote(item.id, book);
+      // A removed note is restored by the server in the same step.
       commit(await resolve({}), false, scope);
       return null;
     } catch (e) {
@@ -388,26 +399,19 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
     }
   };
 
-  // Remove: trash the note (the normal delete; restorable until the nightly
-  // sync), then record it. An approved note is undone first, so a later undo
-  // brings back the original text.
+  // Remove: the server trashes the note (the normal delete, restorable until
+  // the nightly sync) in the same step as recording it. An approved note is
+  // undone first, so a later undo brings back the original text.
   const removeOne = async (item: NoteReviewItem): Promise<ReviewError | null> => {
     const scope = scopeRef.current;
     const open = item.status === "kept" ? item : await reopen(item);
     if (isErr(open)) return open;
     try {
-      await api.trashNote(item.id, book);
-    } catch (e) {
-      return reviewErrorMessage(e, "patch");
-    }
-    try {
       commit(await api.resolveNoteReview(book, item.id, { status: "removed", draft_rev: open.draft_rev }), true, scope);
+      setBanner({ severity: "info", text: "Note removed. Undo (U) brings it back until the nightly sync." });
       return null;
     } catch (e) {
-      // Not recorded (a lock, another reviewer, the network): put the note
-      // back, so it is never trashed without the review saying so.
-      await api.restoreNote(item.id, book).catch(() => undefined);
-      return { ...reviewErrorMessage(e, "resolve"), reload: true };
+      return reviewErrorMessage(e, "resolve");
     }
   };
 
@@ -818,7 +822,7 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
             </>
           )}
           <Typography variant="caption" color="text.secondary" sx={{ marginInlineStart: "auto !important", textAlign: "end" }}>
-            J/K move · A approve · E edit · O keep original · U undo · X check · [ ] verse
+            J/K move · A approve · E edit · O keep original · U undo · R back to AI rewrite · X check · [ ] verse
           </Typography>
         </Stack>
       </Box>
