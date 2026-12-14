@@ -404,7 +404,10 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
       commit(await api.resolveNoteReview(book, item.id, { status: "removed", draft_rev: open.draft_rev }), true, scope);
       return null;
     } catch (e) {
-      return reviewErrorMessage(e, "resolve");
+      // Not recorded (a lock, another reviewer, the network): put the note
+      // back, so it is never trashed without the review saying so.
+      await api.restoreNote(item.id, book).catch(() => undefined);
+      return { ...reviewErrorMessage(e, "resolve"), reload: true };
     }
   };
 
