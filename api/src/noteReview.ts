@@ -540,7 +540,7 @@ noteReview.post("/:book/:id/resolve", requireEditor, async (c) => {
   const patchedFirst =
     patchDecision &&
     (await c.env.DB.prepare(
-      `SELECT 1 AS ok FROM edit_log WHERE kind = 'tn' AND row_key = ?2 AND book = ?1 AND new_version = ?3 AND user_id IS ?4 LIMIT 1`,
+      `SELECT 1 AS ok FROM edit_log WHERE kind = 'tn' AND row_key = ?2 AND book = ?1 AND new_version = ?3 AND user_id IS ?4 AND action = 'update' LIMIT 1`,
     )
       .bind(book, id, tn.version, userId ?? null)
       .first()) != null;
