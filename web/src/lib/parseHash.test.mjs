@@ -129,6 +129,13 @@ assert(stripCommentParam("") === "", "empty hash: unchanged");
   assert(loc.book === "ZEC" && loc.chapter === 5 && loc.verse === 3, "round trip: location preserved");
 }
 
+// --- review route: chapter below 1 parses to 1 ---
+{
+  assert(parseHashString("#/review/ZEC/0", DEFAULT_BOOK).chapter === 1, "review: chapter 0 parses to 1");
+  const loc = parseHashString("#/review/ZEC/4", DEFAULT_BOOK);
+  assert(loc.review === true && loc.book === "ZEC" && loc.chapter === 4, "review: chapter 4 unchanged");
+}
+
 if (failed) {
   console.error(`\n${failed} test(s) failed`);
   process.exit(1);

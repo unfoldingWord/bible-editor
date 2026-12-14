@@ -246,11 +246,13 @@ export function App() {
   // on a different device / after a logout can land back here.
   useEffect(() => {
     if (auth.kind !== "ready") return;
+    // The review and admin screens are not places to come back to.
+    if (loc.review || loc.admin) return;
     const t = setTimeout(() => {
       void updateLastLocation(loc.book, loc.chapter, loc.verse);
     }, 1500);
     return () => clearTimeout(t);
-  }, [auth.kind, loc.book, loc.chapter, loc.verse]);
+  }, [auth.kind, loc.book, loc.chapter, loc.verse, loc.review, loc.admin]);
 
   // Must run before any of the early returns below — otherwise the hook is
   // conditionally invoked across renders (loading → ready calls one extra

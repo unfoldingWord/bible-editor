@@ -6,7 +6,7 @@ import {
   editedSinceImport,
   workingText,
   rightText,
-  rightHeader,
+  rowCaption,
   hasDraft,
   canSaveDraft,
   effectiveStatus,
@@ -76,13 +76,18 @@ test("rightText: working copy while undecided, what landed after a decision", ()
   assert.equal(workingText(item({ draft_note: "my edit" })), "my edit");
 });
 
-test("hasDraft / rightHeader: draft chip only on a pending note with a saved edit", () => {
+test("hasDraft / rowCaption: draft chip only on a pending note with a saved edit", () => {
   assert.equal(hasDraft(item()), false);
   assert.equal(hasDraft(item({ draft_note: "my edit" })), true);
   assert.equal(hasDraft(item({ status: "approved", draft_note: "my edit" })), false);
-  assert.deepEqual(rightHeader(item()), { label: "AI rewrite", by: null });
-  assert.deepEqual(rightHeader(item({ draft_note: "x", draft_by_username: "ann" })), { label: "Edited", by: "ann" });
-  assert.deepEqual(rightHeader(item({ status: "approved", current_note: "new text" })), { label: "Landed in the note", by: null });
+  assert.equal(rowCaption(item()), "AI rewrite");
+  assert.equal(rowCaption(item({ draft_note: "x", draft_by_username: "ann" })), "Edited by ann (not approved)");
+  assert.equal(rowCaption(item({ draft_note: "x" })), "Edited (not approved)");
+  assert.equal(rowCaption(item({ status: "approved", current_note: "new text" })), "Approved");
+  assert.equal(rowCaption(item({ status: "edited", current_note: "mine" })), "Edited and approved");
+  assert.equal(rowCaption(item({ status: "kept" })), "Kept master");
+  // A draft left over on a decided row is not shown as the row's state.
+  assert.equal(rowCaption(item({ status: "kept", draft_note: "x", draft_by_username: "ann" })), "Kept master");
 });
 
 test("editedSinceImport: pending and the note moved since import or since the branch cut", () => {
@@ -210,7 +215,10 @@ test("canKeep / canUndoKeep", () => {
   assert.equal(canKeep(item()), true);
   assert.equal(canKeep(item({ current_note: "new text" })), false); // the text to land is in the note
   assert.equal(canKeep(item({ draft_note: "mine", current_note: "mine" })), false);
-  assert.equal(canKeep(item({ draft_note: "mine", current_note: "new text" })), true);
+  // The server refuses a keep when the AI text or the saved edit is already in the note.
+  assert.equal(canKeep(item({ draft_note: "mine", current_note: "new text" })), false);
+  assert.equal(canKeep(item({ draft_note: "mine", current_note: "x\\ny" })), true);
+  assert.equal(canKeep(item({ ai_note: "x\\ny", draft_note: "mine", current_note: "x\ny" })), false);
   assert.equal(canKeep(item({ row_gone: true })), false);
   assert.equal(canKeep(item({ status: "kept" })), false);
   assert.equal(canUndoKeep(item({ status: "kept" })), true);
@@ -239,6 +247,11 @@ test("nextPendingIndex finds the next pending row, wrapping once", () => {
   const done = [item({ status: "approved" }), item({ status: "kept" })];
   assert.equal(nextPendingIndex(done, 0), -1);
   assert.equal(nextPendingIndex([], -1), -1);
+  // Saved but not recorded (reads approved, database status pending): still next.
+  const saved = [item({ id: "a", status: "approved" }), item({ id: "b", current_note: "new text" })];
+  assert.equal(effectiveStatus(saved[1]), "approved");
+  assert.equal(nextPendingIndex(saved, 0), 1);
+  assert.equal(nextPendingIndex(saved, -1), 1);
 });
 
 test("shortSupportRef", () => {

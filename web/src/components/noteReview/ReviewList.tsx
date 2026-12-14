@@ -13,7 +13,7 @@ import CheckIcon from "@mui/icons-material/Check";
 import { alpha, useTheme } from "@mui/material/styles";
 import type { NoteReviewItem } from "../../sync/api";
 import { carryRapidSelection, NO_RAPID_SELECTION, type RapidSelection } from "../../lib/rapidSelection";
-import { ORIGINAL_FONT_STACK, diffSegments, display, rightText, type ReviewStatus } from "../../lib/noteReview";
+import { ORIGINAL_FONT_STACK, diffSegments, display, rightText, rowCaption, type ReviewStatus } from "../../lib/noteReview";
 import type { DiffOp } from "../../lib/wordDiff";
 import { ChangedChip, DraftChip, GoneChip, INSPIRE, NotRecordedChip, ReviewStatusChip } from "./StatusChip";
 
@@ -40,8 +40,6 @@ export interface ReviewListProps {
   selectionScope: string;
   /** The verse panel, pinned above the list. */
   header: ReactNode;
-  /** Right column header: what the text there is, and who edited it. */
-  rightHeader: { label: string; by: string | null };
   /** The note the editor is open on, or null. */
   editingId: string | null;
   editor: ReactNode;
@@ -127,6 +125,13 @@ function NoteCells({ row, editing, editor, actionsOff, onEdit }: { row: ReviewRo
         {gone ? display(item.master_note) : <DiffText ops={seg.master} kind="del" />}
       </Typography>
       <Box sx={{ minWidth: 0 }}>
+        <Typography
+          component="span"
+          data-review-caption=""
+          sx={{ display: "block", paddingInline: 1, paddingBlockStart: 0.5, fontSize: "0.6875rem", fontWeight: 700, color: "text.secondary" }}
+        >
+          {rowCaption(item)}
+        </Typography>
         {editing ? (
           editor
         ) : (
@@ -163,7 +168,7 @@ function NoteCells({ row, editing, editor, actionsOff, onEdit }: { row: ReviewRo
 
 export function ReviewList(props: ReviewListProps) {
   const {
-    rows, currentId, selectionScope, header, rightHeader, editingId, editor, footer, busy, actionsOff, showChecks,
+    rows, currentId, selectionScope, header, editingId, editor, footer, busy, actionsOff, showChecks,
     onSelect, onEdit, onApprove, onNext, onPrev, onPrevVerse, onNextVerse, onApproveCurrent,
     onStartEdit, onStopEdit, onSaveEdit, onSaveDraft, onRestoreAi, bulk,
   } = props;
@@ -382,14 +387,7 @@ export function ReviewList(props: ReviewListProps) {
             <span>Status · note</span>
             <span>Quote</span>
             <span>Master</span>
-            <span>
-              {rightHeader.label}
-              {rightHeader.by && (
-                <Box component="span" sx={{ fontWeight: 400, textTransform: "none", letterSpacing: 0, marginInlineStart: 0.75 }}>
-                  by {rightHeader.by}
-                </Box>
-              )}
-            </span>
+            <span>Working copy</span>
           </Box>
         </Box>
 

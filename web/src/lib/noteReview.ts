@@ -64,11 +64,13 @@ export function hasDraft(item: Pick<ReviewItemLike, "status" | "draft_note">): b
   return item.status === "pending" && item.draft_note != null;
 }
 
-// The right column's header for a row: what the text in it is.
-export function rightHeader(item: ReviewItemLike): { label: string; by: string | null } {
-  if (hasDraft(item)) return { label: "Edited", by: item.draft_by_username ?? null };
-  if (item.status === "approved" || item.status === "edited") return { label: "Landed in the note", by: null };
-  return { label: "AI rewrite", by: null };
+// The small caption above a row's right-cell text: what the text in it is.
+export function rowCaption(item: ReviewItemLike): string {
+  if (hasDraft(item)) return item.draft_by_username ? `Edited by ${item.draft_by_username} (not approved)` : "Edited (not approved)";
+  if (item.status === "approved") return "Approved";
+  if (item.status === "edited") return "Edited and approved";
+  if (item.status === "kept") return "Kept master";
+  return "AI rewrite";
 }
 
 // The editor's Hebrew/Greek stack (NoteCard, ScriptureColumn), so pointed
@@ -128,10 +130,16 @@ export function canSaveDraft(item: ReviewItemLike, ctx: { locked: boolean; viewe
   return !ctx.locked && !ctx.viewer && !item.row_gone && item.status === "pending";
 }
 
-// Keep current is for a note still waiting for a decision whose text to land
-// is not already in the note (then it has landed, and keeping makes no sense).
+// Keep master is for a note still waiting for a decision whose text to land
+// (the AI rewrite or the saved edit) is not already in the note: then it has
+// landed, and keeping makes no sense. The server refuses the same cases.
 export function canKeep(item: ReviewItemLike): boolean {
-  return item.status === "pending" && !item.row_gone && effectiveStatus(item) !== "approved";
+  if (item.status !== "pending" || item.row_gone || effectiveStatus(item) === "approved") return false;
+  if (item.current_note != null) {
+    const cur = display(item.current_note);
+    if (cur === display(item.ai_note) || (item.draft_note != null && cur === display(item.draft_note))) return false;
+  }
+  return true;
 }
 
 // Undo keep needs a note that still exists.
@@ -168,13 +176,15 @@ export function visibleItems<T extends ReviewItemLike>(items: T[], filter: Filte
 }
 
 // The row after `from` (or the first row when from < 0) that still needs a
-// decision; -1 when none. Wraps once so the last row finds earlier ones.
+// decision; -1 when none. Wraps once so the last row finds earlier ones. The
+// database status decides: a row saved but not recorded (it reads approved)
+// still needs its decision.
 export function nextPendingIndex(items: ReviewItemLike[], from: number): number {
   const n = items.length;
   for (let step = 1; step <= n; step++) {
     const i = (from + step + n) % n;
     if (i === from) break;
-    if (effectiveStatus(items[i]) === "pending" && !items[i].row_gone) return i;
+    if (items[i].status === "pending" && !items[i].row_gone) return i;
   }
   return -1;
 }

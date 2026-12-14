@@ -44,7 +44,7 @@ export function parseHashString(hash: string, defaultBook: string): Location {
   if (rv) {
     return {
       book: rv[1] ? rv[1].toUpperCase() : defaultBook,
-      chapter: rv[2] ? parseInt(rv[2], 10) : 1,
+      chapter: rv[2] ? Math.max(1, parseInt(rv[2], 10)) : 1,
       verse: 1,
       review: true,
     };

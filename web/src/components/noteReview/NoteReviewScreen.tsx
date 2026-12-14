@@ -49,7 +49,6 @@ import {
   nextPendingIndex,
   NOT_RECORDED_MESSAGE,
   reviewErrorMessage,
-  rightHeader,
   shortSupportRef,
   shouldSkipPatch,
   visibleItems,
@@ -101,6 +100,10 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
   const busyRef = useRef(false);
   const bookRef = useRef(book);
   bookRef.current = book;
+  // The book and chapter on screen now. An action that started on another one
+  // must not write its result into the rows shown.
+  const scopeRef = useRef(`${book}:${chapter}`);
+  scopeRef.current = `${book}:${chapter}`;
   // The chapter the loaded rows belong to: a reload of the same chapter keeps
   // the cursor and the touched rows.
   const loadedScopeRef = useRef("");
@@ -207,10 +210,10 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
           // Saved but not recorded: the note already holds the text to land, the decision is missing.
           recordOnly: status === "approved" && item.status === "pending",
           draft: hasDraft(item),
-          approvable: canApprove(item, { locked: false, viewer: false }),
+          approvable: canApprove(item, { locked, viewer }),
         };
       }),
-    [visible, tnById, currentId],
+    [visible, tnById, currentId, locked, viewer],
   );
 
   const tnCurrent = current ? tnById.get(current.id) : undefined;
@@ -220,7 +223,9 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
 
   // Replace one item with the server's copy and move the cursor to the next
   // pending row (rows resolved here stay visible via `touched`).
-  const commit = (updated: NoteReviewItem, moveCursor: boolean) => {
+  // A result for a book or chapter that is no longer on screen is dropped.
+  const commit = (updated: NoteReviewItem, moveCursor: boolean, scope: string) => {
+    if (scopeRef.current !== scope) return;
     const nextItems = itemsRef.current.map((i) => (i.id === updated.id ? updated : i));
     itemsRef.current = nextItems;
     setItems(nextItems);
@@ -244,6 +249,7 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
   // PATCH. A resolve that fails for a network or server reason is retried once.
   const approveOne = async (item: NoteReviewItem, typed: string | undefined, moveCursor: boolean): Promise<ReviewError | null> => {
     if (item.current_version == null) return { message: "Couldn't save. Try again.", reload: false };
+    const scope = scopeRef.current;
     const { text, status } = approveDecision(item, typed);
     let version = item.current_version;
     let note = item.current_note ?? text;
@@ -257,38 +263,40 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
       version = patched.version;
       note = patched.note ?? text;
     }
-    const resolveOnce = () => api.resolveNoteReview(book, item.id, { status, version, note });
+    const resolveOnce = () => api.resolveNoteReview(book, item.id, { status, version, note, draft_rev: item.draft_rev });
     let failure: unknown;
     try {
-      commit(await resolveOnce(), moveCursor);
+      commit(await resolveOnce(), moveCursor, scope);
       return null;
     } catch (e) {
       failure = e;
     }
     if (isTransientError(failure)) {
       try {
-        commit(await resolveOnce(), moveCursor);
+        commit(await resolveOnce(), moveCursor, scope);
         return null;
       } catch (e) {
         failure = e;
       }
     }
-    if (patched && isTransientError(failure)) {
-      // The note is saved: remember its new version so a retry sends the right If-Match.
+    if (patched && scopeRef.current === scope) {
+      // The note is saved, whatever went wrong recording it: remember its new
+      // version so a retry sends the right If-Match and the row shows what is in the note.
       const saved = { current_note: note, current_version: version };
       const nextItems = itemsRef.current.map((i) => (i.id === item.id ? { ...i, ...saved } : i));
       itemsRef.current = nextItems;
       setItems(nextItems);
-      return { message: NOT_RECORDED_MESSAGE, reload: false };
     }
+    if (patched && isTransientError(failure)) return { message: NOT_RECORDED_MESSAGE, reload: false };
     return reviewErrorMessage(failure, "resolve");
   };
 
   // Saves (note: text) or clears (note: null) the reviewer's draft. note_review
   // only; tn_rows is never written. The cursor stays where it is.
   const draftOne = async (item: NoteReviewItem, note: string | null): Promise<ReviewError | null> => {
+    const scope = scopeRef.current;
     try {
-      commit(await api.saveNoteReviewDraft(book, item.id, note, item.draft_rev), false);
+      commit(await api.saveNoteReviewDraft(book, item.id, note, item.draft_rev), false, scope);
       return null;
     } catch (e) {
       return reviewErrorMessage(e, "draft");
@@ -296,9 +304,10 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
   };
 
   const keepOne = async (item: NoteReviewItem, status: "kept" | "pending", moveCursor: boolean): Promise<ReviewError | null> => {
+    const scope = scopeRef.current;
     try {
-      const res = await api.resolveNoteReview(book, item.id, { status });
-      commit(res, moveCursor);
+      const res = await api.resolveNoteReview(book, item.id, { status, draft_rev: item.draft_rev });
+      commit(res, moveCursor, scope);
       return null;
     } catch (e) {
       return reviewErrorMessage(e, "resolve");
@@ -384,6 +393,13 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
     void guarded(() => draftOne(item, note)).then((ok) => {
       if (ok) setEditingId((id) => (id === item.id ? null : id));
     });
+  };
+  // Ctrl/Cmd+S: does what the Save button does, and nothing at all (editor
+  // stays open, no banner) when that button is disabled.
+  const saveDraftShortcut = () => {
+    const item = editedItem();
+    if (!item || !canSaveDraft(item, ctx)) return;
+    saveDraft();
   };
   // Restore AI rewrite: drop the saved edit.
   const restoreAi = () => {
@@ -523,7 +539,7 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
       <Select
         size="small"
         value={book}
-        disabled={editing}
+        disabled={editing || busy}
         onChange={(e) => onNavigate(e.target.value, 1)}
         inputProps={{ "aria-label": "Book" }}
         sx={{ minWidth: 150 }}
@@ -537,7 +553,7 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
       <Select
         size="small"
         value={chapter}
-        disabled={editing}
+        disabled={editing || busy}
         onChange={(e) => onNavigate(book, Number(e.target.value))}
         inputProps={{ "aria-label": "Chapter" }}
         sx={{ minWidth: 130 }}
@@ -554,7 +570,7 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
       <ToggleButtonGroup
         size="small"
         exclusive
-        disabled={editing}
+        disabled={editing || busy}
         value={filter}
         onChange={(_, v: FilterMode | null) => v && changeFilter(v)}
         aria-label="Which notes to show"
@@ -705,7 +721,6 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
         rows={rows}
         currentId={currentId}
         selectionScope={`${book}:${chapter}`}
-        rightHeader={current ? rightHeader(current) : { label: "AI rewrite", by: null }}
         header={<VersePanel versesByVersion={chapterData?.verses ?? null} verse={current?.verse ?? null} quote={origQuote} loading={false} />}
         editingId={editingId}
         editor={editor}
@@ -732,7 +747,7 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
         onStartEdit={startEdit}
         onStopEdit={stopEdit}
         onSaveEdit={saveEdit}
-        onSaveDraft={saveDraft}
+        onSaveDraft={saveDraftShortcut}
         onRestoreAi={restoreAi}
         bulk={{ running: bulkRunning, onApprove: bulkApprove, onKeep: bulkKeep }}
       />

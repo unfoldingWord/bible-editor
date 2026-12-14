@@ -1896,6 +1896,8 @@ export interface NoteReviewResolveBody {
   status: NoteReviewStatus;
   version?: number;
   note?: string;
+  /** The item's draft_rev as last seen: a draft saved since then is a 409. */
+  draft_rev: number;
 }
 
 export const api = {
