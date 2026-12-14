@@ -263,8 +263,8 @@ export function deriveMergeBase(
   const outside = new Set<string>();
   for (const c of commits) {
     for (const p of c.parents ?? []) {
-      // A parent without a string sha is unreadable, not a branch point.
-      if (typeof p?.sha !== "string") continue;
+      // A parent without a string sha can't be read, so the base can't be trusted.
+      if (typeof p?.sha !== "string") return { error: "ambiguous" };
       if (!inList.has(p.sha)) outside.add(p.sha);
     }
   }

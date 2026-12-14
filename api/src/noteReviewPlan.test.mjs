@@ -238,12 +238,12 @@ const plan = (o) => planNoteReviewImport({ branchRows: [], baseRows: [], editorR
     "changedSinceBase ignores resolved and drafted rows");
 }
 
-// A7: deriveMergeBase ignores parents without a string sha.
+// A7: any parent without a string sha makes the base ambiguous.
 {
   const r = deriveMergeBase([{ sha: "c1", parents: [{}] }], 1);
   assert(r.error === "ambiguous", "parent without a sha is ambiguous, not a base");
   const q = deriveMergeBase([{ sha: "c1", parents: [{ sha: 5 }, { sha: "base" }] }], 1);
-  assert(q.sha === "base", "non-string parent sha is ignored");
+  assert(q.error === "ambiguous", "a malformed parent next to a good one is still ambiguous");
 }
 
 if (failed) {
