@@ -47,6 +47,7 @@ import {
 } from "../../lib/noteReview";
 import { ReviewList, type ReviewRow } from "./ReviewList";
 import { VersePanel } from "./VersePanel";
+import { ConfirmDialog } from "../ConfirmDialog";
 
 interface Props {
   book: string;
@@ -67,6 +68,7 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const [confirmStale, setConfirmStale] = useState<NoteReviewItem | null>(null);
   const [filter, setFilter] = useState<FilterMode>("pending");
   // Rows resolved during this visit: they stay listed under "Pending only" until
   // the chapter is reloaded or the filter changes, so the cursor does not jump.
@@ -241,6 +243,11 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
 
   const approveItem = (item: NoteReviewItem) => {
     if (!canApprove(item, ctx) || effectiveStatus(item) === "approved") return;
+    // Approving would replace an edit someone made after the AI's copy: ask.
+    if (changedSinceBase(item)) {
+      setConfirmStale(item);
+      return;
+    }
     void guarded(() => approveOne(item, undefined, true));
   };
   const approveCurrent = () => current && approveItem(current);
@@ -279,8 +286,15 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
     let firstError: ReviewError | null = null;
     let reloadNeeded = false;
     let skippedEdited = 0;
+    // Bulk verbs act only on notes still waiting for a decision: a note
+    // someone already approved, edited or kept (still shown while the filter
+    // keeps touched rows) is never changed by a select-all.
+    const todo = ids.filter((id) => {
+      const item = itemsRef.current.find((i) => i.id === id);
+      return item != null && effectiveStatus(item) === "pending";
+    });
     try {
-      for (const id of ids) {
+      for (const id of todo) {
         const item = itemsRef.current.find((i) => i.id === id);
         if (!item || !canApprove(item, ctx)) {
           left.push(id);
@@ -300,7 +314,7 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
           reloadNeeded ||= err.reload;
           if (err.message === LOCKED_MESSAGE) {
             // Every later row would fail the same way.
-            left.push(...ids.slice(ids.indexOf(id) + 1));
+            left.push(...todo.slice(todo.indexOf(id) + 1));
             break;
           }
         }
@@ -310,9 +324,9 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
       setBusy(false);
       setBulkRunning(false);
     }
-    const done = ids.length - left.length;
+    const done = todo.length - left.length;
     const text =
-      bulkResultMessage(verb, done, ids.length) +
+      (todo.length === 0 ? "None of the selected notes is waiting for a decision." : bulkResultMessage(verb, done, todo.length)) +
       (skippedEdited > 0
         ? ` ${skippedEdited} ${skippedEdited === 1 ? "was" : "were"} edited by someone after the AI copy; approve ${skippedEdited === 1 ? "it" : "them"} one at a time.`
         : "") +
@@ -582,6 +596,19 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
         </Alert>
       )}
       {body}
+      <ConfirmDialog
+        open={confirmStale != null}
+        title="Replace a newer edit?"
+        description="Someone edited this note after the AI made its copy. The rewrite doesn't include that edit, so approving it replaces their change. Approve anyway, or edit the rewrite to keep their change."
+        confirmLabel="Approve anyway"
+        confirmColor="warning"
+        onCancel={() => setConfirmStale(null)}
+        onConfirm={() => {
+          const item = confirmStale;
+          setConfirmStale(null);
+          if (item) void guarded(() => approveOne(item, undefined, true));
+        }}
+      />
     </Box>
   );
 }

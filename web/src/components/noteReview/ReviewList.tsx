@@ -13,7 +13,7 @@ import CheckIcon from "@mui/icons-material/Check";
 import { alpha, useTheme } from "@mui/material/styles";
 import type { NoteReviewItem } from "../../sync/api";
 import { carryRapidSelection, NO_RAPID_SELECTION, type RapidSelection } from "../../lib/rapidSelection";
-import { diffSegments, display, type ReviewStatus } from "../../lib/noteReview";
+import { ORIGINAL_FONT_STACK, diffSegments, display, type ReviewStatus } from "../../lib/noteReview";
 import type { DiffOp } from "../../lib/wordDiff";
 import { ChangedChip, GoneChip, INSPIRE, ReviewStatusChip } from "./StatusChip";
 
@@ -506,7 +506,7 @@ export function ReviewList(props: ReviewListProps) {
                   component="p"
                   dir="auto"
                   data-review-quote=""
-                  sx={{ m: 0, paddingBlockStart: 0.5, fontSize: "1rem", lineHeight: 1.55, textAlign: "start", minWidth: 0 }}
+                  sx={{ m: 0, paddingBlockStart: 0.5, fontFamily: ORIGINAL_FONT_STACK, fontSize: "1rem", lineHeight: 1.55, textAlign: "start", minWidth: 0 }}
                 >
                   {r.quote || "—"}
                 </Typography>

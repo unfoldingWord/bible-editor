@@ -37,10 +37,17 @@ export function diffSegments(
   };
 }
 
+// The editor's Hebrew/Greek stack (NoteCard, ScriptureColumn), so pointed
+// text renders with the same fonts as the rest of the app.
+export const ORIGINAL_FONT_STACK = '"Times New Roman","SBL Hebrew","Cardo",serif';
+
 // True when the note in the editor no longer matches the copy the AI started
 // from, i.e. someone edited it after the AI made its copy.
+// Once the rewrite is in the note, the difference from the base is the
+// rewrite itself, not someone else's edit.
 export function changedSinceBase(item: ReviewItemLike): boolean {
   if (item.row_gone || item.current_note == null) return false;
+  if (display(item.current_note) === display(item.ai_note)) return false;
   return display(item.current_note) !== display(item.base_note);
 }
 

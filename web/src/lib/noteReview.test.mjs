@@ -58,6 +58,8 @@ test("changedSinceBase", () => {
   assert.equal(changedSinceBase(item({ current_note: "edited later" })), true);
   assert.equal(changedSinceBase(item({ base_note: "a\\nb", current_note: "a\nb" })), false);
   assert.equal(changedSinceBase(item({ row_gone: true, current_note: null })), false);
+  // After the rewrite lands, current differs from base by the rewrite itself: not a flag.
+  assert.equal(changedSinceBase(item({ base_note: "old", ai_note: "new", current_note: "new" })), false);
 });
 
 test("effectiveStatus derives approved when the note already equals the AI note", () => {

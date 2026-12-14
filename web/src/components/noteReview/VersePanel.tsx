@@ -6,7 +6,7 @@ import Box from "@mui/material/Box";
 import Typography from "@mui/material/Typography";
 import { alpha } from "@mui/material/styles";
 import type { ChapterPayload } from "../../sync/api";
-import { highlightSplit, pickVersionKey, verseTextFor } from "../../lib/noteReview";
+import { ORIGINAL_FONT_STACK, highlightSplit, pickVersionKey, verseTextFor } from "../../lib/noteReview";
 
 const KINDLE = "#E59D33";
 
@@ -35,7 +35,7 @@ function Column({
         dir={dir ?? "auto"}
         lang={dir === "rtl" ? "he" : undefined}
         data-review-verse={label}
-        sx={{ m: 0, fontSize: "1rem", lineHeight: 1.55, textAlign: "start", unicodeBidi: "isolate" }}
+        sx={{ m: 0, fontSize: "1rem", lineHeight: 1.55, textAlign: "start", unicodeBidi: "isolate", ...(dir === "rtl" || dir === "ltr" ? { fontFamily: ORIGINAL_FONT_STACK } : {}) }}
       >
         {text === "" ? (
           <Box component="em" sx={{ color: "text.secondary" }}>
