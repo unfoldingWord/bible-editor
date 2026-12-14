@@ -267,6 +267,18 @@ test("note type: a changed type is an edit, and the type goes with the text", ()
   assert.equal(undoTargetType({ ...typed, status: "approved" }), "rc://a");
 });
 
+test("note type: the note's type now is the baseline, not the import-time type", () => {
+  // Someone set rc://z in the editor after import: approving keeps it and is not an edit.
+  const moved = item({ master_support_reference: "rc://a", current_support_reference: "rc://z" });
+  assert.equal(workingType(moved), "rc://z");
+  assert.deepEqual(approveDecision(moved), { text: "new text", type: "rc://z", status: "approved" });
+  // An approve that cleared the type shows no type, not the original.
+  const cleared = item({ status: "edited", current_note: "new text", master_support_reference: "rc://a", current_support_reference: null });
+  assert.equal(rightType(cleared), null);
+  // A saved edit's type would replace one set in the editor since: warn.
+  assert.equal(editedSinceImport({ ...moved, draft_note: "mine", draft_support_reference: "rc://b", current_note: "old" }), true);
+});
+
 test("rowState and the editor open on the text the row shows", () => {
   assert.equal(rowState(item()), "review");
   assert.equal(rowState(item({ draft_note: "mine" })), "saved");

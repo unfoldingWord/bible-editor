@@ -66,15 +66,32 @@ export function sameType(a: string | null | undefined, b: string | null | undefi
   return (a ?? "") === (b ?? "");
 }
 
-// The type that goes with workingText: the saved edit's, else the original.
+// The note's type now (in the editor), falling back to the import-time type
+// when the item does not carry it.
+function liveType(item: ReviewItemLike): string | null {
+  if (item.current_note != null && item.current_support_reference !== undefined) return item.current_support_reference;
+  return item.master_support_reference ?? null;
+}
+
+// The type that goes with workingText: the saved edit's, else the note's own
+// type as it is now (so approving never undoes a type set in the editor).
 export function workingType(item: ReviewItemLike): string | null {
-  return item.draft_note != null ? (item.draft_support_reference ?? null) : (item.master_support_reference ?? null);
+  return item.draft_note != null ? (item.draft_support_reference ?? null) : liveType(item);
 }
 
 // The type shown with rightText.
 export function rightType(item: ReviewItemLike): string | null {
   if (item.status === "pending" || item.current_note == null) return workingType(item);
-  return item.current_support_reference ?? item.master_support_reference ?? null;
+  return liveType(item);
+}
+
+// The type an approve is measured against: for a note already approved, the
+// one its first approve replaced; otherwise the note's type now.
+function baseType(item: ReviewItemLike): string | null {
+  if (item.status === "approved" || item.status === "edited") {
+    return (item.replaced_note != null ? item.replaced_support_reference : item.master_support_reference) ?? null;
+  }
+  return liveType(item);
 }
 
 // The right column's text (verbatim). While the note still waits for a
@@ -152,6 +169,10 @@ export const ORIGINAL_FONT_STACK = '"Times New Roman","SBL Hebrew","Cardo",serif
 // only records the decision), and never for a decided row.
 export function editedSinceImport(item: ReviewItemLike): boolean {
   if (item.status !== "pending" || item.row_gone || item.current_note == null) return false;
+  // A type changed in the editor since import, which a saved edit would replace.
+  if (item.draft_note != null && item.current_support_reference !== undefined &&
+      !sameType(item.current_support_reference, item.master_support_reference) &&
+      !sameType(item.current_support_reference, item.draft_support_reference)) return true;
   if (display(item.current_note) === display(workingText(item))) return false;
   return display(item.current_note) !== display(item.master_note) || display(item.base_note) !== display(item.master_note);
 }
@@ -186,7 +207,7 @@ export function approveDecision(item: ReviewItemLike, typed?: string, typedType?
   const text =
     typed === undefined || typed === working || typed === display(working) ? working : typed.replace(/\r?\n/g, "\\n");
   const type = typedType === undefined ? workingType(item) : typedType;
-  const sameAsAi = display(text) === display(item.ai_note) && sameType(type, item.master_support_reference);
+  const sameAsAi = display(text) === display(item.ai_note) && sameType(type, baseType(item));
   return { text, type, status: sameAsAi ? "approved" : "edited" };
 }
 
