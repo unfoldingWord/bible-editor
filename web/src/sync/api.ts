@@ -1827,6 +1827,14 @@ export interface NoteReviewItem {
   base_note: string;
   /** Note on the AI branch (verbatim TSV cell). */
   ai_note: string;
+  /** The note as it stood in Bible Editor at import = master (verbatim TSV cell). */
+  master_note: string;
+  /** A reviewer's saved edit that is not approved yet (verbatim TSV form), or null. */
+  draft_note: string | null;
+  /** Bumped on every draft save or restore; sent back to detect a stale save. */
+  draft_rev: number;
+  draft_at: string | null;
+  draft_by_username: string | null;
   status: NoteReviewStatus;
   resolved_by_username: string | null;
   resolved_at: number | null;
@@ -1871,6 +1879,7 @@ export interface NoteReviewImportResult {
     refreshed: number;
     removed: number;
     alreadyResolved: number;
+    hasDraft: number;
     alreadyApplied: number;
     changedSinceBase: number;
     markedApplied: number;
@@ -2455,6 +2464,14 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+
+  // Save a reviewer's edit without approving (note_review only, never tn_rows).
+  // note: null restores the AI rewrite. 409 decision_conflict: someone else got there first.
+  saveNoteReviewDraft: (book: string, id: string, note: string | null, rev: number) =>
+    request<NoteReviewItem>(
+      `/api/note-review/${encodeURIComponent(book)}/${encodeURIComponent(id)}/draft`,
+      { method: "POST", body: JSON.stringify({ note, rev }) },
+    ),
 
   resolveNoteReview: (book: string, id: string, body: NoteReviewResolveBody) =>
     request<NoteReviewItem>(

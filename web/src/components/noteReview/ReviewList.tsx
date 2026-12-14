@@ -13,20 +13,22 @@ import CheckIcon from "@mui/icons-material/Check";
 import { alpha, useTheme } from "@mui/material/styles";
 import type { NoteReviewItem } from "../../sync/api";
 import { carryRapidSelection, NO_RAPID_SELECTION, type RapidSelection } from "../../lib/rapidSelection";
-import { ORIGINAL_FONT_STACK, diffSegments, display, type ReviewStatus } from "../../lib/noteReview";
+import { ORIGINAL_FONT_STACK, diffSegments, display, rightText, type ReviewStatus } from "../../lib/noteReview";
 import type { DiffOp } from "../../lib/wordDiff";
-import { ChangedChip, GoneChip, INSPIRE, NotRecordedChip, ReviewStatusChip } from "./StatusChip";
+import { ChangedChip, DraftChip, GoneChip, INSPIRE, NotRecordedChip, ReviewStatusChip } from "./StatusChip";
 
 export interface ReviewRow {
   item: NoteReviewItem;
-  /** Status shown (a pending note already equal to the AI note shows approved). */
+  /** Status shown (a pending note already holding the text to land shows approved). */
   status: ReviewStatus;
   changed: boolean;
   quote: string;
   supportRef: string;
   isCurrent: boolean;
-  /** The note already holds the rewrite but the decision was never recorded. */
+  /** The note already holds the text to land but the decision was never recorded. */
   recordOnly: boolean;
+  /** A reviewer saved an edit that is not approved yet. */
+  draft: boolean;
   /** The circle can approve this row right now. */
   approvable: boolean;
 }
@@ -38,6 +40,8 @@ export interface ReviewListProps {
   selectionScope: string;
   /** The verse panel, pinned above the list. */
   header: ReactNode;
+  /** Right column header: what the text there is, and who edited it. */
+  rightHeader: { label: string; by: string | null };
   /** The note the editor is open on, or null. */
   editingId: string | null;
   editor: ReactNode;
@@ -59,6 +63,8 @@ export interface ReviewListProps {
   onStartEdit: () => void;
   onStopEdit: () => void;
   onSaveEdit: () => void;
+  onSaveDraft: () => void;
+  onRestoreAi: () => void;
   bulk: {
     running: boolean;
     onApprove: (ids: string[]) => Promise<string[]>;
@@ -107,7 +113,8 @@ function DiffText({ ops, kind }: { ops: DiffOp[]; kind: "del" | "add" }) {
 function NoteCells({ row, editing, editor, actionsOff, onEdit }: { row: ReviewRow; editing: boolean; editor: ReactNode; actionsOff: boolean; onEdit: () => void }) {
   const { item } = row;
   const gone = item.row_gone;
-  const seg = useMemo(() => diffSegments(item.current_note, item.ai_note), [item.current_note, item.ai_note]);
+  const right = rightText(item);
+  const seg = useMemo(() => diffSegments(item.master_note, right), [item.master_note, right]);
   const editable = row.isCurrent && !gone && !actionsOff && row.approvable;
   return (
     <>
@@ -117,13 +124,7 @@ function NoteCells({ row, editing, editor, actionsOff, onEdit }: { row: ReviewRo
         data-review-current-note=""
         sx={{ m: 0, paddingBlockStart: 0.5, fontSize: "0.8125rem", lineHeight: 1.5, whiteSpace: "pre-wrap", textAlign: "start", minWidth: 0 }}
       >
-        {gone ? (
-          <Box component="em" sx={{ color: "text.secondary" }}>
-            (note deleted)
-          </Box>
-        ) : (
-          <DiffText ops={seg.current} kind="del" />
-        )}
+        {gone ? display(item.master_note) : <DiffText ops={seg.master} kind="del" />}
       </Typography>
       <Box sx={{ minWidth: 0 }}>
         {editing ? (
@@ -151,7 +152,7 @@ function NoteCells({ row, editing, editor, actionsOff, onEdit }: { row: ReviewRo
             }}
           >
             <Box component="span" dir="auto" sx={{ display: "block", fontSize: "0.8125rem", lineHeight: 1.5, whiteSpace: "pre-wrap", textAlign: "start" }}>
-              {gone ? display(item.ai_note) : <DiffText ops={seg.ai} kind="add" />}
+              {gone ? display(right) : <DiffText ops={seg.right} kind="add" />}
             </Box>
           </Box>
         )}
@@ -162,9 +163,9 @@ function NoteCells({ row, editing, editor, actionsOff, onEdit }: { row: ReviewRo
 
 export function ReviewList(props: ReviewListProps) {
   const {
-    rows, currentId, selectionScope, header, editingId, editor, footer, busy, actionsOff, showChecks,
+    rows, currentId, selectionScope, header, rightHeader, editingId, editor, footer, busy, actionsOff, showChecks,
     onSelect, onEdit, onApprove, onNext, onPrev, onPrevVerse, onNextVerse, onApproveCurrent,
-    onStartEdit, onStopEdit, onSaveEdit, bulk,
+    onStartEdit, onStopEdit, onSaveEdit, onSaveDraft, onRestoreAi, bulk,
   } = props;
   const theme = useTheme();
   const dark = theme.palette.mode === "dark";
@@ -246,6 +247,10 @@ export function ReviewList(props: ReviewListProps) {
       } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.repeat) {
         e.preventDefault();
         if (!busy && !actionsOff) onSaveEdit();
+      } else if (e.code === "KeyS" && (e.ctrlKey || e.metaKey) && !e.repeat) {
+        // Ctrl+S saves without approving (and keeps the browser's Save dialog away).
+        e.preventDefault();
+        if (!busy && !actionsOff) onSaveDraft();
       }
       return;
     }
@@ -304,6 +309,9 @@ export function ReviewList(props: ReviewListProps) {
     } else if (code === "KeyE" && !e.shiftKey) {
       e.preventDefault();
       if (!e.repeat && !actionsOff) onStartEdit();
+    } else if (code === "KeyR" && !e.shiftKey) {
+      e.preventDefault();
+      if (!e.repeat && !busy && !actionsOff) onRestoreAi();
     } else if (code === "KeyA" && !e.shiftKey) {
       e.preventDefault();
       // No auto-repeat: holding A must not approve note after note unread.
@@ -373,8 +381,15 @@ export function ReviewList(props: ReviewListProps) {
             <span />
             <span>Status · note</span>
             <span>Quote</span>
-            <span>Current note</span>
-            <span>AI rewrite</span>
+            <span>Master</span>
+            <span>
+              {rightHeader.label}
+              {rightHeader.by && (
+                <Box component="span" sx={{ fontWeight: 400, textTransform: "none", letterSpacing: 0, marginInlineStart: 0.75 }}>
+                  by {rightHeader.by}
+                </Box>
+              )}
+            </span>
           </Box>
         </Box>
 
@@ -511,7 +526,7 @@ export function ReviewList(props: ReviewListProps) {
                   }}
                 >
                   <Box component="span" sx={{ display: "flex", alignItems: "center", gap: 0.75, flexWrap: "wrap" }}>
-                    {r.item.row_gone ? <GoneChip /> : r.recordOnly ? <NotRecordedChip /> : <ReviewStatusChip status={r.status} />}
+                    {r.item.row_gone ? <GoneChip /> : r.recordOnly ? <NotRecordedChip /> : r.draft ? <DraftChip /> : <ReviewStatusChip status={r.status} />}
                     <Typography component="span" sx={{ fontSize: "0.6875rem", color: "text.secondary" }}>
                       {r.item.ref_raw}
                     </Typography>

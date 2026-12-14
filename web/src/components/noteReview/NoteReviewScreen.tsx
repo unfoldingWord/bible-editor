@@ -1,9 +1,12 @@
-// Note review: volunteers compare each AI-rewritten translation note with the
-// current one, then approve it, edit it and approve, or keep the current note.
-// Full page at #/review/BOOK/CH. A port of BPtranslate's Rapid check list.
+// Note review: volunteers compare each AI-rewritten translation note with
+// master (left column, always) and work on the right column, which starts as
+// the AI rewrite and becomes the reviewer's edit once saved. They approve it,
+// save an edit without approving, restore the AI rewrite, or keep the current
+// note. Full page at #/review/BOOK/CH. A port of BPtranslate's Rapid check list.
 //
 // Approving is two calls: PATCH the tn row (the normal edit path, with
-// If-Match), then record the decision with the version that landed. Keeping
+// If-Match), then record the decision with the version that landed. Saving an
+// edit without approving writes note_review only (never the tn row). Keeping
 // the current note only records the decision.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -36,17 +39,21 @@ import {
   canApprove,
   canKeep,
   canUndoKeep,
-  changedSinceBase,
+  canSaveDraft,
   display,
+  editedSinceImport,
   effectiveStatus,
+  hasDraft,
   isTransientError,
   LOCKED_MESSAGE,
   nextPendingIndex,
   NOT_RECORDED_MESSAGE,
   reviewErrorMessage,
+  rightHeader,
   shortSupportRef,
   shouldSkipPatch,
   visibleItems,
+  workingText,
   type FilterMode,
   type ReviewError,
 } from "../../lib/noteReview";
@@ -82,7 +89,8 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
   const [cursorId, setCursorId] = useState<string | null>(null);
   // The note the editor was opened on. The editor stays on it whatever the cursor does.
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [draft, setDraft] = useState("");
+  // The text in the open editor.
+  const [editText, setEditText] = useState("");
   const [busy, setBusy] = useState(false);
   const [bulkRunning, setBulkRunning] = useState(false);
   const [banner, setBanner] = useState<Banner | null>(null);
@@ -192,12 +200,13 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
         return {
           item,
           status,
-          changed: changedSinceBase(item),
+          changed: editedSinceImport(item),
           quote: tn?.quote ?? "",
           supportRef: shortSupportRef(tn?.support_reference),
           isCurrent: item.id === currentId,
-          // Saved but not recorded: the note already holds the rewrite, the decision is missing.
+          // Saved but not recorded: the note already holds the text to land, the decision is missing.
           recordOnly: status === "approved" && item.status === "pending",
+          draft: hasDraft(item),
           approvable: canApprove(item, { locked: false, viewer: false }),
         };
       }),
@@ -275,6 +284,17 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
     return reviewErrorMessage(failure, "resolve");
   };
 
+  // Saves (note: text) or clears (note: null) the reviewer's draft. note_review
+  // only; tn_rows is never written. The cursor stays where it is.
+  const draftOne = async (item: NoteReviewItem, note: string | null): Promise<ReviewError | null> => {
+    try {
+      commit(await api.saveNoteReviewDraft(book, item.id, note, item.draft_rev), false);
+      return null;
+    } catch (e) {
+      return reviewErrorMessage(e, "draft");
+    }
+  };
+
   const keepOne = async (item: NoteReviewItem, status: "kept" | "pending", moveCursor: boolean): Promise<ReviewError | null> => {
     try {
       const res = await api.resolveNoteReview(book, item.id, { status });
@@ -307,8 +327,8 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
 
   const approveItem = (item: NoteReviewItem) => {
     if (editing || !canApprove(item, ctx)) return;
-    // Approving would replace an edit someone made after the AI's copy: ask.
-    if (changedSinceBase(item)) {
+    // Approving would replace an edit made since import or since the AI's copy: ask.
+    if (editedSinceImport(item)) {
       setConfirmStale({ item });
       return;
     }
@@ -318,7 +338,7 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
   const openEditor = (item: NoteReviewItem) => {
     if (editing || busyRef.current || actionsOff || !canApprove(item, ctx)) return;
     setCursorId(item.id);
-    setDraft(display(item.ai_note));
+    setEditText(display(workingText(item)));
     setEditingId(item.id);
   };
   const startEdit = () => {
@@ -330,21 +350,48 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
       if (ok) setEditingId((id) => (id === item.id ? null : id));
     });
   };
+  // The note the editor was opened on, not wherever the cursor is.
+  const editedItem = () => (editingId == null ? undefined : itemsRef.current.find((i) => i.id === editingId));
+  // Save & approve: the typed text lands in the note.
   const saveEdit = () => {
-    if (editingId == null) return;
-    // Act on the note the editor was opened on, not on wherever the cursor is.
-    const item = itemsRef.current.find((i) => i.id === editingId);
+    const item = editedItem();
     if (!item || !canApprove(item, ctx)) {
       setEditingId(null);
       setBanner({ severity: "warning", text: "That note can no longer be approved, so the editor was closed. Nothing was saved." });
       return;
     }
-    // The same newer-edit check as approving the rewrite as it is.
-    if (changedSinceBase(item)) {
-      setConfirmStale({ item, typed: draft });
+    // The same newer-edit check as approving the text as it is.
+    if (editedSinceImport(item)) {
+      setConfirmStale({ item, typed: editText });
       return;
     }
-    writeEdit(item, draft);
+    writeEdit(item, editText);
+  };
+  // Save: keep the typed text as the reviewer's edit, still pending.
+  const saveDraft = () => {
+    const item = editedItem();
+    if (!item || !canSaveDraft(item, ctx)) {
+      setEditingId(null);
+      setBanner({ severity: "warning", text: "That note can no longer be saved, so the editor was closed. Nothing was saved." });
+      return;
+    }
+    // Nothing changed: just close.
+    if (display(editText) === display(workingText(item))) {
+      setEditingId(null);
+      return;
+    }
+    const note = editText.replace(/\r?\n/g, "\\n");
+    void guarded(() => draftOne(item, note)).then((ok) => {
+      if (ok) setEditingId((id) => (id === item.id ? null : id));
+    });
+  };
+  // Restore AI rewrite: drop the saved edit.
+  const restoreAi = () => {
+    const item = editingId != null ? editedItem() : (current ?? undefined);
+    if (!item || actionsOff || !hasDraft(item) || !canSaveDraft(item, ctx)) return;
+    void guarded(() => draftOne(item, null)).then((ok) => {
+      if (ok) setEditingId((id) => (id === item.id ? null : id));
+    });
   };
   const keepCurrent = () => {
     if (current && !editing && !actionsOff && canKeep(current)) void guarded(() => keepOne(current, "kept", true));
@@ -385,7 +432,7 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
           left.push(id);
           continue;
         }
-        // The current note already is the rewrite: there is nothing to keep.
+        // The text to land is already in the note: there is nothing to keep.
         if (verb === "Kept" && !canKeep(item)) {
           left.push(id);
           skippedSame++;
@@ -393,7 +440,7 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
         }
         // Someone edited this note after the AI copied it: approving would
         // replace their edit, so bulk approve leaves it for a one-by-one look.
-        if (verb === "Approved" && changedSinceBase(item)) {
+        if (verb === "Approved" && editedSinceImport(item)) {
           left.push(id);
           skippedEdited++;
           continue;
@@ -419,10 +466,10 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
     const text =
       (todo.length === 0 ? "None of the selected notes is waiting for a decision." : bulkResultMessage(verb, done, todo.length)) +
       (skippedEdited > 0
-        ? ` ${skippedEdited} ${skippedEdited === 1 ? "was" : "were"} edited by someone after the AI copy; approve ${skippedEdited === 1 ? "it" : "them"} one at a time.`
+        ? ` ${skippedEdited} ${skippedEdited === 1 ? "was" : "were"} changed in the editor since import (or edited after the AI copy); approve ${skippedEdited === 1 ? "it" : "them"} one at a time.`
         : "") +
       (skippedSame > 0
-        ? ` ${skippedSame} already ${skippedSame === 1 ? "has" : "have"} the rewrite in the note, so there is nothing to keep.`
+        ? ` ${skippedSame} already ${skippedSame === 1 ? "has" : "have"} the text in the note, so there is nothing to keep.`
         : "") +
       (firstError ? ` ${firstError.message}` : "");
     setBanner({ severity: left.length === 0 ? "success" : "warning", text });
@@ -521,6 +568,7 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
 
   // ── editor and footer ──────────────────────────────────────────────────
 
+  const editorItem = editingId != null ? items.find((i) => i.id === editingId) : undefined;
   const editor = (
     <Box data-review-editor="">
       <TextField
@@ -529,20 +577,33 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
         autoFocus
         minRows={3}
         size="small"
-        value={draft}
-        onChange={(e) => setDraft(e.target.value)}
-        inputProps={{ "aria-label": "Edit the rewrite", dir: "auto" }}
+        value={editText}
+        onChange={(e) => setEditText(e.target.value)}
+        inputProps={{ "aria-label": "Edit the note", dir: "auto" }}
         sx={{ "& textarea": { fontSize: "0.8125rem", lineHeight: 1.5 } }}
       />
-      <Stack direction="row" spacing={1} sx={{ mt: 0.75 }}>
+      <Stack direction="row" spacing={1} sx={{ mt: 0.75, flexWrap: "wrap", rowGap: 0.75 }}>
+        <Button
+          size="small"
+          variant="outlined"
+          disabled={busy || !editorItem || !canSaveDraft(editorItem, ctx)}
+          onClick={saveDraft}
+        >
+          Save
+        </Button>
         <Button size="small" variant="contained" startIcon={<CheckIcon />} disabled={busy || actionsOff} onClick={saveEdit}>
           Save &amp; approve
         </Button>
         <Button size="small" disabled={busy} onClick={stopEdit}>
           Cancel
         </Button>
+        {editorItem && hasDraft(editorItem) && (
+          <Button size="small" disabled={busy || actionsOff} onClick={restoreAi}>
+            Restore AI rewrite
+          </Button>
+        )}
         <Typography variant="caption" color="text.secondary" sx={{ alignSelf: "center" }}>
-          Ctrl/Cmd+Enter saves, Esc cancels
+          Ctrl/Cmd+S saves, Ctrl/Cmd+Enter saves and approves, Esc cancels
         </Typography>
       </Stack>
     </Box>
@@ -574,6 +635,11 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
               >
                 Edit (E)
               </Button>
+              {hasDraft(current) && (
+                <Button disabled={busy || actionsOff || editing} onClick={restoreAi} sx={{ minHeight: 36, fontWeight: 700 }}>
+                  Restore AI rewrite (R)
+                </Button>
+              )}
               {current.status === "kept" ? (
                 <Button disabled={busy || actionsOff || editing || !canUndoKeep(current)} onClick={undoKeep} sx={{ minHeight: 36, fontWeight: 700 }}>
                   Undo keep
@@ -595,7 +661,7 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
             </>
           )}
           <Typography variant="caption" color="text.secondary" sx={{ marginInlineStart: "auto !important", textAlign: "end" }}>
-            J/K move · A approve · E edit · X check · [ ] verse
+            J/K move · A approve · E edit · R restore AI rewrite · X check · [ ] verse
           </Typography>
         </Stack>
       </Box>
@@ -639,6 +705,7 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
         rows={rows}
         currentId={currentId}
         selectionScope={`${book}:${chapter}`}
+        rightHeader={current ? rightHeader(current) : { label: "AI rewrite", by: null }}
         header={<VersePanel versesByVersion={chapterData?.verses ?? null} verse={current?.verse ?? null} quote={origQuote} loading={false} />}
         editingId={editingId}
         editor={editor}
@@ -665,6 +732,8 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
         onStartEdit={startEdit}
         onStopEdit={stopEdit}
         onSaveEdit={saveEdit}
+        onSaveDraft={saveDraft}
+        onRestoreAi={restoreAi}
         bulk={{ running: bulkRunning, onApprove: bulkApprove, onKeep: bulkKeep }}
       />
     );
@@ -694,8 +763,8 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
         title="Replace a newer edit?"
         description={
           confirmStale?.typed !== undefined
-            ? "Someone edited this note after the AI made its copy. Saving your version replaces their change. Save anyway, or cancel and check the note first."
-            : "Someone edited this note after the AI made its copy. The rewrite doesn't include that edit, so approving it replaces their change. Approve anyway, or edit the rewrite to keep their change."
+            ? "This note changed in Bible Editor after it was imported for review, or was edited after the AI made its copy. Saving your version replaces the current note. Save anyway, or cancel and check the note first."
+            : "This note changed in Bible Editor after it was imported for review, or was edited after the AI made its copy. The text you are approving doesn't include that change, so approving it replaces the current note. Approve anyway, or edit the text to keep the change."
         }
         confirmLabel={confirmStale?.typed !== undefined ? "Save anyway" : "Approve anyway"}
         confirmColor="warning"

@@ -3,7 +3,12 @@ import assert from "node:assert/strict";
 import {
   display,
   diffSegments,
-  changedSinceBase,
+  editedSinceImport,
+  workingText,
+  rightText,
+  rightHeader,
+  hasDraft,
+  canSaveDraft,
   effectiveStatus,
   approveDecision,
   canApprove,
@@ -30,6 +35,9 @@ const item = (o = {}) => ({
   status: "pending",
   base_note: "old text",
   ai_note: "new text",
+  master_note: "old text",
+  draft_note: null,
+  draft_by_username: null,
   current_note: "old text",
   current_version: 3,
   row_gone: false,
@@ -42,42 +50,81 @@ test("display turns literal \\n into real line breaks", () => {
   assert.equal(display(null), "");
 });
 
-test("diffSegments: current keeps only del/eq, AI keeps only add/eq", () => {
-  const { current, ai } = diffSegments("the old note", "the new note");
-  assert.equal(current.map((o) => o.text).join(""), "the old note");
-  assert.equal(ai.map((o) => o.text).join(""), "the new note");
-  assert.ok(current.some((o) => o.type === "del" && o.text === "old"));
-  assert.ok(ai.some((o) => o.type === "add" && o.text === "new"));
-  assert.ok(!current.some((o) => o.type === "add"));
-  assert.ok(!ai.some((o) => o.type === "del"));
+test("diffSegments: master keeps only del/eq, right keeps only add/eq", () => {
+  const { master, right } = diffSegments("the old note", "the new note");
+  assert.equal(master.map((o) => o.text).join(""), "the old note");
+  assert.equal(right.map((o) => o.text).join(""), "the new note");
+  assert.ok(master.some((o) => o.type === "del" && o.text === "old"));
+  assert.ok(right.some((o) => o.type === "add" && o.text === "new"));
+  assert.ok(!master.some((o) => o.type === "add"));
+  assert.ok(!right.some((o) => o.type === "del"));
 });
 
 test("diffSegments compares display forms (literal \\n vs real newline is no change)", () => {
-  const { current, ai } = diffSegments("a\nb", "a\\nb");
-  assert.ok(current.every((o) => o.type === "eq"));
-  assert.ok(ai.every((o) => o.type === "eq"));
+  const { master, right } = diffSegments("a\nb", "a\\nb");
+  assert.ok(master.every((o) => o.type === "eq"));
+  assert.ok(right.every((o) => o.type === "eq"));
 });
 
-test("changedSinceBase", () => {
-  assert.equal(changedSinceBase(item()), false);
-  assert.equal(changedSinceBase(item({ current_note: "edited later" })), true);
-  assert.equal(changedSinceBase(item({ base_note: "a\\nb", current_note: "a\nb" })), false);
-  assert.equal(changedSinceBase(item({ row_gone: true, current_note: null })), false);
-  // After the rewrite lands, current differs from base by the rewrite itself: not a flag.
-  assert.equal(changedSinceBase(item({ base_note: "old", ai_note: "new", current_note: "new" })), false);
+test("rightText: working copy while undecided, what landed after a decision", () => {
+  assert.equal(rightText(item()), "new text");
+  assert.equal(rightText(item({ draft_note: "my edit" })), "my edit");
+  // Kept: nothing landed, the right column still shows the working copy.
+  assert.equal(rightText(item({ status: "kept", draft_note: "my edit" })), "my edit");
+  assert.equal(rightText(item({ status: "approved", current_note: "landed" })), "landed");
+  assert.equal(rightText(item({ status: "edited", current_note: "landed", draft_note: "other" })), "landed");
+  assert.equal(workingText(item({ draft_note: "my edit" })), "my edit");
 });
 
-test("effectiveStatus derives approved when the note already equals the AI note", () => {
+test("hasDraft / rightHeader: draft chip only on a pending note with a saved edit", () => {
+  assert.equal(hasDraft(item()), false);
+  assert.equal(hasDraft(item({ draft_note: "my edit" })), true);
+  assert.equal(hasDraft(item({ status: "approved", draft_note: "my edit" })), false);
+  assert.deepEqual(rightHeader(item()), { label: "AI rewrite", by: null });
+  assert.deepEqual(rightHeader(item({ draft_note: "x", draft_by_username: "ann" })), { label: "Edited", by: "ann" });
+  assert.deepEqual(rightHeader(item({ status: "approved", current_note: "new text" })), { label: "Landed in the note", by: null });
+});
+
+test("editedSinceImport: pending and the note moved since import or since the branch cut", () => {
+  assert.equal(editedSinceImport(item()), false);
+  assert.equal(editedSinceImport(item({ current_note: "edited later" })), true);
+  // base differs from master: edited after the branch was cut.
+  assert.equal(editedSinceImport(item({ base_note: "older", current_note: "old text" })), true);
+  assert.equal(editedSinceImport(item({ master_note: "a\nb", base_note: "a\\nb", current_note: "a\\nb" })), false);
+  assert.equal(editedSinceImport(item({ row_gone: true, current_note: null })), false);
+  assert.equal(editedSinceImport(item({ status: "approved", current_note: "edited later" })), false);
+  // The text to land is already in the note: nothing to replace.
+  assert.equal(editedSinceImport(item({ current_note: "new text" })), false);
+  assert.equal(editedSinceImport(item({ draft_note: "mine", current_note: "mine" })), false);
+  // A draft does not hide a note that moved.
+  assert.equal(editedSinceImport(item({ draft_note: "mine", current_note: "edited later" })), true);
+});
+
+test("effectiveStatus derives approved when the note already equals the text to land", () => {
   assert.equal(effectiveStatus(item()), "pending");
   assert.equal(effectiveStatus(item({ current_note: "new text" })), "approved");
   assert.equal(effectiveStatus(item({ ai_note: "x\\ny", current_note: "x\ny" })), "approved");
   assert.equal(effectiveStatus(item({ status: "kept", current_note: "new text" })), "kept");
   assert.equal(effectiveStatus(item({ row_gone: true, current_note: null })), "pending");
+  // With a draft the AI text landing is not "approved": the draft is what would land.
+  assert.equal(effectiveStatus(item({ draft_note: "mine", current_note: "new text" })), "pending");
+  assert.equal(effectiveStatus(item({ draft_note: "mine", current_note: "mine" })), "approved");
+  // A text equal to master is not a landed rewrite.
+  assert.equal(effectiveStatus(item({ draft_note: "old text", current_note: "old text" })), "pending");
 });
 
 test("approveDecision: unedited approve sends ai_note verbatim", () => {
   const it = item({ ai_note: "line one\\nline two" });
   assert.deepEqual(approveDecision(it), { text: "line one\\nline two", status: "approved" });
+});
+
+test("approveDecision: with a saved edit, approve lands the edit (edited unless it equals the AI text)", () => {
+  const it = item({ draft_note: "my\\nedit" });
+  assert.deepEqual(approveDecision(it), { text: "my\\nedit", status: "edited" });
+  assert.deepEqual(approveDecision(it, "my\nedit"), { text: "my\\nedit", status: "edited" });
+  assert.deepEqual(approveDecision(it, "other"), { text: "other", status: "edited" });
+  // Typing the AI text back is an unchanged approve.
+  assert.deepEqual(approveDecision(it, "new text"), { text: "new text", status: "approved" });
 });
 
 test("approveDecision: edit encodes line breaks as the TSV literal, status edited", () => {
@@ -131,9 +178,39 @@ test("isTransientError: network, timeout and 5xx retry; 4xx does not", () => {
   assert.equal(isTransientError({ status: 404 }), false);
 });
 
+test("shouldSkipPatch with a draft compares against the draft text", () => {
+  const it = item({ draft_note: "mine", current_note: "mine" });
+  const { text } = approveDecision(it);
+  assert.equal(text, "mine");
+  assert.equal(shouldSkipPatch(it, text), true);
+  // The AI text in the note does not satisfy a draft approve.
+  assert.equal(shouldSkipPatch(item({ draft_note: "mine", current_note: "new text" }), "mine"), false);
+});
+
+test("canSaveDraft: pending only, not locked, not a viewer", () => {
+  const ok = { locked: false, viewer: false };
+  assert.equal(canSaveDraft(item(), ok), true);
+  assert.equal(canSaveDraft(item({ status: "kept" }), ok), false);
+  assert.equal(canSaveDraft(item({ status: "approved" }), ok), false);
+  assert.equal(canSaveDraft(item({ row_gone: true }), ok), false);
+  assert.equal(canSaveDraft(item(), { locked: true, viewer: false }), false);
+  assert.equal(canSaveDraft(item(), { locked: false, viewer: true }), false);
+});
+
+test("reviewErrorMessage for a draft save", () => {
+  const e = (status, error) => ({ status, body: error ? { error } : null });
+  const r = reviewErrorMessage(e(409, "decision_conflict"), "draft");
+  assert.equal(r.message, "Another reviewer changed this note. Reloaded.");
+  assert.equal(r.reload, true);
+  assert.equal(reviewErrorMessage(e(400, "validation_failed"), "draft").reload, false);
+  assert.equal(reviewErrorMessage(new Error("net"), "draft").message, "Couldn't save. Try again.");
+});
+
 test("canKeep / canUndoKeep", () => {
   assert.equal(canKeep(item()), true);
-  assert.equal(canKeep(item({ current_note: "new text" })), false); // already the AI note
+  assert.equal(canKeep(item({ current_note: "new text" })), false); // the text to land is in the note
+  assert.equal(canKeep(item({ draft_note: "mine", current_note: "mine" })), false);
+  assert.equal(canKeep(item({ draft_note: "mine", current_note: "new text" })), true);
   assert.equal(canKeep(item({ row_gone: true })), false);
   assert.equal(canKeep(item({ status: "kept" })), false);
   assert.equal(canUndoKeep(item({ status: "kept" })), true);
@@ -224,10 +301,11 @@ test("importErrorMessage covers each error code", () => {
 });
 
 test("importSummaryLines leaves out zero extras", () => {
-  const c = { branchRows: 100, unchanged: 85, created: 12, refreshed: 3, removed: 0, alreadyResolved: 0, alreadyApplied: 0, missingInEditor: 0, blankOnBranch: 0, addedOnBranch: 0, removedOnBranch: 0 };
+  const c = { branchRows: 100, unchanged: 85, created: 12, refreshed: 3, removed: 0, alreadyResolved: 0, hasDraft: 0, alreadyApplied: 0, missingInEditor: 0, blankOnBranch: 0, addedOnBranch: 0, removedOnBranch: 0 };
   const lines = importSummaryLines(c);
   assert.equal(lines[0], "12 notes to review created, 3 refreshed, 0 removed.");
   assert.equal(lines.length, 2);
+  assert.ok(importSummaryLines({ ...c, hasDraft: 2 }).some((l) => l.startsWith("2 have a saved edit")));
   assert.ok(importSummaryLines({ ...c, alreadyResolved: 2 }).some((l) => l.startsWith("2 already reviewed")));
 });
 

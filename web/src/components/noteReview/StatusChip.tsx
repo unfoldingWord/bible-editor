@@ -63,10 +63,10 @@ export function GoneChip() {
 export function ChangedChip() {
   const theme = useTheme();
   return (
-    <Tooltip title="Someone edited this note after the AI made its copy. Check that the rewrite doesn't undo that edit.">
+    <Tooltip title="This note changed in Bible Editor after it was imported for review, or was edited after the AI made its copy. Check that approving doesn't undo that edit.">
       <Chip
         size="small"
-        label="Changed since the AI copy"
+        label="Changed since import"
         sx={{
           height: "auto",
           minHeight: 20,
@@ -77,6 +77,27 @@ export function ChangedChip() {
           border: "1px solid",
           borderColor: alpha(theme.palette.warning.main, 0.7),
           "& .MuiChip-label": { whiteSpace: "normal", paddingBlock: "1px" },
+        }}
+      />
+    </Tooltip>
+  );
+}
+
+// A reviewer saved an edit but has not approved it (tn_rows is untouched).
+export function DraftChip() {
+  return (
+    <Tooltip title="A reviewer saved an edit. It is not approved yet, so the note in Bible Editor is unchanged.">
+      <Chip
+        size="small"
+        label="Edited, not approved"
+        sx={{
+          height: 20,
+          fontSize: "0.6875rem",
+          fontWeight: 700,
+          color: "text.primary",
+          bgcolor: alpha(INSPIRE, 0.28),
+          border: "1px solid",
+          borderColor: alpha(INSPIRE, 0.6),
         }}
       />
     </Tooltip>

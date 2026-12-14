@@ -1,5 +1,6 @@
 // Pure decision logic for the note review screen (AI note rewrites): display
-// forms, the word diff for both columns, derived status, what an approve sends,
+// forms, the word diff for both columns (left = master, always; right = the
+// working copy), derived status, what an approve sends,
 // which rows show, and the plain-English messages for API errors. No React, no
 // fetch: unit-tested in noteReview.test.mjs.
 
@@ -15,6 +16,11 @@ export interface ReviewItemLike {
   status: ReviewStatus;
   base_note: string;
   ai_note: string;
+  /** The note as it stood in Bible Editor at import = master (verbatim). */
+  master_note: string;
+  /** A reviewer's saved, not yet approved edit (verbatim), or null. */
+  draft_note: string | null;
+  draft_by_username?: string | null;
   current_note: string | null;
   current_version: number | null;
   row_gone: boolean;
@@ -26,39 +32,70 @@ export function display(s: string | null | undefined): string {
   return (s ?? "").replace(/\r\n/g, "\n").replace(/\\n/g, "\n");
 }
 
+// The word diff, master (left) against the right column's text. Left keeps
+// only del/eq ops, right keeps only add/eq ops.
 export function diffSegments(
-  currentNote: string | null,
-  aiNote: string,
-): { current: DiffOp[]; ai: DiffOp[] } {
-  const ops = diffWords(display(currentNote), display(aiNote));
+  masterNote: string | null,
+  rightNote: string | null,
+): { master: DiffOp[]; right: DiffOp[] } {
+  const ops = diffWords(display(masterNote), display(rightNote));
   return {
-    current: ops.filter((o) => o.type !== "add"),
-    ai: ops.filter((o) => o.type !== "del"),
+    master: ops.filter((o) => o.type !== "add"),
+    right: ops.filter((o) => o.type !== "del"),
   };
+}
+
+// The text an approve lands and the editor opens on: the reviewer's saved
+// edit if there is one, else the AI rewrite (verbatim TSV form).
+export function workingText(item: Pick<ReviewItemLike, "draft_note" | "ai_note">): string {
+  return item.draft_note ?? item.ai_note;
+}
+
+// The right column's text (verbatim). While the note still waits for a
+// decision (pending, or kept: nothing landed) it is the working copy; after
+// an approve it is what landed in the note.
+export function rightText(item: ReviewItemLike): string {
+  if (item.status === "pending" || item.status === "kept" || item.current_note == null) return workingText(item);
+  return item.current_note;
+}
+
+// A pending note with a reviewer's saved edit ("Edited, not approved").
+export function hasDraft(item: Pick<ReviewItemLike, "status" | "draft_note">): boolean {
+  return item.status === "pending" && item.draft_note != null;
+}
+
+// The right column's header for a row: what the text in it is.
+export function rightHeader(item: ReviewItemLike): { label: string; by: string | null } {
+  if (hasDraft(item)) return { label: "Edited", by: item.draft_by_username ?? null };
+  if (item.status === "approved" || item.status === "edited") return { label: "Landed in the note", by: null };
+  return { label: "AI rewrite", by: null };
 }
 
 // The editor's Hebrew/Greek stack (NoteCard, ScriptureColumn), so pointed
 // text renders with the same fonts as the rest of the app.
 export const ORIGINAL_FONT_STACK = '"Times New Roman","SBL Hebrew","Cardo",serif';
 
-// True when the note in the editor no longer matches the copy the AI started
-// from, i.e. someone edited it after the AI made its copy.
-// Once the rewrite is in the note, the difference from the base is the
-// rewrite itself, not someone else's edit.
-export function changedSinceBase(item: ReviewItemLike): boolean {
-  if (item.row_gone || item.current_note == null) return false;
-  if (display(item.current_note) === display(item.ai_note)) return false;
-  return display(item.current_note) !== display(item.base_note);
+// True when approving would replace something: the note in the editor changed
+// since it was imported for review (it no longer equals master), or it was
+// edited after the AI branch was cut (the AI's starting copy is not master).
+// Not flagged once the text to land is already in the note (an approve then
+// only records the decision), and never for a decided row.
+export function editedSinceImport(item: ReviewItemLike): boolean {
+  if (item.status !== "pending" || item.row_gone || item.current_note == null) return false;
+  if (display(item.current_note) === display(workingText(item))) return false;
+  return display(item.current_note) !== display(item.master_note) || display(item.base_note) !== display(item.master_note);
 }
 
 // The status the row shows. A pending item whose current note already equals
-// the AI note reads as approved (derived; nothing is written).
+// the text to land (and is not just master) reads as approved (derived;
+// nothing is written).
 export function effectiveStatus(item: ReviewItemLike): ReviewStatus {
   if (
     item.status === "pending" &&
     !item.row_gone &&
     item.current_note != null &&
-    display(item.current_note) === display(item.ai_note)
+    display(item.current_note) === display(workingText(item)) &&
+    display(item.current_note) !== display(item.master_note)
   ) {
     return "approved";
   }
@@ -67,17 +104,17 @@ export function effectiveStatus(item: ReviewItemLike): ReviewStatus {
 
 export type ApproveDecision = { text: string; status: "approved" | "edited" };
 
-// What an approve writes. No edit: the AI note verbatim (ai_note, not its
-// display form). An edit: the typed text verbatim, status "edited". If the
-// typed text only equals the AI note's display form, it is the AI note
-// unchanged: send ai_note verbatim as "approved" (the server requires it).
-export function approveDecision(item: Pick<ReviewItemLike, "ai_note">, typed?: string): ApproveDecision {
-  if (typed === undefined) return { text: item.ai_note, status: "approved" };
-  if (typed === item.ai_note || typed === display(item.ai_note)) {
-    return { text: item.ai_note, status: "approved" };
-  }
-  // Stored the way NoteCard saves a note: line breaks as the TSV's literal \n.
-  return { text: typed.replace(/\r?\n/g, "\\n"), status: "edited" };
+// What an approve writes. No edit: the working text verbatim (the saved edit,
+// else ai_note; not its display form). Typed text that only equals the working
+// text's display form is that text unchanged. Anything else is stored the way
+// NoteCard saves a note (line breaks as the TSV's literal \n). The status is
+// "approved" iff the text equals the AI rewrite, else "edited" (the server
+// records it the same way).
+export function approveDecision(item: Pick<ReviewItemLike, "ai_note" | "draft_note">, typed?: string): ApproveDecision {
+  const working = workingText(item);
+  const text =
+    typed === undefined || typed === working || typed === display(working) ? working : typed.replace(/\r?\n/g, "\\n");
+  return { text, status: display(text) === display(item.ai_note) ? "approved" : "edited" };
 }
 
 export function canApprove(item: ReviewItemLike, ctx: { locked: boolean; viewer: boolean }): boolean {
@@ -85,8 +122,14 @@ export function canApprove(item: ReviewItemLike, ctx: { locked: boolean; viewer:
   return item.status === "pending" || item.status === "kept";
 }
 
-// Keep current is for a note still waiting for a decision whose current note
-// is not already the AI note (then the rewrite is in, and keeping makes no sense).
+// Save without approving: only a pending note, and it writes note_review
+// only (never tn_rows), so the row's version is not needed.
+export function canSaveDraft(item: ReviewItemLike, ctx: { locked: boolean; viewer: boolean }): boolean {
+  return !ctx.locked && !ctx.viewer && !item.row_gone && item.status === "pending";
+}
+
+// Keep current is for a note still waiting for a decision whose text to land
+// is not already in the note (then it has landed, and keeping makes no sense).
 export function canKeep(item: ReviewItemLike): boolean {
   return item.status === "pending" && !item.row_gone && effectiveStatus(item) !== "approved";
 }
@@ -198,8 +241,14 @@ function errCode(e: unknown): { status: number | null; code: string | null } {
 }
 
 // Maps a failed PATCH (writing the note) or resolve call to a message.
-export function reviewErrorMessage(e: unknown, step: "patch" | "resolve"): ReviewError {
+export function reviewErrorMessage(e: unknown, step: "patch" | "resolve" | "draft"): ReviewError {
   const { status, code } = errCode(e);
+  if (step === "draft") {
+    if (status === 409) return { message: "Another reviewer changed this note. Reloaded.", reload: true };
+    if (status === 404) return { message: "This note no longer exists. The list has been reloaded.", reload: true };
+    if (status === 400) return { message: "The note can't be empty.", reload: false };
+    return { message: "Couldn't save. Try again.", reload: false };
+  }
   if (status === 423) return { message: LOCKED_MESSAGE, reload: false };
   if (status === 409 && code === "chapter_locked") {
     return { message: "An AI run is in progress on this chapter. Try again when it finishes.", reload: false };
@@ -264,6 +313,7 @@ export interface ImportCountsLike {
   refreshed: number;
   removed: number;
   alreadyResolved: number;
+  hasDraft: number;
   alreadyApplied: number;
   changedSinceBase: number;
   markedApplied: number;
@@ -280,6 +330,7 @@ export function importSummaryLines(c: ImportCountsLike): string[] {
   ];
   const extra: Array<[number, string]> = [
     [c.alreadyResolved, "already reviewed (left as they are)"],
+    [c.hasDraft, "have a saved edit that isn't approved yet (left as they are)"],
     [c.changedSinceBase, "were edited by someone after the AI copied them; they are flagged, and bulk approve skips them"],
     [c.markedApplied, "already had the rewrite applied, so they were marked approved"],
     [c.alreadyApplied, "already match the rewrite in Bible Editor (skipped)"],
