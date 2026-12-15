@@ -5,14 +5,14 @@
 // to bring it back. Shell re-reads the chapter and puts the server's row back;
 // this decides whether and where.
 //
-// tn PATCHes are left alone: a refused one is already shown as unsaved by
-// NoteCard (its baseline is pinned to the server version) and kept in its
-// draft, and putting the server's text back into the cached row would make an
-// idle card re-sync to it and clear that draft. tq/twl PATCHes do get their
-// fields put back (#1115, planRefusedRowPatchRollback below): their rows
-// compare against a pin (rowEditPin.ts) and keep their typing when the cache
-// changes under it, and a cache left holding refused text would show it as
-// saved after a remount.
+// Refused tn/tq/twl PATCHes get their fields put back too (#1115, #1542:
+// planRefusedRowPatchRollback below). Every row kind compares its fields
+// against a pin (rowEditPin.ts; NoteCard since #1540) and keeps its typing
+// when the cache changes under it, so the server's values going back into
+// the cache cannot clear a draft. A cache left holding refused text would
+// instead seed a remounted card's pin with it: the card would read as saved
+// and drop the draft although the server never took the text.
+// rowPatchRollbackApplies decides which ops qualify.
 //
 // Pure (no React, no IndexedDB) so the decision is unit-tested in
 // refusedRowRollback.test.mjs.
@@ -76,4 +76,31 @@ export function planRefusedRowPatchRollback(args: {
     if (k in serverRow && cachedRow[k] !== serverRow[k]) out[k] = serverRow[k];
   }
   return Object.keys(out).length > 0 ? out : null;
+}
+
+// #1542: whether a PATCH that left the outbox without landing gets
+// planRefusedRowPatchRollback. `refused` is a chapter-lock refusal or a
+// discard; `conflict` is a 409 the outbox left in the conflict prompt (op
+// status "conflict"; an auto-healed 409 is re-armed to "pending" instead).
+//   - A tn move (a patch carrying `verse`) is left to the move rollback,
+//     which puts back its position only (#1165).
+//   - On a conflict the op still holds the edit, so its text stays the
+//     card's unsaved typing. Only tn rolls back there: its Save stays gated
+//     while the conflict is open (NoteCard savePendingVersion), and a
+//     remount (pin toggle, verse change) otherwise re-pins onto the refused
+//     text. tq/twl keep their current handling.
+export function rowPatchRollbackApplies(
+  op: {
+    target: { kind: string; rowKind?: string };
+    action: string;
+    patch?: Record<string, unknown>;
+    status?: string;
+  },
+  cause: "refused" | "conflict",
+): boolean {
+  const t = op.target;
+  if (t.kind !== "row" || op.action !== "patch") return false;
+  if (t.rowKind === "tn" && typeof op.patch?.verse === "number") return false;
+  if (cause === "conflict") return t.rowKind === "tn" && op.status === "conflict";
+  return true;
 }
