@@ -84,11 +84,20 @@ export function planRefusedRowPatchRollback(args: {
 // status "conflict"; an auto-healed 409 is re-armed to "pending" instead).
 //   - A tn move (a patch carrying `verse`) is left to the move rollback,
 //     which puts back its position only (#1165).
-//   - On a conflict the op still holds the edit, so its text stays the
-//     card's unsaved typing. Only tn rolls back there: its Save stays gated
-//     while the conflict is open (NoteCard savePendingVersion), and a
-//     remount (pin toggle, verse change) otherwise re-pins onto the refused
-//     text. tq/twl keep their current handling.
+//   - On a conflict the op still holds the edit until Resolve or a discard,
+//     so its text stays the card's unsaved typing. Only tn rolls back there,
+//     because a remount (pin toggle, verse change) otherwise re-pins onto the
+//     refused text. tq/twl keep their current handling. NoteCard's Save gate
+//     (savePendingVersion) stays shut only while the cached version is
+//     unchanged: when the cache was behind the server at the click, the
+//     rollback copies the server's newer version in and Save/Undo reopen, as
+//     an incoming push from the other editor already does.
+//   - Only a tn patch of the note's text fields rolls back on a conflict. A
+//     sort_order-only patch parks in conflict after its auto-heal retries;
+//     putting the cached order back there would make the list look undone
+//     while Resolve still resends it.
+const TN_TEXT_FIELDS = ["quote", "note", "support_reference", "occurrence"];
+
 export function rowPatchRollbackApplies(
   op: {
     target: { kind: string; rowKind?: string };
@@ -101,6 +110,12 @@ export function rowPatchRollbackApplies(
   const t = op.target;
   if (t.kind !== "row" || op.action !== "patch") return false;
   if (t.rowKind === "tn" && typeof op.patch?.verse === "number") return false;
-  if (cause === "conflict") return t.rowKind === "tn" && op.status === "conflict";
+  if (cause === "conflict") {
+    return (
+      t.rowKind === "tn" &&
+      op.status === "conflict" &&
+      TN_TEXT_FIELDS.some((k) => k in (op.patch ?? {}))
+    );
+  }
   return true;
 }

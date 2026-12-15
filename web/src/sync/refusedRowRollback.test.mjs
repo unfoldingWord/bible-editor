@@ -105,6 +105,18 @@ check(plan({ serverRows: undefined }).kind === "skip", "no server list to restor
     "a 409 that auto-healed (re-armed to pending) is not rolled back",
   );
   check(
+    !rowPatchRollbackApplies(op("tn", { sort_order: 4 }, "conflict"), "conflict"),
+    "a tn reorder parked in conflict keeps its cached order (Resolve resends it)",
+  );
+  check(
+    rowPatchRollbackApplies(op("tn", { quote: "q", occurrence: 2 }, "conflict"), "conflict"),
+    "a tn quote/occurrence PATCH left in conflict is rolled back",
+  );
+  check(
+    rowPatchRollbackApplies(op("tn", { sort_order: 4 }), "refused"),
+    "a refused tn reorder is still rolled back",
+  );
+  check(
     !rowPatchRollbackApplies(op("tq", { question: "typed" }, "conflict"), "conflict"),
     "tq/twl conflicts keep their current handling",
   );
