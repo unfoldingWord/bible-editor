@@ -87,16 +87,16 @@ export function planRefusedRowPatchRollback(args: {
 //   - On a conflict the op still holds the edit until Resolve or a discard,
 //     so its text stays the card's unsaved typing. Only tn rolls back there,
 //     because a remount (pin toggle, verse change) otherwise re-pins onto the
-//     refused text. tq/twl keep their current handling. NoteCard's Save gate
-//     (savePendingVersion) stays shut only while the cached version is
-//     unchanged: when the cache was behind the server at the click, the
-//     rollback copies the server's newer version in and Save/Undo reopen, as
-//     an incoming push from the other editor already does.
+//     refused text. tq/twl keep their current handling. When the cache was
+//     behind the server at the click, the rollback copies the server's newer
+//     version in; NoteCard still keeps Save and Undo off until the conflict
+//     ends (Resolve lands or the op is discarded), from the op's status in
+//     the outbox, not the version (noteConflictGate.ts, #1545).
 //   - Only a tn patch of the note's text fields rolls back on a conflict. A
 //     sort_order-only patch parks in conflict after its auto-heal retries;
 //     putting the cached order back there would make the list look undone
 //     while Resolve still resends it.
-const TN_TEXT_FIELDS = ["quote", "note", "support_reference", "occurrence"];
+export const TN_TEXT_FIELDS = ["quote", "note", "support_reference", "occurrence"];
 
 export function rowPatchRollbackApplies(
   op: {
