@@ -140,7 +140,7 @@ interface Props {
   onNoteSave: (
     id: string,
     patch: Partial<TnRow>,
-    opts?: { restoredFromVersion?: number },
+    opts?: { restoredFromVersion?: number; expectedVersion?: number; baseline?: Record<string, unknown> },
   ) => void;
   onNoteDelete: (id: string, opts?: { blankStub?: boolean }) => void;
   onNoteRestore: (id: string) => void;
