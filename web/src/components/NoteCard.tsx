@@ -251,14 +251,31 @@ interface SessionSnapshot {
 
 // The text fields a note card edits, in display form (literal \n turned into
 // real newlines), as rebaseRowPin compares them.
-type NotePinFields = { quote: string; note: string; support_reference: string | null };
-const NOTE_PIN_KEYS = ["quote", "note", "support_reference"] as const;
-function notePinShown(r: {
+type NotePinFields = { quote: string; note: string; support_reference: string | null; occurrence: number };
+const NOTE_PIN_KEYS = ["quote", "note", "support_reference", "occurrence"] as const;
+type NotePinRow = {
   quote: string | null;
   note: string | null;
   support_reference: string | null;
-}): NotePinFields {
-  return { quote: tsvToDisplay(r.quote), note: tsvToDisplay(r.note), support_reference: r.support_reference };
+  occurrence: number | null;
+  version: number;
+};
+function notePinShown(r: Omit<NotePinRow, "version">): NotePinFields {
+  return {
+    quote: tsvToDisplay(r.quote),
+    note: tsvToDisplay(r.note),
+    support_reference: r.support_reference,
+    occurrence: r.occurrence ?? 1,
+  };
+}
+function notePinOf(r: NotePinRow): NotePinRow {
+  return {
+    quote: r.quote,
+    note: r.note,
+    support_reference: r.support_reference,
+    occurrence: r.occurrence,
+    version: r.version,
+  };
 }
 
 // Compile a find query the same way FindReplaceOverlay does: escape literals
@@ -841,55 +858,8 @@ function NoteCardInner({
   const pendingRef = useRef<Partial<TnRow>>({});
 
   // What this card's last Save sent (rowEditPin.ts RowSubmission), so our own
-  // landed save is not mistaken for another editor's change below.
+  // landed save is not mistaken for another editor's change (#1540).
   const submittedRef = useRef<RowSubmission | null>(null);
-  // Follow the server when the row's version moves, but only where that cannot
-  // overwrite this card's own unsaved typing (#1540). A field the user has not
-  // touched follows the new row even while the card is active; before this, an
-  // open card kept the old text on screen, the baseline moved under it, and
-  // the old text then read as the user's own unsaved edit, so one Save click
-  // reverted the other editor's change with a valid If-Match. A field the user
-  // did type in, which the server also changed to something else, keeps the
-  // old pin: the next Save goes out against the version it was typed on and
-  // lands in the outbox's conflict path. Adjusted during render, as in
-  // usePinnedRowEdit, so no frame diffs against a stale baseline.
-  if (row.version !== savedRef.current.version) {
-    const followed = rebaseRowPin<NotePinFields>({
-      pin: { version: savedRef.current.version, shown: notePinShown(savedRef.current), raw: {} },
-      row: { version: row.version, shown: notePinShown(row), raw: {} },
-      local: { quote, note, support_reference: supportRef },
-      submitted: submittedRef.current,
-      keys: NOTE_PIN_KEYS,
-    });
-    if (followed) {
-      const nextPin = {
-        quote: row.quote,
-        note: row.note,
-        support_reference: row.support_reference,
-        occurrence: row.occurrence,
-        version: row.version,
-      };
-      setSavedPin(nextPin);
-      savedRef.current = nextPin;
-      const next = followed.local;
-      const snap = sessionSnapshotRef.current;
-      if (next.quote !== quote) {
-        setQuote(next.quote);
-        delete pendingRef.current.quote;
-        if (snap) snap.quote = next.quote;
-      }
-      if (next.note !== note) {
-        setNote(next.note);
-        delete pendingRef.current.note;
-        if (snap) snap.note = next.note;
-      }
-      if (next.support_reference !== supportRef) {
-        setSupportRef(next.support_reference);
-        delete pendingRef.current.support_reference;
-        if (snap) snap.support_reference = next.support_reference;
-      }
-    }
-  }
 
   // The quote field drives the scripture highlight (Shell reads the active
   // note's quote out of chapter state). Propagate quote edits to the parent
@@ -1046,6 +1016,77 @@ function NoteCardInner({
     });
   }, [row.id, row.book]);
 
+
+  // Server-confirmed values of the row, captured on the first render that sees
+  // a new row.version. The cached row also takes this card's own optimistic
+  // writes at an unchanged version (stashEdit, the quote propagate timer,
+  // Undo's onChange), so the follow decision below must never read the live
+  // row: it would take the user's own unsent text for the server's (#1540).
+  const [confirmed, setConfirmed] = useState(() => notePinOf(row));
+  let confirmedNow = confirmed;
+  if (row.version !== confirmed.version) {
+    confirmedNow = notePinOf(row);
+    setConfirmed(confirmedNow);
+  }
+  // Follow the server when its version moves, but only where that cannot
+  // overwrite this card's own unsaved typing (#1540). A field the user has not
+  // touched follows the new version even while the card is open; before this,
+  // an open card kept the old text on screen while its baseline moved, so the
+  // old text read as the user's own unsaved edit and one Save click reverted
+  // the other editor's change with a valid If-Match. A field the user did type
+  // in, which the server also changed to something else, keeps the old pin
+  // ("held"): Save goes out against the version it was typed on and lands in
+  // the outbox's conflict path. Runs during render, as in usePinnedRowEdit, and
+  // waits for the draft lookup so a restored draft rebases from its own pin.
+  if (hydrated && confirmedNow.version !== savedRef.current.version) {
+    const pinOccurrence = savedRef.current.occurrence ?? 1;
+    const local: NotePinFields = {
+      quote,
+      note,
+      support_reference: supportRef,
+      occurrence: pickedOccurrence ?? pinOccurrence,
+    };
+    const followed = rebaseRowPin<NotePinFields>({
+      pin: { version: savedRef.current.version, shown: notePinShown(savedRef.current), raw: {} },
+      row: { version: confirmedNow.version, shown: notePinShown(confirmedNow), raw: {} },
+      local,
+      submitted: submittedRef.current,
+      keys: NOTE_PIN_KEYS,
+    });
+    if (followed) {
+      setSavedPin(confirmedNow);
+      savedRef.current = confirmedNow;
+      const next = followed.local;
+      const snap = sessionSnapshotRef.current;
+      if (next.quote !== quote) {
+        setQuote(next.quote);
+        delete pendingRef.current.quote;
+        if (snap) snap.quote = next.quote;
+      }
+      if (next.note !== note) {
+        setNote(next.note);
+        delete pendingRef.current.note;
+        if (snap) snap.note = next.note;
+      }
+      if (next.support_reference !== supportRef) {
+        setSupportRef(next.support_reference);
+        delete pendingRef.current.support_reference;
+        if (snap) snap.support_reference = next.support_reference;
+      }
+      // An untouched occurrence follows on its own (it reads from the pin);
+      // a pick that equalled the old pin is dropped so it does too.
+      if (next.occurrence !== local.occurrence) setOccurrenceEdit(null);
+    }
+  }
+  // Undo and history restore act on what the server has now: while the pin is
+  // held behind it, they move the pin to the confirmed version first, so they
+  // neither show the old text as saved nor diff a restore against it.
+  const adoptConfirmedPin = () => {
+    if (confirmedNow.version === savedRef.current.version) return;
+    savedRef.current = confirmedNow;
+    setSavedPin(confirmedNow);
+  };
+
   // Session entry/exit. Snapshot is taken on active=false→true with the
   // values currently in local state (which may differ from the row if a
   // draft was hydrated). On deactivate we just clear the snapshot — no
@@ -1104,7 +1145,9 @@ function NoteCardInner({
     // Gate further Save clicks against the same baseline. Without this,
     // double-clicking Save before the server responds enqueues two PATCHes
     // with the same If-Match, the second of which lands as a phantom 409.
-    setSavePendingVersion(savedRef.current.version);
+    // Keyed on the confirmed row version (the pin can trail it while held), so
+    // the gate holds until the server moves past what this tab has seen.
+    setSavePendingVersion(confirmedNow.version);
     // Save against the version and values the edit was typed on (#1540), not
     // the cached row's: if another editor's change landed on a field we also
     // changed, the PATCH 409s into the conflict prompt instead of reverting it.
@@ -1112,10 +1155,11 @@ function NoteCardInner({
     for (const k of Object.keys(patch) as (keyof typeof savedRef.current)[]) {
       baseline[k] = savedRef.current[k];
     }
-    const sent: Record<string, string | null> = {};
+    const sent: Record<string, string | number | null> = {};
     if ("quote" in patch) sent.quote = quote;
     if ("note" in patch) sent.note = note;
     if ("support_reference" in patch) sent.support_reference = supportRef;
+    if (typeof patch.occurrence === "number") sent.occurrence = patch.occurrence;
     submittedRef.current = { version: savedRef.current.version, rowVersion: row.version, shown: sent };
     onSave(patch, { expectedVersion: savedRef.current.version, baseline });
     // Rebase the snapshot so the chip stops showing "*" after a manual
@@ -1142,6 +1186,7 @@ function NoteCardInner({
   // dirty value the user just typed. Also clears the draft store so
   // the orange border / unsaved-toasts forget about this row.
   const handleUndo = () => {
+    adoptConfirmedPin();
     const savedQuote = savedRef.current.quote;
     const savedSupportRef = savedRef.current.support_reference;
     const rowQuote = tsvToDisplay(savedQuote);
@@ -1353,6 +1398,7 @@ function NoteCardInner({
     const rawQuote = snap.quote ?? "";
     const rawNote = snap.note ?? "";
     const rawSr = snap.support_reference ?? null;
+    adoptConfirmedPin();
 
     const displayQuote = tsvToDisplay(rawQuote);
     const displayNote = tsvToDisplay(rawNote);
