@@ -1,4 +1,4 @@
-import { expect, test, request as apiRequest } from "@playwright/test";
+import { expect, test, request as apiRequest, type Page } from "@playwright/test";
 import {
   authedRequest,
   fetchChapter,
@@ -55,6 +55,75 @@ async function serverNote(id: string) {
   const row = (await fetchChapter(ctx, auth.token, "ZEC", 6)).tn.find((r) => r.id === id)!;
   await ctx.dispose();
   return row;
+}
+
+// The note card's unsaved-typing record in IndexedDB (web/src/sync/drafts.ts),
+// or null. Never creates the database: an open that would need an upgrade is
+// aborted, so the app's own open still runs its schema setup.
+async function draftOf(page: Page, id: string): Promise<unknown> {
+  return page.evaluate(
+    (key) =>
+      new Promise((resolve) => {
+        const req = indexedDB.open("bible-editor-drafts");
+        req.onupgradeneeded = () => req.transaction?.abort();
+        req.onerror = () => resolve(null);
+        req.onsuccess = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains("drafts")) {
+            db.close();
+            resolve(null);
+            return;
+          }
+          const get = db.transaction("drafts", "readonly").objectStore("drafts").get(key);
+          get.onsuccess = () => {
+            db.close();
+            resolve(get.result ?? null);
+          };
+          get.onerror = () => {
+            db.close();
+            resolve(null);
+          };
+        };
+      }),
+    `row:tn:ZEC:${id}`,
+  );
+}
+
+// Wait until the card's typing is in the draft store, so it survives the tab
+// going away or the card remounting.
+async function waitForDraft(page: Page, id: string, text: string) {
+  await expect
+    .poll(async () => JSON.stringify(await draftOf(page, id)), { timeout: 5_000 })
+    .toContain(JSON.stringify(text).slice(1, -1));
+}
+
+// A fresh note on ZEC 6:1 (empty quote), so a test owns its whole history.
+async function createNote(text: string) {
+  const ctx = await apiRequest.newContext({ baseURL: BASE });
+  const auth = await mintToken(ctx, "alice");
+  const created = await ctx.post(`/api/rows/tn`, {
+    headers: { Authorization: `Bearer ${auth.token}`, "x-csrf-token": auth.csrf, "Content-Type": "application/json" },
+    data: { book: "ZEC", chapter: 6, verse: 1, ref_raw: "6:1", note: text },
+  });
+  expect(created.status(), `POST failed: ${await created.text()}`).toBe(201);
+  const row = (await created.json()) as { id: string; version: number; verse: number };
+  await ctx.dispose();
+  return row;
+}
+
+// Delete a note a test created, so the fixture verse stays as it was for the
+// other specs.
+async function deleteNote(id: string) {
+  const ctx = await apiRequest.newContext({ baseURL: BASE });
+  const auth = await mintToken(ctx, "alice");
+  const row = (await fetchChapter(ctx, auth.token, "ZEC", 6)).tn.find((r) => r.id === id);
+  if (row) {
+    const res = await ctx.delete(`/api/rows/tn/${id}?book=ZEC`, {
+      headers: { Authorization: `Bearer ${auth.token}`, "x-csrf-token": auth.csrf, "If-Match": String(row.version) },
+    });
+    expect(res.status(), `cleanup DELETE failed: ${await res.text()}`).toBeLessThan(300);
+  }
+  await ctx.dispose();
 }
 
 test("an open, untouched note follows another editor's save instead of restoring the old text", async ({ browser }) => {
@@ -122,7 +191,7 @@ test("a draft restored after another editor changed the note keeps the version i
   const bobText = `BOB draft ${Date.now()}`;
   await bobNote.fill(bobText);
   // Let the draft store write the typing (IndexedDB) before the tab goes away.
-  await bob.waitForTimeout(1_000);
+  await waitForDraft(bob, target.id, bobText);
   await bob.goto("about:blank");
 
   // Alice saves while Bob's tab is gone.
@@ -154,54 +223,158 @@ test("a draft restored after another editor changed the note keeps the version i
 test("restoring the version a held note was typed against still saves it over the newer text", async ({ browser }) => {
   // A fresh note, so its history holds only this run's versions (the local
   // edit_log outlives the seed re-import of the fixture rows).
-  const ctx = await apiRequest.newContext({ baseURL: BASE });
-  const auth = await mintToken(ctx, "alice");
-  const created = await ctx.post(`/api/rows/tn`, {
-    headers: { Authorization: `Bearer ${auth.token}`, "x-csrf-token": auth.csrf, "Content-Type": "application/json" },
-    data: { book: "ZEC", chapter: 6, verse: 1, ref_raw: "6:1", note: `S33 restore seed ${Date.now()}` },
-  });
-  expect(created.status(), `POST failed: ${await created.text()}`).toBe(201);
-  const target = (await created.json()) as { id: string; version: number; verse: number };
-  const alice = authedRequest(ctx, auth.token, auth.csrf);
-  // v+1: the text Bob will type against (and later restore).
-  const firstText = `ALICE first ${Date.now()}`;
-  const r1 = await alice.patch(`/api/rows/tn/${target.id}?book=ZEC`, { note: firstText }, target.version);
-  expect(r1.status(), `PATCH failed: ${await r1.text()}`).toBe(200);
-
+  const target = await createNote(`S33 restore seed ${Date.now()}`);
   const { context: bobCtx } = await newUserContext(browser, "bob");
-  const bob = await bobCtx.newPage();
-  await gotoVerse(bob, "ZEC", 6, target.verse);
-  const bobNote = await openNoteEditor(bob, target.id);
-  await expect(bobNote).toHaveValue(firstText);
-  await bobNote.fill(`BOB typed ${Date.now()}`);
-  await bob.waitForTimeout(500);
+  try {
+    const ctx = await apiRequest.newContext({ baseURL: BASE });
+    const auth = await mintToken(ctx, "alice");
+    const alice = authedRequest(ctx, auth.token, auth.csrf);
+    // v+1: the text Bob will type against (and later restore).
+    const firstText = `ALICE first ${Date.now()}`;
+    const r1 = await alice.patch(`/api/rows/tn/${target.id}?book=ZEC`, { note: firstText }, target.version);
+    expect(r1.status(), `PATCH failed: ${await r1.text()}`).toBe(200);
 
-  // v+2: Alice changes the same field, so Bob's pin stays at v+1.
-  const secondText = `ALICE second ${Date.now()}`;
-  const r2 = await alice.patch(`/api/rows/tn/${target.id}?book=ZEC`, { note: secondText }, target.version + 1);
-  expect(r2.status(), `PATCH failed: ${await r2.text()}`).toBe(200);
-  await ctx.dispose();
-  const card = bob.locator(`[data-note-id="${target.id}"]`);
-  const chip = card.locator(".MuiChip-root").filter({ hasText: new RegExp(`^v${target.version + 2}\\*?$`) });
-  await expect(chip).toBeVisible({ timeout: 5_000 });
+    const bob = await bobCtx.newPage();
+    await gotoVerse(bob, "ZEC", 6, target.verse);
+    const bobNote = await openNoteEditor(bob, target.id);
+    await expect(bobNote).toHaveValue(firstText);
+    await bobNote.fill(`BOB typed ${Date.now()}`);
+    await bob.waitForTimeout(500);
 
-  // Bob restores v+1 from history: an explicit choice, so it must land.
-  await chip.click();
-  const dialog = bob.getByRole("dialog");
-  await dialog.getByRole("button", { name: new RegExp(`^v${target.version + 1} `) }).click();
-  await dialog.getByRole("button", { name: `Switch to v${target.version + 1}` }).click();
-  await bob.waitForTimeout(2_000);
+    // v+2: Alice changes the same field, so Bob's pin stays at v+1.
+    const secondText = `ALICE second ${Date.now()}`;
+    const r2 = await alice.patch(`/api/rows/tn/${target.id}?book=ZEC`, { note: secondText }, target.version + 1);
+    expect(r2.status(), `PATCH failed: ${await r2.text()}`).toBe(200);
+    await ctx.dispose();
+    const card = bob.locator(`[data-note-id="${target.id}"]`);
+    const chip = card.locator(".MuiChip-root").filter({ hasText: new RegExp(`^v${target.version + 2}\\*?$`) });
+    await expect(chip).toBeVisible({ timeout: 5_000 });
 
-  const row = await serverNote(target.id);
-  expect(row.note, "restoring the pinned version sent nothing").toBe(firstText);
-  expect(row.version).toBe(target.version + 3);
+    // Bob restores v+1 from history: an explicit choice, so it must land.
+    await chip.click();
+    const dialog = bob.getByRole("dialog");
+    await dialog.getByRole("button", { name: new RegExp(`^v${target.version + 1} `) }).click();
+    await dialog.getByRole("button", { name: `Switch to v${target.version + 1}` }).click();
+    await bob.waitForTimeout(2_000);
 
-  await bobCtx.close();
-  // Leave the fixture verse as it was for the other specs.
-  const cleanup = await apiRequest.newContext({ baseURL: BASE });
-  const c = await mintToken(cleanup, "alice");
-  await cleanup.delete(`/api/rows/tn/${target.id}?book=ZEC`, {
-    headers: { Authorization: `Bearer ${c.token}`, "x-csrf-token": c.csrf, "If-Match": String(row.version) },
-  });
-  await cleanup.dispose();
+    const row = await serverNote(target.id);
+    expect(row.note, "restoring the pinned version sent nothing").toBe(firstText);
+    expect(row.version).toBe(target.version + 3);
+  } finally {
+    await bobCtx.close();
+    await deleteNote(target.id);
+  }
+});
+
+test("a conflicted note keeps its unsaved typing when the card remounts (#1542)", async ({ browser }) => {
+  const { target, sentinel } = await pickRows();
+  const { context: bobCtx } = await newUserContext(browser, "bob");
+  try {
+    const bob = await bobCtx.newPage();
+    await gotoVerse(bob, "ZEC", 6, target.verse);
+    const bobNote = await openNoteEditor(bob, target.id);
+    const bobText = `BOB conflicted ${Date.now()}`;
+    await bobNote.fill(bobText);
+    await waitForDraft(bob, target.id, bobText);
+
+    const aliceText = `ALICE won the race ${Date.now()}`;
+    const sentinelText = await aliceSaves(target, sentinel, aliceText);
+    await expect(noteReadView(bob, sentinel.id)).toHaveText(sentinelText, { timeout: 5_000 });
+
+    // Bob's Save 409s into the conflict prompt; the server keeps Alice's text.
+    await saveNote(bob, target.id);
+    await expect(bob.getByText(/\b1 conflict\b/).first()).toBeVisible({ timeout: 8_000 });
+    expect((await serverNote(target.id)).note).toBe(aliceText);
+
+    // The card remounts without a refetch (to the next verse of the same
+    // chapter and back). Its cached row must not hold Bob's refused text as if
+    // it were the server's: the card would re-pin onto it, read as saved and
+    // clear the draft, though the server still has Alice's text.
+    const card = bob.locator(`[data-note-id="${target.id}"]`);
+    await bob.evaluate((v) => {
+      location.hash = `#/ZEC/6/${v + 1}`;
+    }, target.verse);
+    await expect(card).toHaveCount(0, { timeout: 5_000 });
+    await bob.evaluate((v) => {
+      location.hash = v > 1 ? `#/ZEC/6/${v}` : "#/ZEC/6";
+    }, target.verse);
+    await expect(noteReadView(bob, target.id)).toBeVisible({ timeout: 5_000 });
+    await bob.waitForTimeout(1_500);
+    expect(JSON.stringify(await draftOf(bob, target.id)), "the remount cleared Bob's unsaved draft").toContain(bobText);
+    await openNoteEditor(bob, target.id);
+    await expect(noteTextarea(bob, target.id)).toHaveValue(bobText);
+    await expect(
+      card.locator('button:has([data-testid="SaveIcon"])'),
+      "the remounted card reads as saved",
+    ).toBeVisible({ timeout: 3_000 });
+
+    // Bob resolves the conflict in his favour: his text lands and the card
+    // then reads as saved, with its draft gone.
+    await bob.getByRole("button", { name: /retry with current server version/ }).first().click();
+    await expect.poll(async () => (await serverNote(target.id)).note, { timeout: 8_000 }).toBe(bobText);
+    expect((await serverNote(target.id)).version).toBe(target.version + 2);
+    await expect(card.locator('button:has([data-testid="SaveIcon"])')).toHaveCount(0, { timeout: 5_000 });
+    await expect.poll(() => draftOf(bob, target.id), { timeout: 5_000 }).toBeNull();
+  } finally {
+    await bobCtx.close();
+  }
+});
+
+test("a quote built while the note is held is not sent again with the next Save (#1542)", async ({ browser }) => {
+  const target = await createNote(`S33 builder seed ${Date.now()}`);
+  const { context: bobCtx } = await newUserContext(browser, "bob");
+  try {
+    const bob = await bobCtx.newPage();
+    const patches: Record<string, unknown>[] = [];
+    bob.on("request", (req) => {
+      if (req.method() === "PATCH" && req.url().includes(`/api/rows/tn/${target.id}`)) {
+        patches.push((req.postDataJSON() ?? {}) as Record<string, unknown>);
+      }
+    });
+    await gotoVerse(bob, "ZEC", 6, target.verse);
+    const bobNote = await openNoteEditor(bob, target.id);
+    const bobText = `BOB typed ${Date.now()}`;
+    await bobNote.fill(bobText);
+    await waitForDraft(bob, target.id, bobText);
+
+    // Alice changes the note, so Bob's pin stays at v (held on the note).
+    const ctx = await apiRequest.newContext({ baseURL: BASE });
+    const auth = await mintToken(ctx, "alice");
+    const aliceText = `ALICE changed it ${Date.now()}`;
+    const r1 = await authedRequest(ctx, auth.token, auth.csrf).patch(
+      `/api/rows/tn/${target.id}?book=ZEC`,
+      { note: aliceText },
+      target.version,
+    );
+    expect(r1.status(), `PATCH failed: ${await r1.text()}`).toBe(200);
+    await ctx.dispose();
+    const card = bob.locator(`[data-note-id="${target.id}"]`);
+    await expect(card.locator(".MuiChip-root").filter({ hasText: new RegExp(`^v${target.version + 1}\\*?$`) })).toBeVisible({ timeout: 5_000 });
+    await expect(bobNote).toHaveValue(bobText);
+
+    // Bob builds a quote: Shell saves it at once (v+2).
+    await card.locator("button").filter({ hasText: /^build from source$/ }).click();
+    const picker = bob.locator(".MuiPopper-root").filter({ hasText: "Build quote" });
+    await picker.locator(".MuiChip-clickable").first().click();
+    await picker.getByRole("button", { name: "Use selection" }).click();
+    await expect.poll(async () => (await serverNote(target.id)).version, { timeout: 8_000 }).toBe(target.version + 2);
+    const built = await serverNote(target.id);
+    expect(built.quote, "the builder saved no quote").toBeTruthy();
+    expect(built.note).toBe(aliceText);
+    await expect(card.locator(".MuiChip-root").filter({ hasText: new RegExp(`^v${target.version + 2}\\*?$`) })).toBeVisible({ timeout: 5_000 });
+
+    // Bob's Save carries only his note: the quote is already saved, so it is
+    // not resent against the old version and listed as a conflict.
+    patches.length = 0;
+    await saveNote(bob, target.id);
+    await expect.poll(() => patches.length, { timeout: 5_000 }).toBeGreaterThan(0);
+    expect(Object.keys(patches[0]).filter((k) => k !== "restored_from_version"), "the Save resent the built quote").toEqual(["note"]);
+    await expect(bob.getByText(/\b1 conflict\b/).first()).toBeVisible({ timeout: 8_000 });
+    const after = await serverNote(target.id);
+    expect(after.note, "Bob's save silently overwrote Alice's change").toBe(aliceText);
+    expect(after.quote).toBe(built.quote);
+  } finally {
+    await bobCtx.close();
+    await deleteNote(target.id);
+  }
 });
