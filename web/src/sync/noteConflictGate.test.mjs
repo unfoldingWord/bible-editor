@@ -2,7 +2,7 @@
 // keep Save and Undo off because a save of theirs is in the conflict prompt.
 
 import assert from "node:assert/strict";
-import { conflictedNoteKeys, noteConflictKey } from "./noteConflictGate.ts";
+import { conflictedNoteKeys, createNoteConflictStore, noteConflictKey } from "./noteConflictGate.ts";
 
 let passed = 0;
 const check = (cond, msg) => {
@@ -57,4 +57,44 @@ check(
 );
 check(keysOf(op({ patch: { quote: "q", occurrence: 1 } })).has(KEY), "a quote/occurrence patch in conflict holds");
 
+
+// createNoteConflictStore: blocked until the first outbox delivery.
+{
+  let deliver = null;
+  let subs = 0;
+  let unsubs = 0;
+  const store = createNoteConflictStore((fn) => {
+    subs++;
+    deliver = fn;
+    return () => {
+      unsubs++;
+    };
+  });
+  let notified = 0;
+  check(store.blocked("ZEC", "abcd"), "before any subscriber every note reads as blocked");
+  const off1 = store.subscribe(() => notified++);
+  const off2 = store.subscribe(() => notified++);
+  check(subs === 1, "every card shares one outbox subscription");
+  check(store.blocked("ZEC", "zzzz"), "before the first delivery every note is blocked");
+  deliver([]);
+  check(!store.blocked("ZEC", "zzzz") && !store.blocked("ZEC", "abcd"), "an empty outbox unblocks every note");
+  check(notified === 2, "the first delivery notifies the cards even with nothing conflicted");
+  deliver([op()]);
+  check(store.blocked("ZEC", "abcd") && !store.blocked("ZEC", "zzzz"), "only the conflicted note is blocked");
+  const before = notified;
+  deliver([op()]);
+  check(notified === before, "an unchanged delivery does not notify");
+  const staleDeliver = deliver;
+  off1();
+  off2();
+  check(unsubs === 1, "the last unsubscribe ends the outbox subscription");
+  check(store.blocked("ZEC", "zzzz"), "after the last unsubscribe a fresh mount waits for a fresh delivery");
+  staleDeliver([]);
+  check(store.blocked("ZEC", "zzzz"), "a late delivery from the old subscription is ignored");
+  const off3 = store.subscribe(() => {});
+  check(subs === 2, "a later mount subscribes again");
+  deliver([]);
+  check(!store.blocked("ZEC", "abcd"), "the new subscription's delivery unblocks");
+  off3();
+}
 console.log(`noteConflictGate: ${passed} passed`);

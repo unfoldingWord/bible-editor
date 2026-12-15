@@ -834,8 +834,9 @@ function NoteCardInner({
   // there would show the server's text while the op still holds this card's,
   // and Resolve would then re-send it.
   const conflictOpen = useNoteConflict(row.book, row.id);
-  // A text save of this note refused (chapter locked) or discarded leaves the
-  // outbox without landing, so no version bump may ever clear the gate.
+  // A text save of this note refused (chapter locked, or failed for good) or
+  // discarded leaves the outbox without landing, so no version bump may ever
+  // clear the gate.
   // Mirrors usePinnedRowEdit's settle for tq/twl. A move or reorder is not
   // what the gate waits on. (The server lets tn text PATCHes through an AI
   // run, rows.ts, so "locked" is the tq/twl shape kept for symmetry.)
@@ -849,7 +850,10 @@ function NoteCardInner({
       typeof op.patch?.verse !== "number" &&
       TN_TEXT_FIELDS.some((k) => k in (op.patch ?? {}));
     const offResult = onOutboxResult((op, result) => {
-      if (result.kind === "locked" && mine(op)) setSavePendingVersion(null);
+      // A permanent refusal ("fatal") or a retry out of attempts parks the op
+      // as failed: the outbox announces it with status "failed" already
+      // persisted. It sits in the refused list, so Save is free again.
+      if ((result.kind === "locked" || op.status === "failed") && mine(op)) setSavePendingVersion(null);
     });
     const offDiscard = onOutboxDiscard((op) => {
       if (mine(op)) setSavePendingVersion(null);
