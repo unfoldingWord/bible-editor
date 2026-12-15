@@ -121,7 +121,11 @@ function textLaneShade(checkers: number[] | undefined, meUserId: number | null, 
   return shadeFromCheckers(checkers, meUserId);
 }
 import { planRefusedVerseRollback, rollbackMayApply, siblingStillDraining } from "../sync/refusedVerseRollback";
-import { planRefusedRowDeleteRollback, planRefusedRowPatchRollback } from "../sync/refusedRowRollback";
+import {
+  planRefusedRowDeleteRollback,
+  planRefusedRowPatchRollback,
+  rowPatchRollbackApplies,
+} from "../sync/refusedRowRollback";
 import { dropOwnRowDeleteClick, markOwnRowDelete, recordOwnRowDeleteClickOp } from "../sync/pendingRowDeletes";
 import { rowDeleteOutcomes } from "../sync/rowDeleteOutcomes";
 import { tnMoveRelay } from "../sync/tnMoveRelay";
@@ -1276,7 +1280,7 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
   // or a discard means no 200 will follow, so the row stayed hidden although
   // the server still has it. Re-read the chapter on screen and put the
   // server's row back (planRefusedRowDeleteRollback decides). Refused PATCHes
-  // are left alone: see refusedRowRollback.ts.
+  // have their own rollback (rollBackRefusedRowPatch below).
   // Read only after the awaited GET, so it is written after commit (#1117).
   const restoreRowRef = useRef(restoreRow);
   useLayoutEffect(() => {
@@ -1364,14 +1368,18 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
     },
     [fetchRollbackChapter, applyLocalRowPatch],
   );
-  // #1115: a refused or discarded tq/twl PATCH left its text in the cache as
+  // #1115: a refused or discarded row PATCH left its text in the cache as
   // if saved. Put the server's values back; the row keeps the typing on screen
   // as unsaved (its pin, rowEditPin.ts), and a remount no longer shows the
-  // refused text as saved. tn is excluded (refusedRowRollback.ts).
+  // refused text as saved. tn joined in #1542, including a PATCH left in the
+  // conflict prompt (rowPatchRollbackApplies decides).
   const rollBackRefusedRowPatch = useCallback(
-    async (op: Pick<OutboxOp, "id" | "target" | "action" | "patch">) => {
+    async (
+      op: Pick<OutboxOp, "id" | "target" | "action" | "patch" | "status">,
+      cause: "refused" | "conflict" = "refused",
+    ) => {
       const t = op.target;
-      if (t.kind !== "row" || t.rowKind === "tn" || op.action !== "patch") return;
+      if (t.kind !== "row" || !rowPatchRollbackApplies(op, cause)) return;
       const rowKind = t.rowKind;
       try {
         const key = outboxTargetKey(t);
@@ -1387,7 +1395,7 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
         if (!cur || cur.book !== t.book) return;
         const chapterNo = cur.chapter;
         const versionAtStart = (
-          cur[rowKind] as ReadonlyArray<TqRow | TwlRow>
+          cur[rowKind] as ReadonlyArray<TnRow | TqRow | TwlRow>
         ).find((r) => r.id === t.id)?.version;
         const server = await fetchRollbackChapter(t.book, chapterNo);
         const stillQueuedForTarget = await patchQueued();
@@ -1402,7 +1410,7 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
         }
         const now = dataRef.current;
         if (!now || now.book !== t.book || now.chapter !== chapterNo) return;
-        const find = (rows: ReadonlyArray<TqRow | TwlRow>) =>
+        const find = (rows: ReadonlyArray<TnRow | TqRow | TwlRow>) =>
           rows.find((r) => r.id === t.id) as unknown as Record<string, unknown> | undefined;
         const plan = planRefusedRowPatchRollback({
           patch: op.patch,
@@ -1412,7 +1420,7 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
           // Skip if the row moved during the re-read (a newer save landed).
           versionAtStart: versionAtStart ?? null,
         });
-        if (plan) applyLocalRowPatch(rowKind, t.id, plan as Partial<TqRow & TwlRow>);
+        if (plan) applyLocalRowPatch(rowKind, t.id, plan as Partial<TnRow & TqRow & TwlRow>);
       } catch {
         // Best-effort: the next chapter refetch catches up.
       }
@@ -1455,6 +1463,10 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
             "error",
           );
         }
+        // #1542: a tn PATCH left in the conflict prompt keeps its edit in the
+        // op; the cache goes back to the server's text so a remounted card
+        // does not re-pin onto the refused text.
+        if (result.kind === "conflict") void rollBackRefusedRowPatch(op, "conflict");
       }),
     [pushPipelineToast, reloadLocks, rollBackRefusedVerse, rollBackRefusedRowDelete, rollBackRefusedTnMove, rollBackRefusedRowPatch],
   );

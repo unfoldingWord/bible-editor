@@ -3,7 +3,11 @@
 // the server's row back into a chapter cache that still hides it.
 
 import assert from "node:assert/strict";
-import { planRefusedRowDeleteRollback, planRefusedRowPatchRollback } from "./refusedRowRollback.ts";
+import {
+  planRefusedRowDeleteRollback,
+  planRefusedRowPatchRollback,
+  rowPatchRollbackApplies,
+} from "./refusedRowRollback.ts";
 
 let passed = 0;
 const check = (cond, msg) => {
@@ -72,6 +76,58 @@ check(plan({ serverRows: undefined }).kind === "skip", "no server list to restor
   });
   check(moved && moved.version === 5 && moved.updated_at === 9, "the server's newer version goes back with the text");
   check(moved && moved.restored_from_version === null, "a refused history restore's restored_from_version mark goes back");
+}
+
+// #1542: which ops get the refused-PATCH rollback. tn joins tq/twl now that
+// NoteCard compares against a pin, and a tn PATCH left in the conflict prompt
+// gets it too (its cached row held the refused text, so a remount re-pinned
+// onto it and read as saved).
+{
+  const op = (rowKind, patch, status = "pending") => ({
+    target: { kind: "row", rowKind, id: "N", book: "ZEC" },
+    action: "patch",
+    patch,
+    status,
+  });
+  check(rowPatchRollbackApplies(op("tn", { note: "typed" }), "refused"), "a refused tn note PATCH is rolled back");
+  check(rowPatchRollbackApplies(op("tq", { question: "typed" }), "refused"), "a refused tq PATCH is still rolled back");
+  check(rowPatchRollbackApplies(op("twl", { tw_link: "x" }), "refused"), "a refused twl PATCH is still rolled back");
+  check(
+    !rowPatchRollbackApplies(op("tn", { verse: 2, ref_raw: "1:2", sort_order: 3 }), "refused"),
+    "a refused tn move is left to the move rollback",
+  );
+  check(
+    rowPatchRollbackApplies(op("tn", { note: "typed" }, "conflict"), "conflict"),
+    "a tn PATCH left in the conflict prompt is rolled back",
+  );
+  check(
+    !rowPatchRollbackApplies(op("tn", { note: "typed" }, "pending"), "conflict"),
+    "a 409 that auto-healed (re-armed to pending) is not rolled back",
+  );
+  check(
+    !rowPatchRollbackApplies(op("tn", { sort_order: 4 }, "conflict"), "conflict"),
+    "a tn reorder parked in conflict keeps its cached order (Resolve resends it)",
+  );
+  check(
+    rowPatchRollbackApplies(op("tn", { quote: "q", occurrence: 2 }, "conflict"), "conflict"),
+    "a tn quote/occurrence PATCH left in conflict is rolled back",
+  );
+  check(
+    rowPatchRollbackApplies(op("tn", { sort_order: 4 }), "refused"),
+    "a refused tn reorder is still rolled back",
+  );
+  check(
+    !rowPatchRollbackApplies(op("tq", { question: "typed" }, "conflict"), "conflict"),
+    "tq/twl conflicts keep their current handling",
+  );
+  check(
+    !rowPatchRollbackApplies({ ...op("tn", {}), action: "delete" }, "refused"),
+    "a DELETE has its own rollback",
+  );
+  check(
+    !rowPatchRollbackApplies({ target: { kind: "verse" }, action: "patch", patch: {} }, "refused"),
+    "a verse op has its own rollback",
+  );
 }
 
 console.log(`refusedRowRollback: ${passed} passed`);
