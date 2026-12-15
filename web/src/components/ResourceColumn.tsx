@@ -6,7 +6,7 @@ import type { TnRow, TqRow, TwlRow, VerseDto, TwlSuggestion, TwlVerseSuggestions
 import { alignmentPanelRowKey } from "../sync/alignmentDraftSaveState";
 import type { CommentCounts } from "../lib/commentsIndex";
 import type { TranslatedQuote } from "../lib/quoteBuilder";
-import { NoteCard, type DropPosition } from "./NoteCard";
+import { NoteCard, type DropPosition, type TnSaveOpts } from "./NoteCard";
 import { WordsTable, type WordDropPosition } from "./WordsTable";
 import { TwlSuggestions } from "./TwlSuggestions";
 import { QuestionsTable } from "./QuestionsTable";
@@ -137,11 +137,7 @@ interface Props {
   // re-fire.
   jumpTab?: { tab: ResourceTab; n: number } | null;
   onNoteChange: (id: string, patch: Partial<TnRow>) => void;
-  onNoteSave: (
-    id: string,
-    patch: Partial<TnRow>,
-    opts?: { restoredFromVersion?: number },
-  ) => void;
+  onNoteSave: (id: string, patch: Partial<TnRow>, opts: TnSaveOpts) => void;
   onNoteDelete: (id: string, opts?: { blankStub?: boolean }) => void;
   onNoteRestore: (id: string) => void;
   onNoteInsertAfter: (refId: string) => void;

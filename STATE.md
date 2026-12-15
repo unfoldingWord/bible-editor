@@ -120,8 +120,12 @@ Highlights that bite repeatedly:
 
 - **tq/twl rows compare against a pin, not the cache (#1115).** `web/src/sync/rowEditPin.ts` holds the rules:
   the cache carries optimistic text at an unchanged version, so "the row equals what is on screen" is only a
-  server confirmation once the version moved past the one cached at the click. NoteCard's own rebase
-  (`savedRef`, render time) is unconditional, so a tn draft hydrated over a newer row re-pins to it. Live-testing a
+  server confirmation once the version moved past the one cached at the click. tn notes pin too since #1540
+  (NoteCard `pinState`/`savedRef`, shaped by `web/src/sync/tnEditPin.ts`): the pin is React state, not a ref
+  moved during render, because StrictMode's render replay then skipped the matching local-field updates (an
+  inactive card stopped showing other editors' saves); the rebase compares against `serverRowRef`, captured on
+  the first render of each version, because the quote propagate and `stashEdit` write optimistic text into the
+  cached row at the same version. Live-testing a
   chapter lock locally: insert a `pipeline_jobs` row (state `running`) with `wrangler d1 execute --local --file`;
   after deleting it, `page.reload()`, because the client relearns locks only on a pipelineStore reload. A discard
   can be driven from vite dev with `(await import("/src/sync/outbox.ts")).outbox.drop(id, { onlyIfStatus })`.
