@@ -378,3 +378,165 @@ test("a quote built while the note is held is not sent again with the next Save 
     await deleteNote(target.id);
   }
 });
+
+// #1545 item 1: while a note's save sits in the conflict prompt, Save and Undo
+// stay off even when the cached version moves. Bob's chapter room is silenced,
+// so his cache stays at v while Alice saves v+1: his Save 409s, and the
+// conflict rollback (#1542) copies v+1 into his cache. Undo there used to show
+// Alice's text while the conflicted op still held Bob's, which Resolve then
+// re-sent over hers. The gate reopens when the conflict ends: Resolve lands,
+// or the op is discarded.
+async function conflictWithStaleCache(browser: import("@playwright/test").Browser, label: string) {
+  const target = await createNote(`S33 ${label} seed ${Date.now()}`);
+  const { context: bobCtx } = await newUserContext(browser, "bob");
+  const bob = await bobCtx.newPage();
+  // No chapter room: Alice's save never reaches Bob's cache.
+  await bob.routeWebSocket(/\/api\/ws\/chapter\//, () => {});
+  await gotoVerse(bob, "ZEC", 6, target.verse);
+  const bobNote = await openNoteEditor(bob, target.id);
+  const bobText = `BOB ${label} ${Date.now()}`;
+  await bobNote.fill(bobText);
+  await waitForDraft(bob, target.id, bobText);
+
+  const ctx = await apiRequest.newContext({ baseURL: BASE });
+  const auth = await mintToken(ctx, "alice");
+  const aliceText = `ALICE ${label} ${Date.now()}`;
+  const r1 = await authedRequest(ctx, auth.token, auth.csrf).patch(
+    `/api/rows/tn/${target.id}?book=ZEC`,
+    { note: aliceText },
+    target.version,
+  );
+  expect(r1.status(), `PATCH failed: ${await r1.text()}`).toBe(200);
+  await ctx.dispose();
+
+  const card = bob.locator(`[data-note-id="${target.id}"]`);
+  // Bob's cache is still at v.
+  await expect(card.locator(".MuiChip-root").filter({ hasText: new RegExp(`^v${target.version}\\*?$`) })).toBeVisible();
+  await saveNote(bob, target.id);
+  await expect(bob.getByText(/\b1 conflict\b/).first()).toBeVisible({ timeout: 8_000 });
+  // The conflict rollback has copied the server's v+1 into Bob's cache.
+  await expect(card.locator(".MuiChip-root").filter({ hasText: new RegExp(`^v${target.version + 1}\\*?$`) })).toBeVisible({
+    timeout: 5_000,
+  });
+  await bob.waitForTimeout(500);
+  expect((await serverNote(target.id)).note).toBe(aliceText);
+  return { target, bobCtx, bob, card, bobNote, bobText, aliceText };
+}
+
+test("a conflicted note keeps Save and Undo off until Resolve lands, then saves again (#1545)", async ({ browser }) => {
+  const { target, bobCtx, bob, card, bobNote, bobText } = await conflictWithStaleCache(browser, "resolve");
+  try {
+    const save = card.locator('button:has([data-testid="SaveIcon"])');
+    const undo = card.locator('button:has([data-testid="UndoIcon"])');
+    await expect(bobNote).toHaveValue(bobText);
+    await expect(save, "Save reopened while the conflict is still open").toBeDisabled();
+    await expect(undo, "Undo reopened while the conflict is still open").toBeDisabled();
+
+    // Resolve: Bob's text lands, and the card works again.
+    await bob.getByRole("button", { name: /retry with current server version/ }).first().click();
+    await expect.poll(async () => (await serverNote(target.id)).note, { timeout: 8_000 }).toBe(bobText);
+    expect((await serverNote(target.id)).version).toBe(target.version + 2);
+    const nextText = `${bobText} again`;
+    await bobNote.fill(nextText);
+    await expect(save).toBeEnabled({ timeout: 5_000 });
+    await saveNote(bob, target.id);
+    await expect.poll(async () => (await serverNote(target.id)).note, { timeout: 8_000 }).toBe(nextText);
+  } finally {
+    await bobCtx.close();
+    await deleteNote(target.id);
+  }
+});
+
+test("a conflicted note reopens Save and Undo once its op is discarded (#1545)", async ({ browser }) => {
+  const { target, bobCtx, bob, card, bobNote, aliceText } = await conflictWithStaleCache(browser, "discard");
+  try {
+    const save = card.locator('button:has([data-testid="SaveIcon"])');
+    const undo = card.locator('button:has([data-testid="UndoIcon"])');
+    await expect(save, "Save reopened while the conflict is still open").toBeDisabled();
+    await expect(undo, "Undo reopened while the conflict is still open").toBeDisabled();
+
+    // Discard the conflicted op (what the unresolvable-conflict dialog does).
+    const dropped = await bob.evaluate(async (id) => {
+      const { outbox } = await import("/src/sync/outbox.ts");
+      const op = (await outbox.list()).find(
+        (o) => o.status === "conflict" && o.target.kind === "row" && o.target.id === id,
+      );
+      if (!op) return false;
+      await outbox.drop(op.id, { onlyIfStatus: "conflict" });
+      return true;
+    }, target.id);
+    expect(dropped, "no conflicted op to discard").toBe(true);
+    await expect(undo).toBeEnabled({ timeout: 5_000 });
+    await expect(save).toBeEnabled();
+
+    // Undo goes to the server's text; a new edit then saves on top of it.
+    await undo.click();
+    await expect(bobNote).toHaveValue(aliceText);
+    const nextText = `BOB after discard ${Date.now()}`;
+    await bobNote.fill(nextText);
+    await expect(save).toBeEnabled({ timeout: 5_000 });
+    await saveNote(bob, target.id);
+    await expect.poll(async () => (await serverNote(target.id)).note, { timeout: 8_000 }).toBe(nextText);
+    expect((await serverNote(target.id)).version).toBe(target.version + 2);
+  } finally {
+    await bobCtx.close();
+    await deleteNote(target.id);
+  }
+});
+
+// #1545 item 2: a note save that leaves the outbox without landing, and
+// without moving the cached version, must reopen Save. Here Bob's cache is
+// current (Alice's save reached it), so his Save 409s against the version he
+// typed on while the cache already holds the server's version: neither the
+// conflict nor its discard moves the version, and Save used to stay off until
+// a later version bump or a remount. (A chapter lock never refuses a tn text
+// PATCH: the server lets note edits through during an AI run, rows.ts.)
+test("a discarded note conflict reopens Save when the cached version never moved (#1545)", async ({ browser }) => {
+  const target = await createNote(`S33 discard-current seed ${Date.now()}`);
+  const { context: bobCtx } = await newUserContext(browser, "bob");
+  try {
+    const bob = await bobCtx.newPage();
+    await gotoVerse(bob, "ZEC", 6, target.verse);
+    const bobNote = await openNoteEditor(bob, target.id);
+    const bobText = `BOB current ${Date.now()}`;
+    await bobNote.fill(bobText);
+    await waitForDraft(bob, target.id, bobText);
+
+    const ctx = await apiRequest.newContext({ baseURL: BASE });
+    const auth = await mintToken(ctx, "alice");
+    const aliceText = `ALICE current ${Date.now()}`;
+    const r1 = await authedRequest(ctx, auth.token, auth.csrf).patch(
+      `/api/rows/tn/${target.id}?book=ZEC`,
+      { note: aliceText },
+      target.version,
+    );
+    expect(r1.status(), `PATCH failed: ${await r1.text()}`).toBe(200);
+    await ctx.dispose();
+    const card = bob.locator(`[data-note-id="${target.id}"]`);
+    await expect(card.locator(".MuiChip-root").filter({ hasText: new RegExp(`^v${target.version + 1}\\*?$`) })).toBeVisible({
+      timeout: 5_000,
+    });
+
+    await saveNote(bob, target.id);
+    await expect(bob.getByText(/\b1 conflict\b/).first()).toBeVisible({ timeout: 8_000 });
+    const save = card.locator('button:has([data-testid="SaveIcon"])');
+    await expect(save).toBeDisabled();
+
+    const dropped = await bob.evaluate(async (id) => {
+      const { outbox } = await import("/src/sync/outbox.ts");
+      const op = (await outbox.list()).find(
+        (o) => o.status === "conflict" && o.target.kind === "row" && o.target.id === id,
+      );
+      if (!op) return false;
+      await outbox.drop(op.id, { onlyIfStatus: "conflict" });
+      return true;
+    }, target.id);
+    expect(dropped, "no conflicted op to discard").toBe(true);
+    await expect(bobNote).toHaveValue(bobText);
+    await expect(save, "Save stayed off after the discard").toBeEnabled({ timeout: 5_000 });
+    expect((await serverNote(target.id)).note).toBe(aliceText);
+  } finally {
+    await bobCtx.close();
+    await deleteNote(target.id);
+  }
+});
