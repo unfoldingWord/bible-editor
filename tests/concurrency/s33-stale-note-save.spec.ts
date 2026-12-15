@@ -150,3 +150,58 @@ test("a draft restored after another editor changed the note keeps the version i
 
   await bobCtx.close();
 });
+
+test("restoring the version a held note was typed against still saves it over the newer text", async ({ browser }) => {
+  // A fresh note, so its history holds only this run's versions (the local
+  // edit_log outlives the seed re-import of the fixture rows).
+  const ctx = await apiRequest.newContext({ baseURL: BASE });
+  const auth = await mintToken(ctx, "alice");
+  const created = await ctx.post(`/api/rows/tn`, {
+    headers: { Authorization: `Bearer ${auth.token}`, "x-csrf-token": auth.csrf, "Content-Type": "application/json" },
+    data: { book: "ZEC", chapter: 6, verse: 1, ref_raw: "6:1", note: `S33 restore seed ${Date.now()}` },
+  });
+  expect(created.status(), `POST failed: ${await created.text()}`).toBe(201);
+  const target = (await created.json()) as { id: string; version: number; verse: number };
+  const alice = authedRequest(ctx, auth.token, auth.csrf);
+  // v+1: the text Bob will type against (and later restore).
+  const firstText = `ALICE first ${Date.now()}`;
+  const r1 = await alice.patch(`/api/rows/tn/${target.id}?book=ZEC`, { note: firstText }, target.version);
+  expect(r1.status(), `PATCH failed: ${await r1.text()}`).toBe(200);
+
+  const { context: bobCtx } = await newUserContext(browser, "bob");
+  const bob = await bobCtx.newPage();
+  await gotoVerse(bob, "ZEC", 6, target.verse);
+  const bobNote = await openNoteEditor(bob, target.id);
+  await expect(bobNote).toHaveValue(firstText);
+  await bobNote.fill(`BOB typed ${Date.now()}`);
+  await bob.waitForTimeout(500);
+
+  // v+2: Alice changes the same field, so Bob's pin stays at v+1.
+  const secondText = `ALICE second ${Date.now()}`;
+  const r2 = await alice.patch(`/api/rows/tn/${target.id}?book=ZEC`, { note: secondText }, target.version + 1);
+  expect(r2.status(), `PATCH failed: ${await r2.text()}`).toBe(200);
+  await ctx.dispose();
+  const card = bob.locator(`[data-note-id="${target.id}"]`);
+  const chip = card.locator(".MuiChip-root").filter({ hasText: new RegExp(`^v${target.version + 2}\\*?$`) });
+  await expect(chip).toBeVisible({ timeout: 5_000 });
+
+  // Bob restores v+1 from history: an explicit choice, so it must land.
+  await chip.click();
+  const dialog = bob.getByRole("dialog");
+  await dialog.getByRole("button", { name: new RegExp(`^v${target.version + 1} `) }).click();
+  await dialog.getByRole("button", { name: `Switch to v${target.version + 1}` }).click();
+  await bob.waitForTimeout(2_000);
+
+  const row = await serverNote(target.id);
+  expect(row.note, "restoring the pinned version sent nothing").toBe(firstText);
+  expect(row.version).toBe(target.version + 3);
+
+  await bobCtx.close();
+  // Leave the fixture verse as it was for the other specs.
+  const cleanup = await apiRequest.newContext({ baseURL: BASE });
+  const c = await mintToken(cleanup, "alice");
+  await cleanup.delete(`/api/rows/tn/${target.id}?book=ZEC`, {
+    headers: { Authorization: `Bearer ${c.token}`, "x-csrf-token": c.csrf, "If-Match": String(row.version) },
+  });
+  await cleanup.dispose();
+});
