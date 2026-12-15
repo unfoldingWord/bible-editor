@@ -22,16 +22,26 @@ const keysOf = (...ops) => conflictedNoteKeys(ops);
 const KEY = noteConflictKey("ZEC", "abcd");
 
 check(keysOf(op()).has(KEY), "a tn text patch in conflict holds its note");
+const rearmed = (over = {}) => op({ status: "pending", lastError: "version_mismatch", resolvedConflict: true, ...over });
+check(keysOf(rearmed()).has(KEY), "a conflict Resolve re-armed holds until it lands");
+check(keysOf(rearmed({ status: "in_flight" })).has(KEY), "a re-armed conflict in flight still holds");
+check(keysOf(rearmed({ lastError: "network" })).has(KEY), "a re-armed conflict still holds after a network retry");
+check(keysOf(rearmed({ lastError: "transient 503" })).has(KEY), "a re-armed conflict still holds after a transient retry");
 check(
-  keysOf(op({ status: "pending", lastError: "version_mismatch" })).has(KEY),
-  "a conflict Resolve re-armed holds until it lands",
+  keysOf(rearmed({ lastError: "recovered_from_in_flight" })).has(KEY),
+  "a re-armed conflict still holds after recoverInFlight",
 );
 check(
-  keysOf(op({ status: "in_flight", lastError: "version_mismatch" })).has(KEY),
-  "a re-armed conflict in flight still holds",
+  keysOf(rearmed({ lastError: "nonconflict_autoheal" })).has(KEY),
+  "a re-armed conflict still holds after a non-conflict auto-heal",
+);
+check(keysOf(rearmed({ lastError: undefined })).has(KEY), "a re-armed conflict still holds after the retry button clears lastError");
+check(!keysOf(rearmed({ status: "failed" })).has(KEY), "a re-armed op that failed no longer holds");
+check(
+  !keysOf(op({ status: "pending", lastError: "version_mismatch" })).has(KEY),
+  "lastError alone (no Resolve marker) does not hold",
 );
 check(!keysOf(op({ status: "pending" })).has(KEY), "an ordinary pending save does not hold (savePendingVersion covers it)");
-check(!keysOf(op({ status: "failed", lastError: "version_mismatch" })).has(KEY), "a failed op does not hold");
 check(
   !keysOf(op({ status: "pending", lastError: "nonconflict_autoheal" })).has(KEY),
   "an auto-healed 409 never reached the prompt",

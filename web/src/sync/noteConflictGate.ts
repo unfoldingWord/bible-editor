@@ -11,16 +11,16 @@
 import type { OutboxOp } from "./outbox.ts";
 import { TN_TEXT_FIELDS } from "./refusedRowRollback.ts";
 
-type GateOp = Pick<OutboxOp, "target" | "action" | "patch" | "status" | "lastError">;
+type GateOp = Pick<OutboxOp, "target" | "action" | "patch" | "status" | "resolvedConflict">;
 
 export function noteConflictKey(book: string, id: string): string {
   return `${book}:${id}`;
 }
 
 // Keys (noteConflictKey) of tn rows with a text PATCH that is in conflict, or
-// that Resolve re-armed and that has not landed yet (resolveConflict keeps
-// lastError "version_mismatch" until the op lands or fails again), so Save
-// does not flicker on in between. Moves and reorders are left out, as in
+// that Resolve re-armed and that has not landed yet (OutboxOp.resolvedConflict,
+// which survives the retry, recovery and auto-heal rewrites of lastError), so
+// Save and Undo do not reopen while the re-sent text is still queued. Moves and reorders are left out, as in
 // rowPatchRollbackApplies.
 export function conflictedNoteKeys(ops: readonly GateOp[]): Set<string> {
   const keys = new Set<string>();
@@ -31,7 +31,7 @@ export function conflictedNoteKeys(ops: readonly GateOp[]): Set<string> {
     if (!TN_TEXT_FIELDS.some((k) => k in (o.patch ?? {}))) continue;
     const open =
       o.status === "conflict" ||
-      ((o.status === "pending" || o.status === "in_flight") && o.lastError === "version_mismatch");
+      ((o.status === "pending" || o.status === "in_flight") && o.resolvedConflict === true);
     if (open) keys.add(noteConflictKey(t.book, t.id));
   }
   return keys;
