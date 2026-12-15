@@ -63,6 +63,9 @@ import {
   type ActiveLocation,
 } from "../lib/noteGuard";
 import { drafts, rowKey, draftDirtyBorderSx } from "../sync/drafts";
+import { onOutboxDiscard, onOutboxResult, type OutboxOp } from "../sync/outbox";
+import { useNoteConflict } from "../hooks/useNoteConflict";
+import { TN_TEXT_FIELDS } from "../sync/refusedRowRollback";
 import { rebaseRowPin, rowPinBaseline, type RowSubmission } from "../sync/rowEditPin";
 import { TN_PIN_KEYS, tnLocalOf, tnPinOf, tnRawOf, type TnPinRaw, type TnShown } from "../sync/tnEditPin";
 import { CommentBadge } from "./CommentBadge";
@@ -818,14 +821,49 @@ function NoteCardInner({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [row.version]);
   // Clear the in-flight gate once the server-confirmed version moves past
-  // the one we saved against. A conflict (409) keeps row.version stuck and
-  // savePendingVersion stays set — that's intentional, the user has to
-  // resolve via the SyncStatusBar before sending another save.
+  // the one we saved against.
   useEffect(() => {
     if (savePendingVersion !== null && row.version > savePendingVersion) {
       setSavePendingVersion(null);
     }
   }, [row.version, savePendingVersion]);
+  // #1545: a save of this note in the conflict prompt keeps Save and Undo
+  // off until it is resolved from the SyncStatusBar or discarded, even when
+  // the cached version moves meanwhile (the conflict rollback copies the
+  // server's version in; so does a push of the other editor's save). Undo
+  // there would show the server's text while the op still holds this card's,
+  // and Resolve would then re-send it.
+  const conflictOpen = useNoteConflict(row.book, row.id);
+  // A text save of this note refused (chapter locked, or failed for good) or
+  // discarded leaves the outbox without landing, so no version bump may ever
+  // clear the gate.
+  // Mirrors usePinnedRowEdit's settle for tq/twl. A move or reorder is not
+  // what the gate waits on. (The server lets tn text PATCHes through an AI
+  // run, rows.ts, so "locked" is the tq/twl shape kept for symmetry.)
+  useEffect(() => {
+    const mine = (op: OutboxOp) =>
+      op.action === "patch" &&
+      op.target.kind === "row" &&
+      op.target.rowKind === "tn" &&
+      op.target.id === row.id &&
+      op.target.book === row.book &&
+      typeof op.patch?.verse !== "number" &&
+      TN_TEXT_FIELDS.some((k) => k in (op.patch ?? {}));
+    const offResult = onOutboxResult((op, result) => {
+      // A permanent refusal ("fatal") or a retry out of attempts parks the op
+      // as failed: the outbox announces it with status "failed" already
+      // persisted. It sits in the refused list, so Save is free again.
+      if ((result.kind === "locked" || op.status === "failed") && mine(op)) setSavePendingVersion(null);
+    });
+    const offDiscard = onOutboxDiscard((op) => {
+      if (mine(op)) setSavePendingVersion(null);
+    });
+    return () => {
+      offResult();
+      offDiscard();
+    };
+  }, [row.id, row.book]);
+  const saveBlocked = savePendingVersion !== null || conflictOpen;
 
   // Session model: when this card becomes active, snapshot the current
   // committed values so undo can revert to "what it was when I started
@@ -1895,19 +1933,21 @@ function NoteCardInner({
         {hasRowDiff && (
           <Tooltip
             title={
-              savePendingVersion !== null
-                ? "can't discard while a save is in flight — wait for it to land"
-                : "discard unsaved edits — revert to the last saved version of this note"
+              conflictOpen
+                ? "can't discard while this note's save is in conflict — resolve it from the sync bar"
+                : savePendingVersion !== null
+                  ? "can't discard while a save is in flight — wait for it to land"
+                  : "discard unsaved edits — revert to the last saved version of this note"
             }
           >
             <span>
               <IconButton
                 size="small"
                 onClick={handleUndo}
-                disabled={savePendingVersion !== null}
+                disabled={saveBlocked}
                 sx={{
                   p: 0.25,
-                  color: savePendingVersion !== null ? "action.disabled" : "warning.main",
+                  color: saveBlocked ? "action.disabled" : "warning.main",
                 }}
               >
                 <UndoIcon fontSize="inherit" />
@@ -1917,22 +1957,24 @@ function NoteCardInner({
         )}
         <Tooltip
           title={
-            savePendingVersion !== null
-              ? "saving…"
-              : hasRowDiff
-                ? "save pending edits to the server"
-                : "no pending edits"
+            conflictOpen
+              ? "this note's save is in conflict — resolve it from the sync bar"
+              : savePendingVersion !== null
+                ? "saving…"
+                : hasRowDiff
+                  ? "save pending edits to the server"
+                  : "no pending edits"
           }
         >
           <span>
             <IconButton
               size="small"
               onClick={flushPending}
-              disabled={!hasRowDiff || savePendingVersion !== null}
+              disabled={!hasRowDiff || saveBlocked}
               sx={{
                 p: 0.25,
                 color:
-                  hasRowDiff && savePendingVersion === null
+                  hasRowDiff && !saveBlocked
                     ? "primary.main"
                     : "action.disabled",
               }}

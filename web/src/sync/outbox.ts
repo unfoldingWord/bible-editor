@@ -154,6 +154,11 @@ export interface OutboxOp {
   // Count of silent re-arms after a sort_order-only 409 (see
   // MAX_CONFLICT_AUTOHEAL). Absent = 0.
   conflictRetries?: number;
+  // Set when the user's Resolve re-armed this op (resolveConflict), and kept
+  // through later retries and recoveries, which rewrite lastError. NoteCard's
+  // Save gate reads it (noteConflictGate.ts, #1545) so the gate stays shut
+  // until the re-sent save lands (the op is deleted) or fails.
+  resolvedConflict?: boolean;
   // Set when this patch came from "switch to v{N}" in the history dialog.
   // The server stores it on the new edit_log entry + the row's column so
   // the UI can label the chip v{N} even though row.version is now N+1.
@@ -577,6 +582,7 @@ export const outbox = {
       o.queuedAt = resolvedAt;
       o.seq = nextSeq();
       o.conflictCurrent = undefined;
+      o.resolvedConflict = true;
       await tx.store.put(o);
     }
     // #931: the re-armed verse op now sorts at the back. A lane check for the
