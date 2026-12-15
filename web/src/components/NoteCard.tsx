@@ -970,6 +970,7 @@ function NoteCardInner({
               support_reference: string | null;
               occurrence?: number | null;
             };
+            confirmed?: NotePinRow;
           }
         | undefined;
       const patch = payload?.patch;
@@ -995,6 +996,14 @@ function NoteCardInner({
         };
         savedRef.current = draftPin;
         setSavedPin(draftPin);
+      }
+      // A no-refetch remount builds `confirmed` from the cached row, which may
+      // hold this card's own optimistic text at the same version. The draft
+      // carries the server's values for that version: prefer them, so a held
+      // conflict cannot follow onto the user's unsent text (#1540).
+      const draftConfirmed = payload?.confirmed;
+      if (draftConfirmed) {
+        setConfirmed((c) => (c.version === draftConfirmed.version ? draftConfirmed : c));
       }
       if (typeof patch.quote === "string") setQuote(tsvToDisplay(patch.quote));
       if (typeof patch.note === "string") setNote(tsvToDisplay(patch.note));
@@ -1620,6 +1629,9 @@ function NoteCardInner({
             support_reference: savedRef.current.support_reference,
             occurrence: savedRef.current.occurrence,
           },
+          // The server's values at the newest version this card has seen, for
+          // a remount whose cached row holds optimistic text (see hydration).
+          confirmed: confirmedNow,
         },
         // The version the baseline belongs to (savedRef can trail the row
         // while a conflict holds it, #1540).
