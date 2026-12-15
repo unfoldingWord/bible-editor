@@ -236,3 +236,59 @@ test("typing that continues while Bob's own save is in flight stays unsaved, the
   expect(patches).toEqual([200, 200]);
   expect((await serverRow(row.id)).note).toBe(SECOND);
 });
+
+// The Quote box propagates Bob's typing into the cached row at an unchanged
+// version (for the scripture highlight). That optimistic text must not be
+// mistaken for the server's when Alice's quote change arrives.
+test("Bob's quote typing over Alice's quote change goes to the conflict path, even after it propagates", async ({
+  browser,
+}) => {
+  test.setTimeout(90_000);
+  const { row } = await pickRows();
+  const ALICE = `${row.quote ?? ""} אַלִיס`.trim();
+  const BOB = `${row.quote ?? ""} בּוֹב`.trim();
+  const { context, bob } = await openBob(browser, row);
+  const patches = trackRowPatches(bob);
+  await noteReadView(bob, row.id).click();
+  const quoteBox = bob.locator(`[data-note-id="${row.id}"]`).locator('textarea:not([aria-hidden="true"])').nth(0);
+  await quoteBox.fill(BOB);
+  await bob.waitForTimeout(600); // past the 200 ms propagate timer
+
+  expect((await aliceEdit(row, { quote: ALICE }, row.version)).status).toBe(200);
+  await bob.waitForTimeout(3_000);
+  await quoteBox.press("End");
+  await quoteBox.pressSequentially(" ");
+  await quoteBox.press("Backspace");
+  await bob.waitForTimeout(600);
+  await expect(quoteBox).toHaveValue(BOB);
+  expect((await cardState(bob, row.id)).saveEnabled, "Bob's quote is still unsaved").toBe(true);
+
+  await saveNote(bob, row.id);
+  await expect.poll(() => patches.length, { timeout: 10_000 }).toBeGreaterThan(0);
+  await bob.waitForTimeout(1_500);
+  await context.close();
+  expect(patches[0]).toBe(409);
+  expect((await serverRow(row.id)).quote, "Alice's quote survives").toBe(ALICE);
+});
+
+test("Undo after a held conflict shows Alice's text as saved, not the old version", async ({ browser }) => {
+  test.setTimeout(90_000);
+  const { row } = await pickRows();
+  const T1 = `${row.note} [ALICE-UNDO ${Date.now()}]`;
+  const BOB = `${row.note} [BOB-UNDO]`;
+  const { context, bob } = await openBob(browser, row);
+  const patches = trackRowPatches(bob);
+  await noteReadView(bob, row.id).click();
+  await noteTextarea(bob, row.id).fill(BOB);
+  await bob.waitForTimeout(500);
+  expect((await aliceEdit(row, { note: T1 }, row.version)).status).toBe(200);
+  await bob.waitForTimeout(3_000);
+  await expect(noteTextarea(bob, row.id)).toHaveValue(BOB);
+
+  await bob.locator(`[data-note-id="${row.id}"]`).locator('button:has([data-testid="UndoIcon"])').click();
+  await expect(noteTextarea(bob, row.id)).toHaveValue(T1, { timeout: 5_000 });
+  expect((await cardState(bob, row.id)).saveEnabled).toBe(false);
+  await context.close();
+  expect(patches).toEqual([]);
+  expect((await serverRow(row.id)).note).toBe(T1);
+});
