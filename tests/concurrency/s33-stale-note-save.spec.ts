@@ -112,3 +112,41 @@ test("typing in a note another editor then changed goes to the conflict prompt, 
 
   await bobCtx.close();
 });
+
+test("a draft restored after another editor changed the note keeps the version it was typed against", async ({ browser }) => {
+  const { target } = await pickRows();
+  const { context: bobCtx } = await newUserContext(browser, "bob");
+  const bob = await bobCtx.newPage();
+  await gotoVerse(bob, "ZEC", 6, target.verse);
+  const bobNote = await openNoteEditor(bob, target.id);
+  const bobText = `BOB draft ${Date.now()}`;
+  await bobNote.fill(bobText);
+  // Let the draft store write the typing (IndexedDB) before the tab goes away.
+  await bob.waitForTimeout(1_000);
+  await bob.goto("about:blank");
+
+  // Alice saves while Bob's tab is gone.
+  const ctx = await apiRequest.newContext({ baseURL: BASE });
+  const auth = await mintToken(ctx, "alice");
+  const aliceText = `ALICE while bob was away ${Date.now()}`;
+  const res = await authedRequest(ctx, auth.token, auth.csrf).patch(
+    `/api/rows/tn/${target.id}?book=ZEC`,
+    { note: aliceText },
+    target.version,
+  );
+  expect(res.status(), `PATCH failed: ${await res.text()}`).toBe(200);
+  await ctx.dispose();
+
+  // Bob comes back: his draft is restored over the newer row.
+  await gotoVerse(bob, "ZEC", 6, target.verse);
+  const restored = await openNoteEditor(bob, target.id);
+  await expect(restored).toHaveValue(bobText);
+  await saveNote(bob, target.id);
+  await bob.waitForTimeout(2_000);
+
+  const row = await serverNote(target.id);
+  expect(row.note, "Bob's restored draft silently overwrote Alice's change").toBe(aliceText);
+  await expect(bob.getByText(/\b1 conflict\b/).first()).toBeVisible({ timeout: 8_000 });
+
+  await bobCtx.close();
+});
