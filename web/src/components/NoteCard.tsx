@@ -1350,6 +1350,15 @@ function NoteCardInner({
     },
     fromVersion: number,
   ) => {
+    // #1540: a restore is an explicit "make the row look like this version",
+    // so a pin held behind the row (kept typing the server also changed) moves
+    // to the newest server row first. Diffing against the older pin would drop
+    // fields where the snapshot equals the old pin but not the newest row
+    // (restoring the pinned version itself would send nothing at all).
+    if (savedRef.current.version !== serverRowRef.current.version) {
+      repin(serverRowRef.current);
+    }
+    submittedRef.current = null;
     const rawQuote = snap.quote ?? "";
     const rawNote = snap.note ?? "";
     const rawSr = snap.support_reference ?? null;
