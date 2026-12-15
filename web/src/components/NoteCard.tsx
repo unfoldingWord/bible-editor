@@ -65,6 +65,7 @@ import {
 import { drafts, rowKey, draftDirtyBorderSx } from "../sync/drafts";
 import { onOutboxDiscard, onOutboxResult, type OutboxOp } from "../sync/outbox";
 import { useNoteConflict } from "../hooks/useNoteConflict";
+import { TN_TEXT_FIELDS } from "../sync/refusedRowRollback";
 import { rebaseRowPin, rowPinBaseline, type RowSubmission } from "../sync/rowEditPin";
 import { TN_PIN_KEYS, tnLocalOf, tnPinOf, tnRawOf, type TnPinRaw, type TnShown } from "../sync/tnEditPin";
 import { CommentBadge } from "./CommentBadge";
@@ -833,16 +834,20 @@ function NoteCardInner({
   // there would show the server's text while the op still holds this card's,
   // and Resolve would then re-send it.
   const conflictOpen = useNoteConflict(row.book, row.id);
-  // A save of this note refused (chapter locked) or discarded leaves the
+  // A text save of this note refused (chapter locked) or discarded leaves the
   // outbox without landing, so no version bump may ever clear the gate.
-  // Mirrors usePinnedRowEdit's settle for tq/twl.
+  // Mirrors usePinnedRowEdit's settle for tq/twl. A move or reorder is not
+  // what the gate waits on. (The server lets tn text PATCHes through an AI
+  // run, rows.ts, so "locked" is the tq/twl shape kept for symmetry.)
   useEffect(() => {
     const mine = (op: OutboxOp) =>
       op.action === "patch" &&
       op.target.kind === "row" &&
       op.target.rowKind === "tn" &&
       op.target.id === row.id &&
-      op.target.book === row.book;
+      op.target.book === row.book &&
+      typeof op.patch?.verse !== "number" &&
+      TN_TEXT_FIELDS.some((k) => k in (op.patch ?? {}));
     const offResult = onOutboxResult((op, result) => {
       if (result.kind === "locked" && mine(op)) setSavePendingVersion(null);
     });

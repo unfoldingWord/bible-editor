@@ -432,6 +432,19 @@ test("a conflicted note keeps Save and Undo off until Resolve lands, then saves 
     await expect(save, "Save reopened while the conflict is still open").toBeDisabled();
     await expect(undo, "Undo reopened while the conflict is still open").toBeDisabled();
 
+    // A reload while the conflict is open keeps them off too: the gate reads
+    // the conflicted op from the outbox, not this card's memory.
+    await bob.reload();
+    await bob.locator("[data-note-id]").first().waitFor({ timeout: 10_000 });
+    await expect(bob.getByText(/\b1 conflict\b/).first()).toBeVisible({ timeout: 8_000 });
+    await expect(card.locator(".MuiChip-root").filter({ hasText: new RegExp(`^v${target.version + 1}\\*?$`) })).toBeVisible({
+      timeout: 5_000,
+    });
+    const reloadedNote = await openNoteEditor(bob, target.id);
+    await expect(reloadedNote).toHaveValue(bobText);
+    await expect(save, "Save reopened after a reload during the conflict").toBeDisabled();
+    await expect(undo, "Undo reopened after a reload during the conflict").toBeDisabled();
+
     // Resolve: Bob's text lands, and the card works again.
     await bob.getByRole("button", { name: /retry with current server version/ }).first().click();
     await expect.poll(async () => (await serverNote(target.id)).note, { timeout: 8_000 }).toBe(bobText);
