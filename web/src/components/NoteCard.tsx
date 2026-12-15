@@ -1454,6 +1454,29 @@ function NoteCardInner({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [aiRecentlyCompletedAt]);
 
+  // #1542: Shell saves the builder's quote at once, at the cached version. A
+  // pin held behind the row on another field (kept typing the server also
+  // changed) does not follow that save, so the next Save would resend the
+  // already-saved quote against the old version and the conflict prompt would
+  // list a field that was never in conflict. Once a server version holds the
+  // built quote, move only the pin's quote and occurrence to it. The pin's
+  // version and other fields stay, so the held field still reaches the
+  // conflict prompt. A save that never lands leaves the pin alone.
+  const builtQuoteRef = useRef<{ quote: string | null; occurrence: number } | null>(null);
+  const pinBuiltQuoteOnceSaved = () => {
+    const built = builtQuoteRef.current;
+    if (!built) return;
+    const server = serverRowRef.current;
+    if (server.quote !== built.quote || (server.occurrence ?? 1) !== built.occurrence) return;
+    builtQuoteRef.current = null;
+    if (!pinHeld()) return;
+    repin({ ...savedRef.current, quote: server.quote, occurrence: server.occurrence });
+  };
+  useEffect(() => {
+    pinBuiltQuoteOnceSaved();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [row.version]);
+
   // Quote-builder commit. The picker only opens while this card is active,
   // so the row→quote sync effect above is blocked by the open session
   // guard and the built quote (already applied to row.quote by Shell) would
@@ -1464,6 +1487,9 @@ function NoteCardInner({
   useEffect(() => {
     if (quoteBuildAppliedAt == null) return;
     const newQuote = tsvToDisplay(row.quote);
+    builtQuoteRef.current = { quote: row.quote, occurrence: row.occurrence ?? 1 };
+    // A build that matched the stored quote saved nothing: the server has it.
+    pinBuiltQuoteOnceSaved();
     setQuote(newQuote);
     // The builder saved its own occurrence; a pending translate pick is stale.
     setOccurrenceEdit(null);
