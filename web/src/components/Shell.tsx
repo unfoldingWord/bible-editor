@@ -1372,7 +1372,8 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
   // if saved. Put the server's values back; the row keeps the typing on screen
   // as unsaved (its pin, rowEditPin.ts), and a remount no longer shows the
   // refused text as saved. tn joined in #1542, including a PATCH left in the
-  // conflict prompt (rowPatchRollbackApplies decides).
+  // conflict prompt, and tq/twl conflicts in #1545 (rowPatchRollbackApplies
+  // decides).
   const rollBackRefusedRowPatch = useCallback(
     async (
       op: Pick<OutboxOp, "id" | "target" | "action" | "patch" | "status">,
@@ -1463,9 +1464,9 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
             "error",
           );
         }
-        // #1542: a tn PATCH left in the conflict prompt keeps its edit in the
-        // op; the cache goes back to the server's text so a remounted card
-        // does not re-pin onto the refused text.
+        // #1542, #1545: a tn/tq/twl text PATCH left in the conflict prompt
+        // keeps its edit in the op; the cache goes back to the server's text
+        // so a remounted card does not re-pin onto the refused text.
         if (result.kind === "conflict") void rollBackRefusedRowPatch(op, "conflict");
       }),
     [pushPipelineToast, reloadLocks, rollBackRefusedVerse, rollBackRefusedRowDelete, rollBackRefusedTnMove, rollBackRefusedRowPatch],

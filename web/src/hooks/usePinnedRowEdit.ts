@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { drafts, rowKey } from "../sync/drafts";
 import type { RowKind } from "../sync/api";
 import { onOutboxDiscard, onOutboxResult, type OutboxOp } from "../sync/outbox";
+import { useRowConflict } from "./useNoteConflict";
 import {
   rebaseRowPin,
   rowPinBaseline,
@@ -126,6 +127,12 @@ export function usePinnedRowEdit<R extends RowLike, F extends RowFields>(args: {
   const diff = useMemo(() => rowPinDiff(pin, local, keys), [pin, local, keys]);
   const isDirty = Object.keys(diff).length > 0;
   const saving = rowSaveInFlight({ pin, row: rowPin, local, submitted, keys });
+  // #1545: a save of this row in the conflict prompt keeps Save and Undo off
+  // until Resolve lands or the op is discarded (noteConflictGate.ts). The
+  // conflict rollback puts the server's text back in the cache, which ends
+  // `saving`; Undo there would drop typing the op still holds, and a second
+  // Save would queue the same text again.
+  const conflict = useRowConflict(kind, row.book, row.id);
 
   useEffect(() => {
     if (!hydrated || locked) return;
@@ -149,7 +156,7 @@ export function usePinnedRowEdit<R extends RowLike, F extends RowFields>(args: {
     next?: Partial<F>,
     opts?: { only?: readonly (keyof F & string)[]; restoredFromVersion?: number },
   ) => {
-    if (saving || locked) return;
+    if (saving || conflict || locked) return;
     const nextLocal = next ? { ...local, ...next } : local;
     if (next) setLocal(nextLocal);
     const all = rowPinDiff(pin, nextLocal, keys);
@@ -170,7 +177,7 @@ export function usePinnedRowEdit<R extends RowLike, F extends RowFields>(args: {
   // effect clears the draft once nothing differs. Forgetting the submission
   // lets a pin older than the cached row follow it on the next render.
   const undo = () => {
-    if (saving) return;
+    if (saving || conflict) return;
     setSubmitted(null);
     setLocal(pin.shown);
   };
@@ -178,5 +185,5 @@ export function usePinnedRowEdit<R extends RowLike, F extends RowFields>(args: {
   const setField = <K extends keyof F & string>(k: K, v: F[K]) =>
     setLocal((prev) => ({ ...prev, [k]: v }));
 
-  return { local, setField, diff, isDirty, saving, submit, undo, pin, hydrated };
+  return { local, setField, diff, isDirty, saving, conflict, submit, undo, pin, hydrated };
 }
