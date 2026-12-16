@@ -63,7 +63,9 @@ import {
   type ActiveLocation,
 } from "../lib/noteGuard";
 import { drafts, rowKey, draftDirtyBorderSx } from "../sync/drafts";
-import { onOutboxDiscard, onOutboxResult, type OutboxOp } from "../sync/outbox";
+import { onOutboxDiscard, onOutboxResult } from "../sync/outbox";
+import { rowPatchRelay } from "../sync/rowPatchRelay";
+import type { RelayedRowPatch } from "../sync/rowPatchOutcomes";
 import { useNoteConflict } from "../hooks/useNoteConflict";
 import { TN_TEXT_FIELDS } from "../sync/refusedRowRollback";
 import { rebaseRowPin, rowPinBaseline, type RowSubmission } from "../sync/rowEditPin";
@@ -840,8 +842,10 @@ function NoteCardInner({
   // Mirrors usePinnedRowEdit's settle for tq/twl. A move or reorder is not
   // what the gate waits on. (The server lets tn text PATCHes through an AI
   // run, rows.ts, so "locked" is the tq/twl shape kept for symmetry.)
+  // Also when another tab drained or discarded it (rowPatchRelay, #1545
+  // item 4).
   useEffect(() => {
-    const mine = (op: OutboxOp) =>
+    const mine = (op: RelayedRowPatch) =>
       op.action === "patch" &&
       op.target.kind === "row" &&
       op.target.rowKind === "tn" &&
@@ -858,9 +862,13 @@ function NoteCardInner({
     const offDiscard = onOutboxDiscard((op) => {
       if (mine(op)) setSavePendingVersion(null);
     });
+    const offRelay = rowPatchRelay.on((o) => {
+      if (o.kind !== "conflict" && o.own && mine(o.op)) setSavePendingVersion(null);
+    });
     return () => {
       offResult();
       offDiscard();
+      offRelay();
     };
   }, [row.id, row.book]);
   const saveBlocked = savePendingVersion !== null || conflictOpen;
