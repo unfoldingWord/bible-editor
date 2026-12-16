@@ -295,7 +295,7 @@ export function cleanCardClearsDraft(
   const gen = draftGenerationOf(rec);
   if (gen === own.tabLatest || gen === own.restored) return true;
   if (!server || !(rec.expectedVersion < server.version)) return false;
-  const patch = (rec.payload as { patch?: unknown }).patch;
+  const patch = (rec.payload as { patch?: unknown } | null | undefined)?.patch;
   if (!patch || typeof patch !== "object") return false;
   const fields = Object.entries(patch as Record<string, unknown>);
   return (

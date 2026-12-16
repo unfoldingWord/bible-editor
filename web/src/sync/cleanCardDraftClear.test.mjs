@@ -69,3 +69,6 @@ const empty = { ...rec("gB"), payload: { patch: {}, baseline: {} } };
 assert.equal(cleanCardClearsDraft(empty, none, server(2, { question: "typed" })), false);
 const noPatch = { ...rec("gB"), payload: { content: "x" } };
 assert.equal(cleanCardClearsDraft(noPatch, none, server(2, { question: "typed" })), false);
+// A record with no payload at all (corrupt or legacy) is kept, not a throw.
+const noPayload = { ...rec("gB"), payload: null };
+assert.equal(cleanCardClearsDraft(noPayload, none, server(2, { question: "typed" })), false);
