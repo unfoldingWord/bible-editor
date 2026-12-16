@@ -5353,7 +5353,12 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
                 applyLocalRowPatch("tn", r.id, patch);
                 // #1092: record the draft this save carries (usually none),
                 // so its 200 keeps typing that arrives while it is in flight.
+                // #1545 item 4: this tab's op, so a lock refusal drained by
+                // another tab still gets its toast here.
+                const aiOpId = crypto.randomUUID();
+                rowPatchRelay.markOwn(aiOpId);
                 void outbox.enqueueRow("tn", r.id, r.version, patch, {
+                  opId: aiOpId,
                   book: r.book,
                   draftGeneration: drafts.rowSaveGeneration(draftRowKey("tn", r.book, r.id)),
                 });
