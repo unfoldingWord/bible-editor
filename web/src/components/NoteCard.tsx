@@ -70,6 +70,7 @@ import type { RelayedRowPatch } from "../sync/rowPatchOutcomes";
 import { useNoteConflict } from "../hooks/useNoteConflict";
 import { TN_TEXT_FIELDS } from "../sync/refusedRowRollback";
 import { rebaseRowPin, rowPinBaseline, type RowSubmission } from "../sync/rowEditPin";
+import { liveOccurrence } from "../lib/liveOccurrence";
 import { TN_PIN_KEYS, tnLocalOf, tnPinOf, tnRawOf, type TnPinRaw, type TnShown } from "../sync/tnEditPin";
 import { CommentBadge } from "./CommentBadge";
 import type { CommentCounts } from "../lib/commentsIndex";
@@ -105,6 +106,15 @@ export type DropPosition = "before" | "after";
 // row's occurrence stands.
 export interface LiveNoteQuote {
   quote: string;
+  occurrence?: number | null;
+}
+
+// The live note fields an AI Suggest request is built from (buildAiLive).
+// `occurrence` follows the same rule as LiveNoteQuote (#1556).
+export interface AiLiveNote {
+  quote: string;
+  note: string;
+  support_reference: string | null;
   occurrence?: number | null;
 }
 
@@ -206,7 +216,7 @@ interface Props {
   // row patch pipeline. Absent => sparkles is hidden. Carries the LIVE
   // (unsaved) note fields so Shell builds the request from what's on
   // screen rather than the cached row — see buildAiLive below.
-  onStartAi?: (live: { quote: string; note: string; support_reference: string | null }) => void;
+  onStartAi?: (live: AiLiveNote) => void;
   // Reported on intersection changes so Shell can decide whether an
   // arriving AI result needs the persistent off-screen toast or just
   // the in-place pulse. Default root (viewport) is good enough for our
@@ -925,10 +935,8 @@ function NoteCardInner({
   // something else, put the parent row (highlight, AI) back on the saved
   // occurrence, matching what Save will send.
   const liveQuoteOf = (q: string): LiveNoteQuote => {
-    const pick = occurrenceEditRef.current;
-    return pick
-      ? { quote: q, occurrence: pick.quote === q ? pick.occurrence : savedRef.current.occurrence }
-      : { quote: q };
+    const occurrence = liveOccurrence(occurrenceEditRef.current, q, savedRef.current.occurrence);
+    return occurrence === undefined ? { quote: q } : { quote: q, occurrence };
   };
   // Typing in the quote box: the timer below settles the highlight, so the
   // live-quote effect waits for it.
@@ -1648,12 +1656,18 @@ function NoteCardInner({
   // 200ms debounce and a freshly-created note can still be blank there, so
   // building from the cached row produced spurious "AI prerequisites
   // missing." Mirror flushPending's TSV conversion so the request sees
-  // exactly what a save would persist.
-  const buildAiLive = () => ({
-    quote: quote.replace(/\n/g, "\\n"),
-    note: note.replace(/\n/g, "\\n"),
-    support_reference: supportRef,
-  });
+  // exactly what a save would persist. The occurrence follows a translate
+  // pick like the highlight does (#1556): while the pin is held behind the
+  // row, the cached row's occurrence is the server's, not the box's.
+  const buildAiLive = (): AiLiveNote => {
+    const occurrence = liveOccurrence(occurrenceEditRef.current, quote, savedRef.current.occurrence);
+    return {
+      quote: quote.replace(/\n/g, "\\n"),
+      note: note.replace(/\n/g, "\\n"),
+      support_reference: supportRef,
+      ...(occurrence === undefined ? {} : { occurrence }),
+    };
+  };
 
   const handleAiClick = () => {
     if (!onStartAi || !aiPrereqsMet || isAiPending) return;

@@ -6,7 +6,7 @@ import type { TnRow, TqRow, TwlRow, VerseDto, TwlSuggestion, TwlVerseSuggestions
 import { alignmentPanelRowKey } from "../sync/alignmentDraftSaveState";
 import type { CommentCounts } from "../lib/commentsIndex";
 import type { TranslatedQuote } from "../lib/quoteBuilder";
-import { NoteCard, type DropPosition, type LiveNoteQuote, type TnSaveOpts } from "./NoteCard";
+import { NoteCard, type AiLiveNote, type DropPosition, type LiveNoteQuote, type TnSaveOpts } from "./NoteCard";
 import { WordsTable, type WordDropPosition } from "./WordsTable";
 import { TwlSuggestions } from "./TwlSuggestions";
 import { QuestionsTable } from "./QuestionsTable";
@@ -161,10 +161,7 @@ interface Props {
   // each NoteCard show its spinner / pulse independently. Visibility
   // bubbles up to Shell so it can route completions to either the
   // in-place pulse or the off-screen toast stack.
-  onNoteStartAi?: (
-    row: TnRow,
-    live: { quote: string; note: string; support_reference: string | null },
-  ) => void;
+  onNoteStartAi?: (row: TnRow, live: AiLiveNote) => void;
   isNoteAiPending?: (rowId: string) => boolean;
   noteAiRecentlyCompletedAt?: (rowId: string) => number | null;
   onNoteVisibilityChange?: (rowId: string, isVisible: boolean) => void;
