@@ -24,7 +24,9 @@ import type { OutboxOp, RowTarget } from "./outbox.ts";
 import { rowPatchRollbackApplies } from "./refusedRowRollback.ts";
 
 export type RelayedRowPatch = Pick<OutboxOp, "id" | "target" | "action" | "patch" | "status">;
-export type RowPatchOutcomeKind = "locked" | "conflict" | "discarded";
+// "failed": a permanent refusal (fatal) or a retry out of attempts parked the
+// op as failed. Only NoteCard settles on it, as it does locally; no rollback.
+export type RowPatchOutcomeKind = "locked" | "conflict" | "discarded" | "failed";
 export interface RowPatchOutcome {
   kind: RowPatchOutcomeKind;
   op: RelayedRowPatch;
@@ -68,12 +70,13 @@ export function createRowPatchOutcomes(deps: {
   const unsubs = [
     deps.onResult((op, result) => {
       if (result.kind === "locked" || result.kind === "conflict") post(result.kind, op);
+      else if (op.status === "failed") post("failed", op);
     }),
     deps.onDiscard((op) => post("discarded", op)),
   ];
   const onMessage = (e: { data: unknown }) => {
     const m = e.data as { kind?: unknown; op?: RelayedRowPatch } | null;
-    if (!m || (m.kind !== "locked" && m.kind !== "conflict" && m.kind !== "discarded")) return;
+    if (!m || (m.kind !== "locked" && m.kind !== "conflict" && m.kind !== "discarded" && m.kind !== "failed")) return;
     const kind = m.kind;
     const op = m.op;
     if (!op || typeof op.id !== "string" || !op.target || !op.patch || typeof op.patch !== "object") return;
@@ -81,8 +84,9 @@ export function createRowPatchOutcomes(deps: {
     if (t.kind !== "row" || typeof t.rowKind !== "string" || typeof t.id !== "string" || typeof t.book !== "string") return;
     if (!rowPatchRollbackApplies(op, causeOf(kind))) return;
     const outcome: RowPatchOutcome = { kind, op, own: own.has(op.id) };
-    // A refusal or a discard ends the op; a conflict leaves it queued.
-    if (kind !== "conflict") own.delete(op.id);
+    // A refusal or a discard ends the op; a conflict or a failure leaves it
+    // in the outbox, where a later discard still needs it marked as own.
+    if (kind === "locked" || kind === "discarded") own.delete(op.id);
     for (const l of [...listeners]) {
       try {
         l(outcome);

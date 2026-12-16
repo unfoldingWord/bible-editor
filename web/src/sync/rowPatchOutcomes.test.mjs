@@ -129,7 +129,7 @@ const patchOp = (rowKind, id, patch, status = "in_flight", opId = `op-${id}`) =>
   check(a.heard.length === 1 && a.heard[0].kind === "discarded" && a.heard[0].op.patch.response === "r", "a discard in another tab is relayed");
 }
 {
-  // Not relayed: a 200, a retry, a fatal result, an auto-healed 409 (re-armed
+  // Not relayed: a 200, a retry, an auto-healed 409 (re-armed
   // to pending), a sort_order-only conflict, a tn move (tnMoveRelay has it),
   // a row DELETE, and a verse save.
   const h = hub();
@@ -137,7 +137,6 @@ const patchOp = (rowKind, id, patch, status = "in_flight", opId = `op-${id}`) =>
   const b = tab(h);
   b.result(patchOp("tq", "q1", { question: "t" }), "ok");
   b.result(patchOp("tq", "q1", { question: "t" }, "pending"), "retry");
-  b.result(patchOp("tq", "q1", { question: "t" }, "failed"), "fatal");
   b.result(patchOp("tq", "q1", { question: "t" }, "pending"), "conflict");
   b.result(patchOp("tn", "n1", { sort_order: 4 }, "conflict"), "conflict");
   b.result(patchOp("tn", "n2", { verse: 4, ref_raw: "1:4", sort_order: 1 }), "locked");
@@ -146,7 +145,7 @@ const patchOp = (rowKind, id, patch, status = "in_flight", opId = `op-${id}`) =>
   b.discard({ ...patchOp("tq", "q4", {}), action: "delete" });
   b.result({ id: "op-v", target: { kind: "verse", book: "ZEC", chapter: 1, verse: 1, bibleVersion: "ult" }, action: "patch", patch: {}, status: "in_flight" }, "locked");
   await settle();
-  check(a.heard.length === 0, "only lock refusals, parked conflicts of text PATCHes, and discards of row PATCHes are relayed");
+  check(a.heard.length === 0, "only lock refusals, parked conflicts of text PATCHes, failures, and discards of row PATCHes are relayed");
 }
 {
   // Malformed or foreign messages on the channel are ignored.

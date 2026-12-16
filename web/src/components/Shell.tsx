@@ -1532,6 +1532,9 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
   useEffect(
     () =>
       rowPatchRelay.on((o) => {
+        // A failed op stays parked in the outbox; locally it gets no rollback
+        // either (only NoteCard settles its Save).
+        if (o.kind === "failed") return;
         if (o.kind === "conflict") {
           void rollBackRefusedRowPatch(o.op, "conflict");
           return;
