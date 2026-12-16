@@ -486,7 +486,10 @@ const WordRow = memo(function WordRow({
   const setQuote = (v: string) => edit.setField("orig_words", v);
   const setTwLink = (v: string | null) => edit.setField("tw_link", v);
   const setOccurrence = (v: number) => edit.setField("occurrence", v);
-  const { isDirty, saving } = edit;
+  const { isDirty, conflict } = edit;
+  // #1545: Save and Undo stay off while this row's save sits in the conflict
+  // prompt, as while it is in flight.
+  const saving = edit.saving || conflict;
   const [translateError, setTranslateError] = useState(false);
   const rowRef = useRef<HTMLDivElement | null>(null);
   const catalogs = useCatalogs();
@@ -887,7 +890,7 @@ const WordRow = memo(function WordRow({
           </Tooltip>
         )}
       </Box>
-      <Tooltip title={saving ? "saving…" : isDirty ? "save edits" : "no unsaved edits"}>
+      <Tooltip title={conflict ? "this word link's save is in conflict — resolve it from the sync bar" : saving ? "saving…" : isDirty ? "save edits" : "no unsaved edits"}>
         <span style={{ gridArea: "save" }}>
           <IconButton
             size="small"

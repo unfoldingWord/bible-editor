@@ -2,7 +2,7 @@
 // keep Save and Undo off because a save of theirs is in the conflict prompt.
 
 import assert from "node:assert/strict";
-import { conflictedNoteKeys, createNoteConflictStore, noteConflictKey } from "./noteConflictGate.ts";
+import { conflictedRowKeys, createRowConflictStore, noteConflictKey, rowConflictKey } from "./noteConflictGate.ts";
 
 let passed = 0;
 const check = (cond, msg) => {
@@ -18,7 +18,7 @@ const op = (over = {}) => ({
   status: "conflict",
   ...over,
 });
-const keysOf = (...ops) => conflictedNoteKeys(ops);
+const keysOf = (...ops) => conflictedRowKeys(ops);
 const KEY = noteConflictKey("ZEC", "abcd");
 
 check(keysOf(op()).has(KEY), "a tn text patch in conflict holds its note");
@@ -57,13 +57,27 @@ check(
 );
 check(keysOf(op({ patch: { quote: "q", occurrence: 1 } })).has(KEY), "a quote/occurrence patch in conflict holds");
 
+// #1545 item 3: tq and twl rows get the same gate, keyed by kind (a tq and a
+// tn row can share an id).
+const tqOp = (over = {}) => op({ target: { kind: "row", rowKind: "tq", id: "abcd", book: "ZEC" }, patch: { question: "Bob" }, ...over });
+const twlOp = (over = {}) =>
+  op({ target: { kind: "row", rowKind: "twl", id: "abcd", book: "ZEC" }, patch: { tw_link: "rc://x" }, ...over });
+check(keysOf(tqOp()).has(rowConflictKey("tq", "ZEC", "abcd")), "a tq text patch in conflict holds its question");
+check(keysOf(tqOp({ patch: { ref_raw: "6:2" } })).has(rowConflictKey("tq", "ZEC", "abcd")), "a tq reference patch in conflict holds");
+check(keysOf(twlOp()).has(rowConflictKey("twl", "ZEC", "abcd")), "a twl text patch in conflict holds its word link");
+check(keysOf(tqOp({ status: "pending", resolvedConflict: true })).has(rowConflictKey("tq", "ZEC", "abcd")), "a re-armed tq conflict holds until it lands");
+check(!keysOf(twlOp({ patch: { sort_order: 2 } })).has(rowConflictKey("twl", "ZEC", "abcd")), "a twl reorder in conflict does not hold");
+check(!keysOf(twlOp({ patch: { verse: 2, ref_raw: "6:2", sort_order: 1 } })).has(rowConflictKey("twl", "ZEC", "abcd")), "a twl move in conflict does not hold");
+check(!keysOf(tqOp({ status: "pending" })).has(rowConflictKey("tq", "ZEC", "abcd")), "an ordinary pending tq save does not hold");
+check(!keysOf(tqOp()).has(rowConflictKey("twl", "ZEC", "abcd")), "a tq conflict does not hold a twl row with the same id");
+
 
 // createNoteConflictStore: blocked until the first outbox delivery.
 {
   let deliver = null;
   let subs = 0;
   let unsubs = 0;
-  const store = createNoteConflictStore((fn) => {
+  const store = createRowConflictStore((fn) => {
     subs++;
     deliver = fn;
     return () => {
@@ -95,6 +109,8 @@ check(keysOf(op({ patch: { quote: "q", occurrence: 1 } })).has(KEY), "a quote/oc
   check(subs === 2, "a later mount subscribes again");
   deliver([]);
   check(!store.blocked("ZEC", "abcd"), "the new subscription's delivery unblocks");
+  deliver([op({ target: { kind: "row", rowKind: "tq", id: "abcd", book: "ZEC" }, patch: { question: "Bob" } })]);
+  check(store.blocked("ZEC", "abcd", "tq") && !store.blocked("ZEC", "abcd"), "a tq conflict blocks the question, not a note with its id");
   off3();
 }
 console.log(`noteConflictGate: ${passed} passed`);

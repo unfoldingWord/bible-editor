@@ -211,7 +211,10 @@ const Row = memo(function Row({
       ? activeMatch.field
       : null;
 
-  const { isDirty, saving } = edit;
+  const { isDirty, conflict } = edit;
+  // #1545: Save and Undo stay off while this row's save sits in the conflict
+  // prompt, as while it is in flight.
+  const saving = edit.saving || conflict;
   const handleSave = () => edit.submit();
 
   const effectiveVersion = row.restored_from_version ?? row.version;
@@ -390,7 +393,7 @@ const Row = memo(function Row({
       {locked ? (
         <span style={{ gridArea: "save" }} />
       ) : (
-        <Tooltip title={saving ? "saving…" : isDirty ? "save edits" : "no unsaved edits"}>
+        <Tooltip title={conflict ? "this question's save is in conflict — resolve it from the sync bar" : saving ? "saving…" : isDirty ? "save edits" : "no unsaved edits"}>
           <span style={{ gridArea: "save" }}>
             <IconButton
               size="small"

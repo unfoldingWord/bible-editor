@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { drafts, rowKey } from "../sync/drafts";
 import type { RowKind } from "../sync/api";
 import { onOutboxDiscard, onOutboxResult, type OutboxOp } from "../sync/outbox";
+import { useRowConflict } from "./useNoteConflict";
 import {
   rebaseRowPin,
   rowPinBaseline,
@@ -77,10 +78,21 @@ export function usePinnedRowEdit<R extends RowLike, F extends RowFields>(args: {
     };
   }, [kind, row.id, row.book]);
 
+  // #1545: a save of this row in the conflict prompt keeps Save and Undo off
+  // until Resolve lands or the op is discarded (noteConflictGate.ts). The
+  // conflict rollback puts the server's text back in the cache, which ends
+  // `saving`; Undo there would drop typing the op still holds, and a second
+  // Save would queue the same text again.
+  const conflict = useRowConflict(kind, row.book, row.id);
+
   // Follow the server when the cached row's version moves, but only where it
   // cannot overwrite kept typing (rebaseRowPin). Adjusted during render so no
-  // frame diffs against a stale pin.
-  if (hydrated) {
+  // frame diffs against a stale pin. Not while this row's save is in conflict
+  // (#1545): until the conflict rollback's re-read lands, the cache can still
+  // hold the refused text at the server's version, and a card remounted in
+  // that window would re-pin onto it, read as saved and clear the draft.
+  // Resolve landing or a discard ends the conflict, and the rebase resumes.
+  if (hydrated && !conflict) {
     const next = rebaseRowPin({ pin, row: rowPin, local, submitted, keys });
     if (next) {
       setPin(next.pin);
@@ -149,7 +161,7 @@ export function usePinnedRowEdit<R extends RowLike, F extends RowFields>(args: {
     next?: Partial<F>,
     opts?: { only?: readonly (keyof F & string)[]; restoredFromVersion?: number },
   ) => {
-    if (saving || locked) return;
+    if (saving || conflict || locked) return;
     const nextLocal = next ? { ...local, ...next } : local;
     if (next) setLocal(nextLocal);
     const all = rowPinDiff(pin, nextLocal, keys);
@@ -170,7 +182,7 @@ export function usePinnedRowEdit<R extends RowLike, F extends RowFields>(args: {
   // effect clears the draft once nothing differs. Forgetting the submission
   // lets a pin older than the cached row follow it on the next render.
   const undo = () => {
-    if (saving) return;
+    if (saving || conflict) return;
     setSubmitted(null);
     setLocal(pin.shown);
   };
@@ -178,5 +190,5 @@ export function usePinnedRowEdit<R extends RowLike, F extends RowFields>(args: {
   const setField = <K extends keyof F & string>(k: K, v: F[K]) =>
     setLocal((prev) => ({ ...prev, [k]: v }));
 
-  return { local, setField, diff, isDirty, saving, submit, undo, pin, hydrated };
+  return { local, setField, diff, isDirty, saving, conflict, submit, undo, pin, hydrated };
 }
