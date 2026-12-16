@@ -277,11 +277,29 @@ export function draftGenerationOf(rec: Pick<DraftRecord, "generation" | "updated
 // tab wrote (`tabLatest`, after flushing that tab's queued write), or the one
 // it restored on mount (`restored`), so a draft left by a closed tab and saved
 // or undone here still goes.
+//
+// #1551: it also deletes a draft it does not own when the draft holds no
+// unsaved work: `server` (the card's pin, in the display form a row draft's
+// patch is written in) is newer than the version the draft was typed against
+// and equals every typed field. That is a copy of typing that has since been
+// saved, left by a tab that re-wrote a restored draft and closed. Equality at
+// the draft's own version proves nothing (the cache there can hold this
+// tab's optimistic or refused text), so that case, a missing field and a
+// draft without typed fields all keep it.
 export function cleanCardClearsDraft(
-  rec: Pick<DraftRecord, "generation" | "updatedAt"> | undefined,
+  rec: Pick<DraftRecord, "generation" | "updatedAt" | "payload" | "expectedVersion"> | undefined,
   own: { tabLatest: string | undefined; restored: string | undefined },
+  server?: { version: number; shown: Record<string, unknown> },
 ): boolean {
   if (!rec) return false;
   const gen = draftGenerationOf(rec);
-  return gen === own.tabLatest || gen === own.restored;
+  if (gen === own.tabLatest || gen === own.restored) return true;
+  if (!server || !(rec.expectedVersion < server.version)) return false;
+  const patch = (rec.payload as { patch?: unknown }).patch;
+  if (!patch || typeof patch !== "object") return false;
+  const fields = Object.entries(patch as Record<string, unknown>);
+  return (
+    fields.length > 0 &&
+    fields.every(([k, v]) => Object.prototype.hasOwnProperty.call(server.shown, k) && server.shown[k] === v)
+  );
 }
