@@ -1235,7 +1235,12 @@ function NoteCardInner({
     // the resource column) doesn't initialise the next instance from a
     // stale row prop — that would freeze the display at pre-edit content
     // even after the save lands as v(n+1).
-    onChange(patch);
+    // #1554: not while the pin is held behind the row, for the reason the
+    // quote timer gives (#1545 item 5): the pick written into the newer row
+    // would let a remount re-pin onto it and drop the draft. The card shows
+    // the pick from its own state, the highlight follows a translate pick
+    // through onLiveQuote, and the draft store carries it across a remount.
+    if (!pinHeld()) onChange(patch);
   };
 
   // Revert to the LAST SAVED row state — drops every unsaved keystroke
