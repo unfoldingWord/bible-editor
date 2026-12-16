@@ -13,6 +13,7 @@ import { openDB, type IDBPDatabase } from "idb";
 import { isReadOnly, type RowKind } from "./api";
 import { onOutboxDiscard, onOutboxResult, type OutboxOp } from "./outbox";
 import {
+  cleanCardClearsDraft,
   pinReleaseForVerseExit,
   NO_ROW_DRAFT,
   rowDraftClearAfterOk,
@@ -319,6 +320,30 @@ export const drafts = {
       await withDb((d) => d.delete(STORE, key));
       notify(key);
     } finally { release(); }
+  },
+
+  // #1549: a row card with no unsaved typing ends its draft session. The
+  // stored draft is deleted only when this card owns it (cleanCardClearsDraft):
+  // another tab's typing on the same row stays. `restored` is the generation
+  // the card restored on mount, if any. This tab's own marks for the key go
+  // either way, unless a set() started meanwhile.
+  async clearOwn(key: string, restored: string | undefined): Promise<void> {
+    // Compare against this tab's latest typing, not the last coalesced write.
+    await writes.flush(key);
+    const checked = latestGenerationByKey.get(key);
+    const removed = await withDb(async (idb) => {
+      const tx = idb.transaction(STORE, "readwrite");
+      const rec = (await tx.store.get(key)) as DraftRecord | undefined;
+      const remove = cleanCardClearsDraft(rec, { tabLatest: checked, restored });
+      if (remove) await tx.store.delete(key);
+      await tx.done;
+      return remove;
+    });
+    if (latestGenerationByKey.get(key) === checked) {
+      latestGenerationByKey.delete(key);
+      pendingKeys.delete(key);
+    }
+    if (removed) notify(key);
   },
 
   // Delete only the exact draft generation that produced a successful save.

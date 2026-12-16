@@ -263,3 +263,25 @@ function ownGenerationSuperseded(own: string, rec: Pick<DraftRecord, "updatedAt"
   const startedAt = Number(own.split(":", 1)[0]);
   return Number.isFinite(startedAt) && startedAt < rec.updatedAt;
 }
+
+// The identity of a stored draft write. Records written before generations
+// existed use their write time, as clearGeneration does.
+export function draftGenerationOf(rec: Pick<DraftRecord, "generation" | "updatedAt">): string {
+  return rec.generation ?? `legacy:${rec.updatedAt}`;
+}
+
+// #1549: whether a row card with no unsaved typing may delete the stored draft
+// of its row. The store is shared by every tab and keyed per row, so a card
+// that only follows the server (another editor saved) must not delete typing
+// another tab holds there. It deletes only a draft it owns: the latest one its
+// tab wrote (`tabLatest`, after flushing that tab's queued write), or the one
+// it restored on mount (`restored`), so a draft left by a closed tab and saved
+// or undone here still goes.
+export function cleanCardClearsDraft(
+  rec: Pick<DraftRecord, "generation" | "updatedAt"> | undefined,
+  own: { tabLatest: string | undefined; restored: string | undefined },
+): boolean {
+  if (!rec) return false;
+  const gen = draftGenerationOf(rec);
+  return gen === own.tabLatest || gen === own.restored;
+}
