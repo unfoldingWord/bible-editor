@@ -180,4 +180,23 @@ const patchOp = (rowKind, id, patch, status = "in_flight", opId = `op-${id}`) =>
   check(a.heard.length === 0, "without a channel the relay is a no-op");
 }
 
+{
+  // A permanent failure (fatal 4xx, retries spent) drained in another tab:
+  // the op parks as "failed" and the tab that queued it hears it, keeping its
+  // own mark so a later discard of the parked op still reaches it as its own.
+  const h = hub();
+  const a = tab(h);
+  const b = tab(h);
+  a.relay.markOwn("op-q9");
+  const op = patchOp("tq", "q9", { question: "t" }, "failed", "op-q9");
+  b.result(op, "fatal");
+  await settle();
+  check(a.heard.length === 1 && a.heard[0].kind === "failed" && a.heard[0].own === true, "a save that failed for good in another tab reaches the tab that queued it");
+  b.discard({ ...op });
+  await settle();
+  check(a.heard.length === 2 && a.heard[1].kind === "discarded" && a.heard[1].own === true, "the parked failed op's later discard still reaches it as its own");
+  b.result(patchOp("tq", "q8", { question: "t" }, "pending", "op-q8"), "retry");
+  await settle();
+  check(a.heard.length === 2, "a retryable result is not relayed");
+}
 console.log(`rowPatchOutcomes: ${passed} passed`);
