@@ -78,6 +78,15 @@ check(plan({ serverRows: undefined }).kind === "skip", "no server list to restor
   });
   check(moved && moved.version === 5 && moved.updated_at === 9, "the server's newer version goes back with the text");
   check(moved && moved.restored_from_version === null, "a refused history restore's restored_from_version mark goes back");
+  // A tq ref_raw patch: the server derives verse from ref_raw, so a row
+  // another editor moved to another verse goes back with its verse too.
+  const refMoved = planRefusedRowPatchRollback({
+    patch: { ref_raw: "1:3" },
+    serverRow: { ref_raw: "1:5", verse: 5, version: 6 },
+    cachedRow: { ref_raw: "1:3", verse: 1, version: 5 },
+    stillQueuedForTarget: false,
+  });
+  check(refMoved && refMoved.ref_raw === "1:5" && refMoved.verse === 5, "a refused ref_raw patch puts the server's derived verse back too");
 }
 
 // #1542: which ops get the refused-PATCH rollback. tn joins tq/twl now that

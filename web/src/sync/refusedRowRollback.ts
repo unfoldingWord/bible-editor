@@ -72,7 +72,10 @@ export function planRefusedRowPatchRollback(args: {
   if (stillQueuedForTarget || !serverRow || !cachedRow) return null;
   if (versionAtStart !== undefined && cachedRow.version !== versionAtStart) return null;
   const out: Record<string, unknown> = {};
-  for (const k of [...Object.keys(patch), "restored_from_version", "version", "updated_at"]) {
+  // The server derives a tq row's verse from its ref_raw, so a ref_raw patch
+  // puts the server's verse back too (a row moved elsewhere meanwhile).
+  const derived = "ref_raw" in patch ? ["verse"] : [];
+  for (const k of [...Object.keys(patch), ...derived, "restored_from_version", "version", "updated_at"]) {
     if (k in serverRow && cachedRow[k] !== serverRow[k]) out[k] = serverRow[k];
   }
   return Object.keys(out).length > 0 ? out : null;
