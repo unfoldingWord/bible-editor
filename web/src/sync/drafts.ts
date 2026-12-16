@@ -329,8 +329,11 @@ export const drafts = {
   // either way, unless a set() started meanwhile.
   async clearOwn(key: string, restored: string | undefined): Promise<void> {
     // Compare against this tab's latest typing, not the last coalesced write.
-    await writes.flush(key);
+    // Read the mark before the flush: a keystroke during the flush stamps a
+    // newer generation that matches neither, so it is neither deleted nor
+    // released.
     const checked = latestGenerationByKey.get(key);
+    await writes.flush(key);
     const removed = await withDb(async (idb) => {
       const tx = idb.transaction(STORE, "readwrite");
       const rec = (await tx.store.get(key)) as DraftRecord | undefined;
