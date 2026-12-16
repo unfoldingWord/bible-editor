@@ -1700,8 +1700,8 @@ function NoteCardInner({
       pendingRef.current = {};
       // Only a draft this card owns (#1549): the row's draft may hold typing
       // from another tab, and this card goes clean whenever it follows the
-      // server.
-      void drafts.clearOwn(draftKey, restoredDraftGenRef.current);
+      // server. Another tab's copy of text the server now holds goes (#1551).
+      void drafts.clearOwn(draftKey, restoredDraftGenRef.current, tnPinOf(savedRef.current));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [

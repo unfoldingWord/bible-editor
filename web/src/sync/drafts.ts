@@ -326,8 +326,14 @@ export const drafts = {
   // stored draft is deleted only when this card owns it (cleanCardClearsDraft):
   // another tab's typing on the same row stays. `restored` is the generation
   // the card restored on mount, if any. This tab's own marks for the key go
-  // either way, unless a set() started meanwhile.
-  async clearOwn(key: string, restored: string | undefined): Promise<void> {
+  // either way, unless a set() started meanwhile. `server`, when given, also
+  // lets it delete another tab's copy of typing that has since been saved
+  // (#1551); the check and the delete share one transaction.
+  async clearOwn(
+    key: string,
+    restored: string | undefined,
+    server?: { version: number; shown: Record<string, unknown> },
+  ): Promise<void> {
     // Compare against this tab's latest typing, not the last coalesced write.
     // Read the mark before the flush: a keystroke during the flush stamps a
     // newer generation that matches neither, so it is neither deleted nor
@@ -337,7 +343,7 @@ export const drafts = {
     const removed = await withDb(async (idb) => {
       const tx = idb.transaction(STORE, "readwrite");
       const rec = (await tx.store.get(key)) as DraftRecord | undefined;
-      const remove = cleanCardClearsDraft(rec, { tabLatest: checked, restored });
+      const remove = cleanCardClearsDraft(rec, { tabLatest: checked, restored }, server);
       if (remove) await tx.store.delete(key);
       await tx.done;
       return remove;

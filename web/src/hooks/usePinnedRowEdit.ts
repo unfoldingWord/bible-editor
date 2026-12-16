@@ -166,8 +166,8 @@ export function usePinnedRowEdit<R extends RowLike, F extends RowFields>(args: {
     } else {
       // Only a draft this card owns (#1549): the row's draft may hold typing
       // from another tab, and this card goes clean whenever it follows the
-      // server.
-      void drafts.clearOwn(draftKey, restoredGen.current);
+      // server. Another tab's copy of text the server now holds goes (#1551).
+      void drafts.clearOwn(draftKey, restoredGen.current, { version: pin.version, shown: pin.shown });
     }
   }, [hydrated, locked, isDirty, diff, pin, draftKey, kind, row.id, row.book, row.chapter, row.verse]);
 

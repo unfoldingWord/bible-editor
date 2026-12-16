@@ -43,3 +43,32 @@ assert.equal(cleanCardClearsDraft(rec(undefined, 42), { tabLatest: undefined, re
 assert.equal(cleanCardClearsDraft(rec(undefined, 42), { tabLatest: undefined, restored: "legacy:41" }), false);
 
 console.log("cleanCardDraftClear: ok");
+
+// #1551: a draft another tab wrote whose every typed field equals what the
+// server now holds carries no unsaved work, so a clean card deletes it even
+// though it does not own it (a closed tab's copy of typing this tab saved).
+// `rec` is typed against version 1 with question "typed".
+const server = (version, shown) => ({ version, shown });
+const none = { tabLatest: undefined, restored: undefined };
+// Saved since: the server is newer and holds the typed text.
+assert.equal(cleanCardClearsDraft(rec("gB"), none, server(2, { question: "typed", response: "r" })), true);
+// Same version as the draft's baseline: equal text there is this tab's own
+// optimistic or refused cache text, not a confirmation. Keep.
+assert.equal(cleanCardClearsDraft(rec("gB"), none, server(1, { question: "typed", response: "r" })), false);
+// The draft was typed against a newer version than this card has seen. Keep.
+assert.equal(cleanCardClearsDraft(rec("gB"), none, server(0, { question: "typed", response: "r" })), false);
+// It differs from the server: another tab's live typing (#1549). Keep.
+assert.equal(cleanCardClearsDraft(rec("gB"), none, server(2, { question: "ALICE", response: "r" })), false);
+// Every typed field must match; one that differs or is missing keeps it.
+const two = { ...rec("gB"), payload: { patch: { question: "typed", response: "mine" }, baseline: {} } };
+assert.equal(cleanCardClearsDraft(two, none, server(2, { question: "typed", response: "r" })), false);
+assert.equal(cleanCardClearsDraft(two, none, server(2, { question: "typed" })), false);
+assert.equal(cleanCardClearsDraft(two, none, server(2, { question: "typed", response: "mine" })), true);
+// A draft with no typed fields is not judged by content. Keep.
+const empty = { ...rec("gB"), payload: { patch: {}, baseline: {} } };
+assert.equal(cleanCardClearsDraft(empty, none, server(2, { question: "typed" })), false);
+const noPatch = { ...rec("gB"), payload: { content: "x" } };
+assert.equal(cleanCardClearsDraft(noPatch, none, server(2, { question: "typed" })), false);
+// A record with no payload at all (corrupt or legacy) is kept, not a throw.
+const noPayload = { ...rec("gB"), payload: null };
+assert.equal(cleanCardClearsDraft(noPayload, none, server(2, { question: "typed" })), false);
