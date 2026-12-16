@@ -863,7 +863,7 @@ function NoteCardInner({
       if (mine(op)) setSavePendingVersion(null);
     });
     const offRelay = rowPatchRelay.on((o) => {
-      if (o.kind !== "conflict" && mine(o.op)) setSavePendingVersion(null);
+      if (o.kind !== "conflict" && o.own && mine(o.op)) setSavePendingVersion(null);
     });
     return () => {
       offResult();

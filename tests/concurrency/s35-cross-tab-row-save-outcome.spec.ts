@@ -246,7 +246,7 @@ test("a question save left in conflict and discarded in another tab stays an uns
     await tabA.waitForTimeout(1_500);
     expect(JSON.stringify(await draftOf(tabA, target.id)), "the remount cleared A's unsaved draft").toContain(typed);
     await expect(questionBox(tabA, target.id)).toHaveValue(typed);
-    await expect(saveButton(tabA, target.id), "the remounted card reads as saved").toBeVisible({ timeout: 3_000 });
+    await expect(saveButton(tabA, target.id), "the remounted card reads as saved").toBeEnabled({ timeout: 3_000 });
     expect((await serverTq(target.id)).question).toBe(aliceText);
   });
 });

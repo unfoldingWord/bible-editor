@@ -76,7 +76,7 @@ export function usePinnedRowEdit<R extends RowLike, F extends RowFields>(args: {
       if (mine(op)) settle();
     });
     const offRelay = rowPatchRelay.on((o) => {
-      if (o.kind !== "conflict" && mine(o.op)) settle();
+      if (o.kind !== "conflict" && o.own && mine(o.op)) settle();
     });
     return () => {
       offResult();
