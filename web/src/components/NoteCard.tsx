@@ -100,6 +100,14 @@ const MarkdownView = lazy(() =>
 
 export type DropPosition = "before" | "after";
 
+// #1545 item 5: what a note card's quote box would paint (onLiveQuote).
+// `occurrence` only when a translate pick is in play; otherwise the cached
+// row's occurrence stands.
+export interface LiveNoteQuote {
+  quote: string;
+  occurrence?: number | null;
+}
+
 // Stable zero-counts so an unthreaded note doesn't hand CommentBadge a fresh
 // object every render (and so the memo comparator below can compare by value).
 const EMPTY_COMMENT_COUNTS: CommentCounts = { openQuestions: 0, notes: 0, total: 0 };
@@ -137,6 +145,15 @@ interface Props {
   // parent state (e.g. activeQuote-driven highlighting) stays in sync. Does
   // NOT hit the outbox.
   onChange: (patch: Partial<TnRow>) => void;
+  // #1545 item 5: display only. The quote (and translate pick) in this card's
+  // box when the cached row does not hold it: after a refused or conflicted
+  // save the rollback puts the server's quote back in the cache, and while the
+  // pin is held behind the row the box's quote is not written there at all
+  // (see scheduleQuotePropagate). Shell paints the active note's highlight
+  // from it. Null when the cache already matches the box. Nothing that saves,
+  // enqueues, rolls back or builds a patch may read it. Must be stable (the
+  // memo comparator ignores callbacks).
+  onLiveQuote?: (id: string, live: LiveNoteQuote | null) => void;
   // Enqueue a row PATCH. Called once per edit session — at session end
   // (active going false), on manual save, or on unmount. When the patch
   // comes from "switch to v{N}" in the history dialog, opts carries the
@@ -598,6 +615,7 @@ function NoteCardInner({
   dragging,
   isDropTarget,
   onChange,
+  onLiveQuote,
   onSave,
   onDelete,
   onRestore,
@@ -903,20 +921,38 @@ function NoteCardInner({
   const quoteRef = useRef(quote);
   quoteRef.current = quote;
   const quotePropagateTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // A translate pick only holds for its own quote: once the box holds
+  // something else, put the parent row (highlight, AI) back on the saved
+  // occurrence, matching what Save will send.
+  const liveQuoteOf = (q: string): LiveNoteQuote => {
+    const pick = occurrenceEditRef.current;
+    return pick
+      ? { quote: q, occurrence: pick.quote === q ? pick.occurrence : savedRef.current.occurrence }
+      : { quote: q };
+  };
+  // Typing in the quote box: the timer below settles the highlight, so the
+  // live-quote effect waits for it.
+  const quoteTypingRef = useRef(false);
+  // Whether this card last published a live quote (onLiveQuote), so an
+  // inactive card does not touch Shell's state.
+  const livePublishedRef = useRef(false);
+  const publishLiveQuote = (live: LiveNoteQuote | null) => {
+    if (!live && !livePublishedRef.current) return;
+    livePublishedRef.current = live !== null;
+    onLiveQuote?.(row.id, live);
+  };
   const scheduleQuotePropagate = () => {
+    quoteTypingRef.current = true;
     if (quotePropagateTimer.current !== null) clearTimeout(quotePropagateTimer.current);
     quotePropagateTimer.current = setTimeout(() => {
       quotePropagateTimer.current = null;
-      const q = quoteRef.current;
-      // A translate pick only holds for its own quote: once the box holds
-      // something else, put the parent row (highlight, AI) back on the saved
-      // occurrence, matching what Save will send.
-      const pick = occurrenceEditRef.current;
-      onChange(
-        pick
-          ? { quote: q, occurrence: pick.quote === q ? pick.occurrence : savedRef.current.occurrence }
-          : { quote: q },
-      );
+      quoteTypingRef.current = false;
+      // #1545 item 5: while the pin is held behind the row, the cached row
+      // holds the server's newer values; typing written into it at that
+      // version would let a remount re-pin onto it (local equals row), read
+      // as saved and drop the draft. Paint the highlight from the box instead.
+      if (pinHeld()) publishLiveQuote(liveQuoteOf(quoteRef.current));
+      else onChange(liveQuoteOf(quoteRef.current));
     }, 200);
   };
   useEffect(
@@ -951,6 +987,30 @@ function NoteCardInner({
   // restored draft on an inactive card). A version change already moved every
   // untouched field in the render-time rebase.
   const pinHeld = () => savedRef.current.version !== serverRowRef.current.version;
+  // #1545 item 5: the active card's highlight follows its box. When the cache
+  // moves away from the box (a refused or conflicted save's rollback, a push
+  // under kept typing, a draft restored over a held pin), publish the box's
+  // quote; clear it once the cache matches again, on deactivate and unmount.
+  // Typing waits for the quote timer (it writes the cache or, while held,
+  // publishes), so a keystroke never re-renders Shell.
+  useEffect(() => {
+    if (!active) {
+      publishLiveQuote(null);
+      return;
+    }
+    if (quoteTypingRef.current) return;
+    const live = liveQuoteOf(quote);
+    const cached =
+      live.quote === tsvToDisplay(row.quote) &&
+      (live.occurrence === undefined || live.occurrence === row.occurrence);
+    publishLiveQuote(cached ? null : live);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, quote, occurrenceEdit, row.quote, row.occurrence]);
+  useEffect(
+    () => () => publishLiveQuote(null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [row.id],
+  );
   useEffect(() => {
     if (sessionSnapshotRef.current !== null) return;
     if ("quote" in pendingRef.current) return;
