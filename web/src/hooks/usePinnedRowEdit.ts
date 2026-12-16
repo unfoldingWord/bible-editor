@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { drafts, rowKey } from "../sync/drafts";
 import type { RowKind } from "../sync/api";
-import { onOutboxDiscard, onOutboxResult, type OutboxOp } from "../sync/outbox";
+import { onOutboxDiscard, onOutboxResult } from "../sync/outbox";
+import { rowPatchRelay } from "../sync/rowPatchRelay";
+import type { RelayedRowPatch } from "../sync/rowPatchOutcomes";
 import { useRowConflict } from "./useNoteConflict";
 import {
   rebaseRowPin,
@@ -57,9 +59,10 @@ export function usePinnedRowEdit<R extends RowLike, F extends RowFields>(args: {
 
   // A save of this row refused (chapter locked) or discarded is no longer in
   // flight, whether or not Shell's cache rollback lands (offline, navigated
-  // away, another save queued, or the server already holds the text).
+  // away, another save queued, or the server already holds the text). Also
+  // when another tab drained or discarded it (rowPatchRelay, #1545 item 4).
   useEffect(() => {
-    const mine = (op: OutboxOp) =>
+    const mine = (op: RelayedRowPatch) =>
       op.action === "patch" &&
       op.target.kind === "row" &&
       op.target.rowKind === kind &&
@@ -72,9 +75,13 @@ export function usePinnedRowEdit<R extends RowLike, F extends RowFields>(args: {
     const offDiscard = onOutboxDiscard((op) => {
       if (mine(op)) settle();
     });
+    const offRelay = rowPatchRelay.on((o) => {
+      if (o.kind !== "conflict" && mine(o.op)) settle();
+    });
     return () => {
       offResult();
       offDiscard();
+      offRelay();
     };
   }, [kind, row.id, row.book]);
 

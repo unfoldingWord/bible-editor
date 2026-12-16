@@ -129,6 +129,7 @@ import {
 import { dropOwnRowDeleteClick, markOwnRowDelete, recordOwnRowDeleteClickOp } from "../sync/pendingRowDeletes";
 import { rowDeleteOutcomes } from "../sync/rowDeleteOutcomes";
 import { tnMoveRelay } from "../sync/tnMoveRelay";
+import { rowPatchRelay } from "../sync/rowPatchRelay";
 import { enqueueOwnTnMove } from "../sync/refusedTnMoves";
 import {
   alignmentDraftKey,
@@ -1521,6 +1522,32 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
         );
       }),
     [pushPipelineToast, reloadLocks, rollBackRefusedTnMove],
+  );
+  // #1545 item 4: a row PATCH refused, left in the conflict prompt, or
+  // discarded in another tab (the drain is shared across tabs, its
+  // announcements are not) gets the same cache rollback here, since this tab
+  // may have applied its text. The rollback re-reads the server and changes
+  // only a cache that differs from it. The tab that queued a refused op also
+  // gets the toast and lock reload. Local outcomes are handled above.
+  useEffect(
+    () =>
+      rowPatchRelay.on((o) => {
+        if (o.kind === "conflict") {
+          void rollBackRefusedRowPatch(o.op, "conflict");
+          return;
+        }
+        void rollBackRefusedRowPatch(o.op);
+        if (o.kind !== "locked") return;
+        reloadLocks();
+        if (!o.own) return;
+        pushPipelineToast(
+          !("verse" in o.op.patch) && !("sort_order" in o.op.patch)
+            ? "Not saved — the AI run for this chapter is mid-flight. Your edit is kept as unsaved; save it again after the run finishes."
+            : "Edit dropped — the AI run for this chapter is mid-flight. Try again after it finishes.",
+          "error",
+        );
+      }),
+    [pushPipelineToast, reloadLocks, rollBackRefusedRowPatch],
   );
   // #1071: say "kept" only when a crash draft or an open panel actually holds
   // the refused drags. Two queued saves of one verse refused together get
@@ -4311,8 +4338,14 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
     // #1092: tie the op to the draft generation it saves, so its 200 cannot
     // clear typing that arrives while it is in flight.
     const draftGeneration = drafts.rowSaveGeneration(draftRowKey(kind, row.book, row.id));
+    // #1545 item 4: this tab's op, so a refusal drained by another tab is
+    // explained here. Marked before it is queued: another tab can drain it
+    // before the put resolves here.
+    const opId = enqueueOpts.opId ?? crypto.randomUUID();
+    rowPatchRelay.markOwn(opId);
     return outbox.enqueueRow(kind, row.id, expectedVersion ?? row.version, patch as Record<string, unknown>, {
       ...enqueueOpts,
+      opId,
       book: row.book,
       baseline,
       draftGeneration,
