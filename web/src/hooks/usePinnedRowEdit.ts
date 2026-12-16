@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { drafts, rowKey } from "../sync/drafts";
+import { draftGenerationOf } from "../sync/draftSaveState";
 import type { RowKind } from "../sync/api";
 import { onOutboxDiscard, onOutboxResult } from "../sync/outbox";
 import { rowPatchRelay } from "../sync/rowPatchRelay";
@@ -108,16 +109,21 @@ export function usePinnedRowEdit<R extends RowLike, F extends RowFields>(args: {
   }
 
   const draftKey = useMemo(() => rowKey(kind, row.book, row.id), [kind, row.book, row.id]);
+  // The draft this card restored on mount, if any (#1549): a clean card may
+  // delete it, but not a draft another tab wrote since.
+  const restoredGen = useRef<string | undefined>(undefined);
 
   // Restore unsaved typing and the pin it was typed against. Draft writes wait
   // for this, so a write can never persist a baseline taken from a cache that
   // still holds refused text.
   useEffect(() => {
     let live = true;
+    restoredGen.current = undefined;
     drafts
       .get(draftKey)
       .then((rec) => {
         if (!live) return;
+        if (rec) restoredGen.current = draftGenerationOf(rec);
         const payload = rec?.payload as
           | { patch?: Partial<F>; baseline?: Record<string, unknown> }
           | undefined;
@@ -158,7 +164,10 @@ export function usePinnedRowEdit<R extends RowLike, F extends RowFields>(args: {
         verse: row.verse,
       });
     } else {
-      void drafts.clear(draftKey);
+      // Only a draft this card owns (#1549): the row's draft may hold typing
+      // from another tab, and this card goes clean whenever it follows the
+      // server.
+      void drafts.clearOwn(draftKey, restoredGen.current);
     }
   }, [hydrated, locked, isDirty, diff, pin, draftKey, kind, row.id, row.book, row.chapter, row.verse]);
 

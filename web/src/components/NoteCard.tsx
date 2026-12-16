@@ -63,6 +63,7 @@ import {
   type ActiveLocation,
 } from "../lib/noteGuard";
 import { drafts, rowKey, draftDirtyBorderSx } from "../sync/drafts";
+import { draftGenerationOf } from "../sync/draftSaveState";
 import { onOutboxDiscard, onOutboxResult } from "../sync/outbox";
 import { rowPatchRelay } from "../sync/rowPatchRelay";
 import type { RelayedRowPatch } from "../sync/rowPatchOutcomes";
@@ -991,6 +992,9 @@ function NoteCardInner({
   // sets this, so a transient IndexedDB error just leaves the stub in place.
   const [draftReadOk, setDraftReadOk] = useState(false);
   const hydratedFromDraftRef = useRef(false);
+  // The draft this card restored on mount, if any (#1549): a clean card or an
+  // Undo may delete it, but not a draft another tab wrote since.
+  const restoredDraftGenRef = useRef<string | undefined>(undefined);
 
   // #1540: follow the server when the cached row's version moves, but only
   // where it cannot overwrite kept typing (rebaseRowPin): an untouched field
@@ -1023,6 +1027,7 @@ function NoteCardInner({
       if (hydratedFromDraftRef.current) return;
       hydratedFromDraftRef.current = true;
       setDraftReadOk(true);
+      if (rec) restoredDraftGenRef.current = draftGenerationOf(rec);
       const payload = rec?.payload as
         | {
             patch?: Partial<TnRow>;
@@ -1207,7 +1212,8 @@ function NoteCardInner({
         support_reference: savedSupportRef,
       });
     }
-    void drafts.clear(draftKey);
+    // Only a draft this card owns (#1549): another tab's typing on this row stays.
+    void drafts.clearOwn(draftKey, restoredDraftGenRef.current);
     onChange({
       quote: savedQuote,
       note: savedRef.current.note,
@@ -1692,7 +1698,10 @@ function NoteCardInner({
       // stale effect from clearing a newer pendingRef that an onChange
       // handler replaced between the render and this effect firing.
       pendingRef.current = {};
-      void drafts.clear(draftKey);
+      // Only a draft this card owns (#1549): the row's draft may hold typing
+      // from another tab, and this card goes clean whenever it follows the
+      // server.
+      void drafts.clearOwn(draftKey, restoredDraftGenRef.current);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
