@@ -5322,11 +5322,14 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
             // not be flushed at all), which is what produced the bogus "AI
             // prerequisites missing." id/version/book/verse stay from the
             // cached row so the outbox If-Match and toast targeting hold.
+            // The occurrence only picks the English context sent to the AI
+            // (#1556); onSuccess below never saves it.
             const aiRow: TnRow = {
               ...row,
               quote: live.quote,
               note: live.note,
               support_reference: live.support_reference,
+              occurrence: live.occurrence !== undefined ? live.occurrence : row.occurrence,
             };
             const built = buildTnQuickRequest(aiRow, data);
             if (!built.ok) {

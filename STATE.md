@@ -134,7 +134,7 @@ Highlights that bite repeatedly:
   quote timer skips the cache write when held (#1545 item 5); the active note's highlight then reads Shell's
   `liveNoteQuote` (NoteCard `onLiveQuote`, display only), which also covers the rollback putting the server's quote
   back. `stashEdit` (templates, support-reference and translate picks) skips the cache write when held too (#1554,
-  s39); the card shows picks from its own state. While held, the AI request's occurrence still reads the cached row.
+  s39); the card shows picks from its own state. The AI request takes the box's occurrence from the card too (#1556).
 
 - **Live-testing cross-tab outbox races and the viewer role locally.** 2026-10-09 (#1147): the chapter room's
   `row.deleted` usually heals a stale load (its step is replayed over a deferred merge), hiding the race. Silence

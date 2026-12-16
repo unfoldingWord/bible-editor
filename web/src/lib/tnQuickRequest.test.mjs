@@ -69,6 +69,32 @@ console.log("\n[Case] across-span bridge: TN on verse 2 gets verse 2's English (
   assert(v1.ok && v1.request.ult.selection === "Yahweh", `TN on verse 1 gets Yahweh (got ${v1.ok ? v1.request.ult.selection : v1.error.reason})`);
 }
 
+console.log("\n[Case] the request reads the row's occurrence: 2 picks the second copy's English (#1556)");
+{
+  // Shell builds the AI row from the card's live occurrence (a translate pick
+  // that changed it, even while the edit pin is held behind the cached row);
+  // the builder must choose the English from whatever occurrence it is given.
+  const two = vo(String.raw`\id ZEC
+\c 1
+\v 3 \w יְהוָה|lemma="יְהוָה" strong="H3068" x-morph="He,Np"\w* \w יְהוָה|lemma="יְהוָה" strong="H3068" x-morph="He,Np"\w*
+`);
+  const ult = vo(`\\id ZEC\n\\c 1\n\\v 3 ${Z(1, 2, "Yahweh")} spoke; ${Z(2, 2, "LORD")}\n`);
+  const ust = vo(`\\id ZEC\n\\c 1\n\\v 3 ${Z(1, 2, "He")} said; ${Z(2, 2, "God")}\n`);
+  const data = {
+    verses: {
+      ULT: { 3: mk(3, null, ult["3"], "ULT", "Yahweh spoke; LORD") },
+      UST: { 3: mk(3, null, ust["3"], "UST", "He said; God") },
+      UHB: { 3: mk(3, null, two["3"], "UHB", "") },
+    },
+  };
+  const o2 = buildTnQuickRequest(note(3, 2), data);
+  assert(o2.ok && o2.request.ult.selection === "LORD", `occurrence 2: ULT LORD (got ${o2.ok ? o2.request.ult.selection : o2.error.reason})`);
+  assert(o2.ok && o2.request.ust.selection === "God", `occurrence 2: UST God (got ${o2.ok ? o2.request.ust.selection : o2.error.reason})`);
+  const o1 = buildTnQuickRequest(note(3, 1), data);
+  assert(o1.ok && o1.request.ult.selection === "Yahweh", `occurrence 1: ULT Yahweh (got ${o1.ok ? o1.request.ult.selection : o1.error.reason})`);
+  assert(o1.ok && o1.request.ust.selection === "He", `occurrence 1: UST He (got ${o1.ok ? o1.request.ust.selection : o1.error.reason})`);
+}
+
 console.log("\n[Case] per-verse-numbered bridge keeps main's result (#968)");
 {
   // 1/1 in each verse: which milestone is verse 2's is unknowable from the
