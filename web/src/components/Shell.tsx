@@ -96,6 +96,7 @@ import { TimelineRail, type VerseTile, type VerseTileLane } from "./TimelineRail
 import { ScriptureColumn, type ScriptureMode } from "./ScriptureColumn";
 import type { BookViewportRestore } from "./BookView";
 import { ResourceColumn, type AlignmentTabProps, type PanelMode, type ReorderPreview, type ResourceCheckoff, type ResourceLane } from "./ResourceColumn";
+import type { LiveNoteQuote } from "./NoteCard";
 import type { AlignerLock, AlignmentPanelHandle } from "./AlignmentPanel";
 import type { PanelSlot, ReadingLineHandle } from "./SideBySideAligner";
 import { TopBar } from "./TopBar";
@@ -2438,6 +2439,17 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const lexiconMap = useMemo(() => lexiconMapRaw, [lexiconKey]);
 
+  // #1545 item 5: the active note card's quote box, when the cached row does
+  // not hold it (NoteCard onLiveQuote). Display only: read by the highlight
+  // memo below and nothing that saves, enqueues, rolls back or builds a patch.
+  const [liveNoteQuote, setLiveNoteQuote] = useState<({ id: string } & LiveNoteQuote) | null>(null);
+  const onNoteLiveQuote = useCallback((id: string, live: LiveNoteQuote | null) => {
+    setLiveNoteQuote((cur) => {
+      if (!live) return cur?.id === id ? null : cur;
+      if (cur && cur.id === id && cur.quote === live.quote && cur.occurrence === live.occurrence) return cur;
+      return { id, ...live };
+    });
+  }, []);
   // When a tn note OR a twl word row is "active", treat its quote as the
   // highlight source. Notes and words are mutually exclusive; clicking one
   // clears the other. Words use `orig_words` (Hebrew source words) which the
@@ -2461,9 +2473,11 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
       const r = data.tn.find((row) => row.id === activeNoteId);
       if (!r) return empty;
       const covered = noteCoveredVerses(r);
+      // #1545 item 5: the card's box when the cache does not hold it.
+      const live = liveNoteQuote?.id === activeNoteId ? liveNoteQuote : null;
       return {
-        activeQuote: r.quote ?? null,
-        activeOccurrence: r.occurrence ?? null,
+        activeQuote: live ? live.quote : (r.quote ?? null),
+        activeOccurrence: live && live.occurrence !== undefined ? live.occurrence : (r.occurrence ?? null),
         activeQuotePartialGroups: covered.length > 1,
         activeQuoteCoveredVersesRaw: covered,
         // The note's own verse: its occurrence counts there (#957).
@@ -2481,7 +2495,7 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
       };
     }
     return empty;
-  }, [activeNoteId, activeWordId, data]);
+  }, [activeNoteId, activeWordId, data, liveNoteQuote]);
   // ScriptureColumn compares activeNoteCoveredVerses by identity (#896): gate on
   // the joined verse list so a data change that doesn't move the active note/word
   // keeps the same array reference instead of forcing a full re-render.
@@ -5290,6 +5304,7 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
           onNoteChange={(id, patch) => {
             applyLocalRowPatch("tn", id, patch);
           }}
+          onNoteLiveQuote={onNoteLiveQuote}
           onNoteSave={(id, patch, opts) => {
             const row = data.tn.find((r) => r.id === id);
             if (row) enqueueRow("tn", row, patch, opts);
