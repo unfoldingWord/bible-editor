@@ -140,7 +140,7 @@ function quoteGroupStrings(quote: string): string[] {
     .split(/[&…]+|\.{3}/g)
     .map((segment) =>
       segment
-        .split(/[\s־]+/)
+        .split(/[\s־׀׃]+/)
         .map((w) => w.trim())
         .filter((w) => w.length > 0)
         .join(" "),
