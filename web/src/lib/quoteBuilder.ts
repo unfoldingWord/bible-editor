@@ -140,7 +140,7 @@ function quoteGroupStrings(quote: string): string[] {
     .split(/[&…]+|\.{3}/g)
     .map((segment) =>
       segment
-        .split(/[\s־]+/)
+        .split(/[\s־׀׃]+/)
         .map((w) => w.trim())
         .filter((w) => w.length > 0)
         .join(" "),
@@ -236,7 +236,7 @@ export function buildQuoteFromSelection(
 
   // Join each consecutive run with the original inter-word separator so a
   // maqqef-joined pair (כָל־הַגֹּנֵב) round-trips with its maqqef. Any other
-  // separator (a normal space, cantillation gaps) collapses to a single
+  // space — the highlight matcher splits on /[\s־׀׃]+/ either way.
   // space — the highlight matcher splits on /[\s־]+/ either way.
   const quote = groups
     .map((g) =>
