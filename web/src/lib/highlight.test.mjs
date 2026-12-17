@@ -868,6 +868,36 @@ const JOIN = "⁠";
   assert(none === "", `9:12's English finds nothing when scoped to 9:11 (got ${JSON.stringify(none)})`);
 }
 
+// Paseq (׀) and sof pasuq (׃) in a quote are punctuation, not words (#1559).
+// UHB carries them as plain text nodes, so a quote that keeps one used to fail
+// the exact source match and fall back to occurrence-1-only lookup: 1CH 28:1's
+// whole-verse note lit only the FIRST שָׂרֵי and left the second one dark.
+{
+  console.log("\n[paseq] ׀ and ׃ in a quote are separators (#1559)");
+  const source = [
+    src("שָׂרֵ֣י"),
+    src("יִשְׂרָאֵ֡ל"),
+    src("שָׂרֵ֣י"),
+    src("רְכוּשׁ"),
+    { type: "text", text: " ׀ " },
+    src("לַ⁠מֶּ֨לֶךְ"),
+    { type: "text", text: "׃" },
+  ];
+  const target = [
+    zaln("שָׂרֵ֣י", 1, 2, [tgt("leaders")]),
+    zaln("יִשְׂרָאֵ֡ל", 1, 1, [tgt("Israel")]),
+    zaln("שָׂרֵ֣י", 2, 2, [tgt("officers")]),
+    zaln("רְכוּשׁ", 1, 1, [tgt("property")]),
+    zaln("לַ⁠מֶּ֨לֶךְ", 1, 1, [tgt("king")]),
+  ];
+  const want = JSON.stringify(["Israel", "king", "leaders", "officers", "property"]);
+  const quote = "שָׂרֵ֣י יִשְׂרָאֵ֡ל שָׂרֵ֣י רְכוּשׁ ׀ לַ⁠מֶּ֨לֶךְ׃";
+  const got = lit(target, quote, 1, source);
+  assert(JSON.stringify(got) === want, `quote with ׀ and ׃ lights every aligned word, got ${JSON.stringify(got)}`);
+  const sel = selectionFromQuote(source, quote, 1);
+  assert(sel.size === 5, `selectionFromQuote resolves all 5 source words, got ${sel.size}`);
+}
+
 if (failed) {
   console.error(`\n${failed} test(s) failed`);
   process.exit(1);
