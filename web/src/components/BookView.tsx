@@ -1650,6 +1650,11 @@ const VerseCell = memo(function VerseCell({
     // without it the cell's lines stay left-to-right and the Hebrew renders
     // left-justified with the verse number on the wrong side.
     <Box dir={rtl ? "rtl" : undefined} sx={{ lineHeight: 1.6 }}>
+      {/* The verse number and its controls (align, check, bridge, undo, save)
+          sit on their own line above the verse text. Inline, they pushed the
+          text start right by a variable amount, and the hidden undo/save space
+          left a wide gap before every active verse. */}
+      <div>
       <Typography
         component="span"
         variant="caption"
@@ -1736,7 +1741,68 @@ const VerseCell = memo(function VerseCell({
             onSplitBridge={onSplitBridge ? (v) => onSplitBridge(chapter, v, "UST") : undefined}
           />
         )}
-      {" "}
+      {!readOnly && (isActive || hasDraft) && (
+        <Tooltip title={`undo edits to verse ${verseNum}`}>
+          <IconButton
+            onClick={(e) => {
+              e.stopPropagation();
+              // Leave the hydration guard set — hydration is a mount-only
+              // concern (a fresh mount gets a fresh ref); re-arming it here
+              // would let the next keystroke's draft stomp the live DOM again.
+              void drafts.clear(draftKey);
+              dirtyRef.current = false;
+              const text = dto?.plain_text ?? "";
+              if (elRef.current) {
+                // Re-render from `html` when present (active verse) so the
+                // USFM-code chips come back, not just marker-free plain text.
+                if (html !== null) {
+                  elRef.current.innerHTML = html;
+                  lastSetRef.current = html;
+                } else {
+                  elRef.current.textContent = text;
+                  lastSetRef.current = text;
+                }
+                lastTextRef.current = text;
+              }
+            }}
+            size="small"
+            sx={{ visibility: hasDraft ? "visible" : "hidden", color: "warning.main", p: 0.25, verticalAlign: "-3px" }}
+          >
+            <UndoIcon sx={{ fontSize: 14 }} />
+          </IconButton>
+        </Tooltip>
+      )}
+      {/* Save only renders for the ACTIVE verse: the DOM read below must never
+          capture the inactive composed render, which carries literal `\ts\*`
+          token text, the previous verse's relocated chunk divider, and
+          U+200B/U+00A0 layout artifacts — saving that relocates chunk dividers
+          between verses. Gating on `isActive` makes ScriptureColumn's
+          precondition (the chip render is guaranteed in the DOM at click) hold
+          here too. */}
+      {isActive && !readOnly && dto && (
+        <Tooltip title={`save verse ${verseNum}`}>
+          <IconButton
+            onClick={(e) => {
+              e.stopPropagation();
+              // Read the live DOM, not lastTextRef: lastTextRef is reseeded
+              // from marker-free `plain_text` in several places (mount,
+              // resync, undo) and only the active-editable `onInput` handler
+              // ever corrects it to the chip-bearing text. A draft created
+              // without an intervening keystroke in this mount (e.g.
+              // restored on reload, or AI auto-apply) would otherwise ship a
+              // stale, marker-free save even though the DOM itself carries
+              // the correct \q/\p chips (#642 defect 1). Mirrors
+              // ScriptureColumn's elRef.current?.textContent save read.
+              onSaveVerse(bibleVersion, chapter, verseNum, elRef.current?.textContent ?? lastTextRef.current, dto);
+            }}
+            size="small"
+            sx={{ visibility: hasDraft ? "visible" : "hidden", color: "primary.main", p: 0.25, ml: 0.75, verticalAlign: "-3px" }}
+          >
+            <SaveIcon sx={{ fontSize: 14 }} />
+          </IconButton>
+        </Tooltip>
+      )}
+      </div>
       {isActive && !readOnly && !rtl && (
         <DriftedMarkerBand markers={driftedMarkers} inline />
       )}
@@ -1834,71 +1900,6 @@ const VerseCell = memo(function VerseCell({
         }}
         className="be-verse-span"
       />
-      )}
-      {/* Undo/Save sit AFTER the verse text and take no space until there is
-          unsaved typing: before the text, their reserved space left a wide gap
-          ahead of every active verse, and showing them there shifted the text
-          on the first keystroke (#805). Here they only extend the last line. */}
-      {!readOnly && (isActive || hasDraft) && (
-        <Tooltip title={`undo edits to verse ${verseNum}`}>
-          <IconButton
-            onClick={(e) => {
-              e.stopPropagation();
-              // Leave the hydration guard set — hydration is a mount-only
-              // concern (a fresh mount gets a fresh ref); re-arming it here
-              // would let the next keystroke's draft stomp the live DOM again.
-              void drafts.clear(draftKey);
-              dirtyRef.current = false;
-              const text = dto?.plain_text ?? "";
-              if (elRef.current) {
-                // Re-render from `html` when present (active verse) so the
-                // USFM-code chips come back, not just marker-free plain text.
-                if (html !== null) {
-                  elRef.current.innerHTML = html;
-                  lastSetRef.current = html;
-                } else {
-                  elRef.current.textContent = text;
-                  lastSetRef.current = text;
-                }
-                lastTextRef.current = text;
-              }
-            }}
-            size="small"
-            sx={{ display: hasDraft ? "inline-flex" : "none", color: "warning.main", p: 0.25, ml: 0.5, verticalAlign: "-3px" }}
-          >
-            <UndoIcon sx={{ fontSize: 14 }} />
-          </IconButton>
-        </Tooltip>
-      )}
-      {/* Save only renders for the ACTIVE verse: the DOM read below must never
-          capture the inactive composed render, which carries literal `\ts\*`
-          token text, the previous verse's relocated chunk divider, and
-          U+200B/U+00A0 layout artifacts — saving that relocates chunk dividers
-          between verses. Gating on `isActive` makes ScriptureColumn's
-          precondition (the chip render is guaranteed in the DOM at click) hold
-          here too. */}
-      {isActive && !readOnly && dto && (
-        <Tooltip title={`save verse ${verseNum}`}>
-          <IconButton
-            onClick={(e) => {
-              e.stopPropagation();
-              // Read the live DOM, not lastTextRef: lastTextRef is reseeded
-              // from marker-free `plain_text` in several places (mount,
-              // resync, undo) and only the active-editable `onInput` handler
-              // ever corrects it to the chip-bearing text. A draft created
-              // without an intervening keystroke in this mount (e.g.
-              // restored on reload, or AI auto-apply) would otherwise ship a
-              // stale, marker-free save even though the DOM itself carries
-              // the correct \q/\p chips (#642 defect 1). Mirrors
-              // ScriptureColumn's elRef.current?.textContent save read.
-              onSaveVerse(bibleVersion, chapter, verseNum, elRef.current?.textContent ?? lastTextRef.current, dto);
-            }}
-            size="small"
-            sx={{ display: hasDraft ? "inline-flex" : "none", color: "primary.main", p: 0.25, ml: 0.75, verticalAlign: "-3px" }}
-          >
-            <SaveIcon sx={{ fontSize: 14 }} />
-          </IconButton>
-        </Tooltip>
       )}
       {/* The active verse's footnotes (#1490), before its trailing headings. */}
       {isActive && !rtl && dto && (
