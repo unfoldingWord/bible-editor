@@ -103,6 +103,8 @@ function isInFormControl(el: EventTarget | null): boolean {
   return el.closest('[role="combobox"],[role="listbox"],[role="option"],[role="menu"],[role="menuitem"]') != null;
 }
 
+// Words that differ: red on the original side, green on the new side. No
+// strikethrough (it made the original hard to read).
 function DiffText({ ops, kind }: { ops: DiffOp[]; kind: "del" | "add" }) {
   const theme = useTheme();
   const color = kind === "del" ? theme.palette.error.main : "#2E9E4F";
@@ -114,11 +116,7 @@ function DiffText({ ops, kind }: { ops: DiffOp[]; kind: "del" | "add" }) {
           <Box
             key={i}
             component={kind === "del" ? "del" : "ins"}
-            sx={{
-              bgcolor: alpha(color, dark ? 0.32 : 0.2),
-              textDecoration: kind === "del" ? "line-through" : "none",
-              borderRadius: "2px",
-            }}
+            sx={{ bgcolor: alpha(color, dark ? 0.32 : 0.2), textDecoration: "none", borderRadius: "2px" }}
           >
             {o.text}
           </Box>
