@@ -6,7 +6,7 @@ import type { TnRow, TqRow, TwlRow, VerseDto, TwlSuggestion, TwlVerseSuggestions
 import { alignmentPanelRowKey } from "../sync/alignmentDraftSaveState";
 import type { CommentCounts } from "../lib/commentsIndex";
 import type { TranslatedQuote } from "../lib/quoteBuilder";
-import { NoteCard, type DropPosition } from "./NoteCard";
+import { NoteCard, type AiLiveNote, type DropPosition, type LiveNoteQuote, type TnSaveOpts } from "./NoteCard";
 import { WordsTable, type WordDropPosition } from "./WordsTable";
 import { TwlSuggestions } from "./TwlSuggestions";
 import { QuestionsTable } from "./QuestionsTable";
@@ -137,11 +137,9 @@ interface Props {
   // re-fire.
   jumpTab?: { tab: ResourceTab; n: number } | null;
   onNoteChange: (id: string, patch: Partial<TnRow>) => void;
-  onNoteSave: (
-    id: string,
-    patch: Partial<TnRow>,
-    opts?: { restoredFromVersion?: number },
-  ) => void;
+  // #1545 item 5: display only (NoteCard onLiveQuote). Must be stable.
+  onNoteLiveQuote?: (id: string, live: LiveNoteQuote | null) => void;
+  onNoteSave: (id: string, patch: Partial<TnRow>, opts: TnSaveOpts) => void;
   onNoteDelete: (id: string, opts?: { blankStub?: boolean }) => void;
   onNoteRestore: (id: string) => void;
   onNoteInsertAfter: (refId: string) => void;
@@ -163,10 +161,7 @@ interface Props {
   // each NoteCard show its spinner / pulse independently. Visibility
   // bubbles up to Shell so it can route completions to either the
   // in-place pulse or the off-screen toast stack.
-  onNoteStartAi?: (
-    row: TnRow,
-    live: { quote: string; note: string; support_reference: string | null },
-  ) => void;
+  onNoteStartAi?: (row: TnRow, live: AiLiveNote) => void;
   isNoteAiPending?: (rowId: string) => boolean;
   noteAiRecentlyCompletedAt?: (rowId: string) => number | null;
   onNoteVisibilityChange?: (rowId: string, isVisible: boolean) => void;
@@ -402,6 +397,7 @@ export function ResourceColumn({
   scrollNonce,
   jumpTab = null,
   onNoteChange,
+  onNoteLiveQuote,
   onNoteSave,
   onNoteDelete,
   onNoteRestore,
@@ -1389,6 +1385,7 @@ export function ResourceColumn({
           dragging={dragId === r.id}
           isDropTarget={dragId !== null && dragId !== r.id}
           onChange={(p) => onNoteChange(r.id, p)}
+          onLiveQuote={onNoteLiveQuote}
           onSave={(p, opts) => onNoteSave(r.id, p, opts)}
           onDelete={(opts) => onNoteDelete(r.id, opts)}
           onRestore={() => onNoteRestore(r.id)}

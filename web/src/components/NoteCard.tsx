@@ -63,6 +63,15 @@ import {
   type ActiveLocation,
 } from "../lib/noteGuard";
 import { drafts, rowKey, draftDirtyBorderSx } from "../sync/drafts";
+import { draftGenerationOf } from "../sync/draftSaveState";
+import { onOutboxDiscard, onOutboxResult } from "../sync/outbox";
+import { rowPatchRelay } from "../sync/rowPatchRelay";
+import type { RelayedRowPatch } from "../sync/rowPatchOutcomes";
+import { useNoteConflict } from "../hooks/useNoteConflict";
+import { TN_TEXT_FIELDS } from "../sync/refusedRowRollback";
+import { rebaseRowPin, rowPinBaseline, type RowSubmission } from "../sync/rowEditPin";
+import { liveOccurrence } from "../lib/liveOccurrence";
+import { TN_PIN_KEYS, tnLocalOf, tnPinOf, tnRawOf, type TnPinRaw, type TnShown } from "../sync/tnEditPin";
 import { CommentBadge } from "./CommentBadge";
 import type { CommentCounts } from "../lib/commentsIndex";
 import { parseNoteSegments, resolveNoteLinkHref } from "../lib/noteLinks";
@@ -91,6 +100,23 @@ const MarkdownView = lazy(() =>
 );
 
 export type DropPosition = "before" | "after";
+
+// #1545 item 5: what a note card's quote box would paint (onLiveQuote).
+// `occurrence` only when a translate pick is in play; otherwise the cached
+// row's occurrence stands.
+export interface LiveNoteQuote {
+  quote: string;
+  occurrence?: number | null;
+}
+
+// The live note fields an AI Suggest request is built from (buildAiLive).
+// `occurrence` follows the same rule as LiveNoteQuote (#1556).
+export interface AiLiveNote {
+  quote: string;
+  note: string;
+  support_reference: string | null;
+  occurrence?: number | null;
+}
 
 // Stable zero-counts so an unthreaded note doesn't hand CommentBadge a fresh
 // object every render (and so the memo comparator below can compare by value).
@@ -129,12 +155,23 @@ interface Props {
   // parent state (e.g. activeQuote-driven highlighting) stays in sync. Does
   // NOT hit the outbox.
   onChange: (patch: Partial<TnRow>) => void;
+  // #1545 item 5: display only. The quote (and translate pick) in this card's
+  // box when the cached row does not hold it: after a refused or conflicted
+  // save the rollback puts the server's quote back in the cache, and while the
+  // pin is held behind the row the box's quote is not written there at all
+  // (see scheduleQuotePropagate). Shell paints the active note's highlight
+  // from it. Null when the cache already matches the box. Nothing that saves,
+  // enqueues, rolls back or builds a patch may read it. Must be stable (the
+  // memo comparator ignores callbacks).
+  onLiveQuote?: (id: string, live: LiveNoteQuote | null) => void;
   // Enqueue a row PATCH. Called once per edit session — at session end
   // (active going false), on manual save, or on unmount. When the patch
   // comes from "switch to v{N}" in the history dialog, opts carries the
   // origin version so the server can mark the new edit_log entry + row
-  // column for chip-label purposes.
-  onSave: (patch: Partial<TnRow>, opts?: { restoredFromVersion?: number }) => void;
+  // column for chip-label purposes. expectedVersion/baseline (#1540) are the
+  // server version and values the edit was typed against (its pin), so a save
+  // over a newer row 409s into the conflict path instead of overwriting it.
+  onSave: (patch: Partial<TnRow>, opts: TnSaveOpts) => void;
   onDelete: (opts?: { blankStub?: boolean }) => void;
   onRestore: () => void;
   onInsertAfter: () => void;
@@ -179,7 +216,7 @@ interface Props {
   // row patch pipeline. Absent => sparkles is hidden. Carries the LIVE
   // (unsaved) note fields so Shell builds the request from what's on
   // screen rather than the cached row — see buildAiLive below.
-  onStartAi?: (live: { quote: string; note: string; support_reference: string | null }) => void;
+  onStartAi?: (live: AiLiveNote) => void;
   // Reported on intersection changes so Shell can decide whether an
   // arriving AI result needs the persistent off-screen toast or just
   // the in-place pulse. Default root (viewport) is good enough for our
@@ -234,6 +271,12 @@ interface Props {
 // data in D1 transitions to true newlines as users edit.
 function tsvToDisplay(s: string | null): string {
   return (s ?? "").replace(/\\n/g, "\n");
+}
+
+export interface TnSaveOpts {
+  expectedVersion: number;
+  baseline: Record<string, unknown>;
+  restoredFromVersion?: number;
 }
 
 interface SessionSnapshot {
@@ -582,6 +625,7 @@ function NoteCardInner({
   dragging,
   isDropTarget,
   onChange,
+  onLiveQuote,
   onSave,
   onDelete,
   onRestore,
@@ -767,29 +811,37 @@ function NoteCardInner({
   // lockstep and hasRowDiff would never go true. Pinning the baseline to
   // version means it only rebases on a real server confirmation (PATCH 200,
   // restore, AI completion, or WS row.upserted), all of which bump version.
-  // The rebase below must happen during render: the diff further down
-  // (rowDiff) reads savedRef in this same render. An effect would rebase only
-  // after this render had already diffed against the old baseline, and a ref
-  // write does not itself re-render, so the stale diff could stay on screen
-  // until something else re-rendered the card. It is
-  // keyed on row.version, so StrictMode's replay writes the same value twice.
-  const savedRef = useRef({
-    quote: row.quote,
-    note: row.note,
-    support_reference: row.support_reference,
-    occurrence: row.occurrence,
-    version: row.version,
-  });
+  // The rebase (below the draft hydration) must happen during render: the
+  // diff further down (rowDiff) reads savedRef in this same render. An effect
+  // would rebase only after this render had already diffed against the old
+  // baseline.
+  //
+  // #1540: savedRef is a PIN (rowEditPin.ts, as for tq/twl since #1115). It
+  // used to follow every new row.version unconditionally, so text on screen
+  // that was older than the row (a session open while another editor saved, a
+  // restored draft) diffed as a fresh edit and saved over the newer version
+  // with a valid If-Match. It now moves only by rebaseRowPin's rules, below
+  // the draft hydration.
+  // Held in state so the render-time rebase stays pure (StrictMode replays a
+  // render; a ref moved by the first pass would make the replay skip the
+  // matching local-field updates). savedRef mirrors it for the handlers,
+  // effects and timers that read it, and repin() moves both.
+  const [pinState, setPinState] = useState<TnPinRaw>(() => tnRawOf(row));
+  const savedRef = useRef<TnPinRaw>(pinState);
+  savedRef.current = pinState;
+  const repin = (next: TnPinRaw) => {
+    savedRef.current = next;
+    setPinState(next);
+  };
+  // The newest server row this card has seen, captured on the first render of
+  // each version: later same-version renders can carry this card's own
+  // optimistic quote (stashEdit / the quote propagate), which must never
+  // become a pin.
+  const serverRowRef = useRef<TnPinRaw>(tnRawOf(row));
+  if (row.version !== serverRowRef.current.version) serverRowRef.current = tnRawOf(row);
+  // What the last Save sent (rowEditPin.ts RowSubmission).
+  const submittedRef = useRef<RowSubmission | null>(null);
   const [savePendingVersion, setSavePendingVersion] = useState<number | null>(null);
-  if (row.version !== savedRef.current.version) {
-    savedRef.current = {
-      quote: row.quote,
-      note: row.note,
-      support_reference: row.support_reference,
-      occurrence: row.occurrence,
-      version: row.version,
-    };
-  }
   // Drop the translate pick once the server-confirmed baseline holds it, so a
   // later occurrence change from elsewhere (quote builder, another user) isn't
   // read as this card's unsaved edit and reverted on the next save.
@@ -800,14 +852,55 @@ function NoteCardInner({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [row.version]);
   // Clear the in-flight gate once the server-confirmed version moves past
-  // the one we saved against. A conflict (409) keeps row.version stuck and
-  // savePendingVersion stays set — that's intentional, the user has to
-  // resolve via the SyncStatusBar before sending another save.
+  // the one we saved against.
   useEffect(() => {
     if (savePendingVersion !== null && row.version > savePendingVersion) {
       setSavePendingVersion(null);
     }
   }, [row.version, savePendingVersion]);
+  // #1545: a save of this note in the conflict prompt keeps Save and Undo
+  // off until it is resolved from the SyncStatusBar or discarded, even when
+  // the cached version moves meanwhile (the conflict rollback copies the
+  // server's version in; so does a push of the other editor's save). Undo
+  // there would show the server's text while the op still holds this card's,
+  // and Resolve would then re-send it.
+  const conflictOpen = useNoteConflict(row.book, row.id);
+  // A text save of this note refused (chapter locked, or failed for good) or
+  // discarded leaves the outbox without landing, so no version bump may ever
+  // clear the gate.
+  // Mirrors usePinnedRowEdit's settle for tq/twl. A move or reorder is not
+  // what the gate waits on. (The server lets tn text PATCHes through an AI
+  // run, rows.ts, so "locked" is the tq/twl shape kept for symmetry.)
+  // Also when another tab drained or discarded it (rowPatchRelay, #1545
+  // item 4).
+  useEffect(() => {
+    const mine = (op: RelayedRowPatch) =>
+      op.action === "patch" &&
+      op.target.kind === "row" &&
+      op.target.rowKind === "tn" &&
+      op.target.id === row.id &&
+      op.target.book === row.book &&
+      typeof op.patch?.verse !== "number" &&
+      TN_TEXT_FIELDS.some((k) => k in (op.patch ?? {}));
+    const offResult = onOutboxResult((op, result) => {
+      // A permanent refusal ("fatal") or a retry out of attempts parks the op
+      // as failed: the outbox announces it with status "failed" already
+      // persisted. It sits in the refused list, so Save is free again.
+      if ((result.kind === "locked" || op.status === "failed") && mine(op)) setSavePendingVersion(null);
+    });
+    const offDiscard = onOutboxDiscard((op) => {
+      if (mine(op)) setSavePendingVersion(null);
+    });
+    const offRelay = rowPatchRelay.on((o) => {
+      if (o.kind !== "conflict" && o.own && mine(o.op)) setSavePendingVersion(null);
+    });
+    return () => {
+      offResult();
+      offDiscard();
+      offRelay();
+    };
+  }, [row.id, row.book]);
+  const saveBlocked = savePendingVersion !== null || conflictOpen;
 
   // Session model: when this card becomes active, snapshot the current
   // committed values so undo can revert to "what it was when I started
@@ -838,20 +931,36 @@ function NoteCardInner({
   const quoteRef = useRef(quote);
   quoteRef.current = quote;
   const quotePropagateTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // A translate pick only holds for its own quote: once the box holds
+  // something else, put the parent row (highlight, AI) back on the saved
+  // occurrence, matching what Save will send.
+  const liveQuoteOf = (q: string): LiveNoteQuote => {
+    const occurrence = liveOccurrence(occurrenceEditRef.current, q, savedRef.current.occurrence);
+    return occurrence === undefined ? { quote: q } : { quote: q, occurrence };
+  };
+  // Typing in the quote box: the timer below settles the highlight, so the
+  // live-quote effect waits for it.
+  const quoteTypingRef = useRef(false);
+  // Whether this card last published a live quote (onLiveQuote), so an
+  // inactive card does not touch Shell's state.
+  const livePublishedRef = useRef(false);
+  const publishLiveQuote = (live: LiveNoteQuote | null) => {
+    if (!live && !livePublishedRef.current) return;
+    livePublishedRef.current = live !== null;
+    onLiveQuote?.(row.id, live);
+  };
   const scheduleQuotePropagate = () => {
+    quoteTypingRef.current = true;
     if (quotePropagateTimer.current !== null) clearTimeout(quotePropagateTimer.current);
     quotePropagateTimer.current = setTimeout(() => {
       quotePropagateTimer.current = null;
-      const q = quoteRef.current;
-      // A translate pick only holds for its own quote: once the box holds
-      // something else, put the parent row (highlight, AI) back on the saved
-      // occurrence, matching what Save will send.
-      const pick = occurrenceEditRef.current;
-      onChange(
-        pick
-          ? { quote: q, occurrence: pick.quote === q ? pick.occurrence : savedRef.current.occurrence }
-          : { quote: q },
-      );
+      quoteTypingRef.current = false;
+      // #1545 item 5: while the pin is held behind the row, the cached row
+      // holds the server's newer values; typing written into it at that
+      // version would let a remount re-pin onto it (local equals row), read
+      // as saved and drop the draft. Paint the highlight from the box instead.
+      if (pinHeld()) publishLiveQuote(liveQuoteOf(quoteRef.current));
+      else onChange(liveQuoteOf(quoteRef.current));
     }, 200);
   };
   useEffect(
@@ -879,20 +988,57 @@ function NoteCardInner({
   // survives a deactivate, and an unrelated version bump elsewhere (e.g.
   // an AI-suggest save landing after the user wandered off) must not stamp
   // that pending pick back to the server's stale value.
+  //
+  // #1540: also skip while the pin is held behind the row (rebaseRowPin kept
+  // it: the local text must stay exactly as typed so Save reaches the conflict
+  // path) and for a field that differs from the pin (unsaved typing, e.g. a
+  // restored draft on an inactive card). A version change already moved every
+  // untouched field in the render-time rebase.
+  const pinHeld = () => savedRef.current.version !== serverRowRef.current.version;
+  // #1545 item 5: the active card's highlight follows its box. When the cache
+  // moves away from the box (a refused or conflicted save's rollback, a push
+  // under kept typing, a draft restored over a held pin), publish the box's
+  // quote; clear it once the cache matches again, on deactivate and unmount.
+  // Typing waits for the quote timer (it writes the cache or, while held,
+  // publishes), so a keystroke never re-renders Shell.
+  useEffect(() => {
+    if (!active) {
+      publishLiveQuote(null);
+      return;
+    }
+    if (quoteTypingRef.current) return;
+    const live = liveQuoteOf(quote);
+    const cached =
+      live.quote === tsvToDisplay(row.quote) &&
+      (live.occurrence === undefined || live.occurrence === row.occurrence);
+    publishLiveQuote(cached ? null : live);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, quote, occurrenceEdit, row.quote, row.occurrence]);
+  useEffect(
+    () => () => publishLiveQuote(null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [row.id],
+  );
   useEffect(() => {
     if (sessionSnapshotRef.current !== null) return;
     if ("quote" in pendingRef.current) return;
+    if (pinHeld() || quote !== tsvToDisplay(savedRef.current.quote)) return;
     setQuote(tsvToDisplay(row.quote));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [row.id, row.version, row.quote]);
   useEffect(() => {
     if (sessionSnapshotRef.current !== null) return;
     if ("note" in pendingRef.current) return;
+    if (pinHeld() || note !== tsvToDisplay(savedRef.current.note)) return;
     setNote(tsvToDisplay(row.note));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [row.id, row.version, row.note]);
   useEffect(() => {
     if (sessionSnapshotRef.current !== null) return;
     if ("support_reference" in pendingRef.current) return;
+    if (pinHeld() || supportRef !== savedRef.current.support_reference) return;
     setSupportRef(row.support_reference);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [row.id, row.version, row.support_reference]);
 
   // Restore unsaved typing on first mount. If a draft exists for this row,
@@ -914,12 +1060,42 @@ function NoteCardInner({
   // sets this, so a transient IndexedDB error just leaves the stub in place.
   const [draftReadOk, setDraftReadOk] = useState(false);
   const hydratedFromDraftRef = useRef(false);
+  // The draft this card restored on mount, if any (#1549): a clean card or an
+  // Undo may delete it, but not a draft another tab wrote since.
+  const restoredDraftGenRef = useRef<string | undefined>(undefined);
+
+  // #1540: follow the server when the cached row's version moves, but only
+  // where it cannot overwrite kept typing (rebaseRowPin): an untouched field
+  // takes the server's value even while a session is open; a field typed in
+  // that the server also changed keeps the old pin, so its Save goes out
+  // against the version it was typed against and 409s into the conflict
+  // prompt. Waits for the draft read, so a restored draft is judged against
+  // the pin it was typed on. Adjusted during render so no frame diffs against
+  // a stale pin.
+  if (hydrated && serverRowRef.current.version !== pinState.version) {
+    const pin = tnPinOf(pinState);
+    const next = rebaseRowPin({
+      pin,
+      row: tnPinOf(serverRowRef.current),
+      local: tnLocalOf({ quote, note, supportRef, pickedOccurrence }, pin),
+      submitted: submittedRef.current,
+      keys: TN_PIN_KEYS,
+    });
+    if (next) {
+      setPinState(serverRowRef.current);
+      if (next.local.quote !== quote) setQuote(next.local.quote);
+      if (next.local.note !== note) setNote(next.local.note);
+      if (next.local.support_reference !== supportRef) setSupportRef(next.local.support_reference);
+    }
+  }
+
   useEffect(() => {
     if (hydratedFromDraftRef.current) return;
     void drafts.get(rowKey("tn", row.book, row.id)).then((rec) => {
       if (hydratedFromDraftRef.current) return;
       hydratedFromDraftRef.current = true;
       setDraftReadOk(true);
+      if (rec) restoredDraftGenRef.current = draftGenerationOf(rec);
       const payload = rec?.payload as
         | {
             patch?: Partial<TnRow>;
@@ -944,14 +1120,14 @@ function NoteCardInner({
       // Save button honest.
       const baseline = payload?.baseline;
       if (baseline) {
-        savedRef.current = {
+        repin({
           quote: baseline.quote,
           note: baseline.note,
           support_reference: baseline.support_reference,
           // Drafts written before #1475 carry no occurrence baseline.
           occurrence: baseline.occurrence !== undefined ? baseline.occurrence : savedRef.current.occurrence,
           version: rec?.expectedVersion ?? savedRef.current.version,
-        };
+        });
       }
       if (typeof patch.quote === "string") setQuote(tsvToDisplay(patch.quote));
       if (typeof patch.note === "string") setNote(tsvToDisplay(patch.note));
@@ -1028,16 +1204,36 @@ function NoteCardInner({
       setBlankNoteConfirmOpen(true);
       return;
     }
-    // Gate further Save clicks against the same baseline. Without this,
-    // double-clicking Save before the server responds enqueues two PATCHes
-    // with the same If-Match, the second of which lands as a phantom 409.
-    setSavePendingVersion(savedRef.current.version);
-    onSave(patch);
+    // Gate further Save clicks until the cached row's version moves. Without
+    // this, double-clicking Save before the server responds enqueues two
+    // PATCHes with the same If-Match, the second of which lands as a phantom
+    // 409. The row's version, not the pin's: a pin held behind the row would
+    // read as "already moved past" and open the gate at once.
+    setSavePendingVersion(row.version);
+    // #1540: If-Match is the pin's version and the conflict baseline the pin's
+    // values, never the cached row's (it may be newer than what was typed on).
+    const pin = tnPinOf(savedRef.current);
+    submittedRef.current = {
+      version: pin.version,
+      rowVersion: row.version,
+      shown: shownOfPatch(patch),
+    };
+    onSave(patch, { expectedVersion: pin.version, baseline: rowPinBaseline(pin, patch as Partial<TnShown>) });
     // Rebase the snapshot so the chip stops showing "*" after a manual
     // save and a follow-up Undo reverts to the just-saved state.
     if (sessionSnapshotRef.current !== null) {
       setSessionSnapshot({ quote, note, support_reference: supportRef });
     }
+  };
+
+  // A patch's fields in the pin's display form (RowSubmission.shown).
+  const shownOfPatch = (patch: Partial<TnRow>) => {
+    const out: Record<string, string | number | null> = {};
+    if (typeof patch.quote === "string") out.quote = tsvToDisplay(patch.quote);
+    if (typeof patch.note === "string") out.note = tsvToDisplay(patch.note);
+    if ("support_reference" in patch) out.support_reference = patch.support_reference ?? null;
+    if (typeof patch.occurrence === "number") out.occurrence = patch.occurrence;
+    return out;
   };
 
   const stashEdit = (patch: Partial<TnRow>) => {
@@ -1047,7 +1243,12 @@ function NoteCardInner({
     // the resource column) doesn't initialise the next instance from a
     // stale row prop — that would freeze the display at pre-edit content
     // even after the save lands as v(n+1).
-    onChange(patch);
+    // #1554: not while the pin is held behind the row, for the reason the
+    // quote timer gives (#1545 item 5): the pick written into the newer row
+    // would let a remount re-pin onto it and drop the draft. The card shows
+    // the pick from its own state, the highlight follows a translate pick
+    // through onLiveQuote, and the draft store carries it across a remount.
+    if (!pinHeld()) onChange(patch);
   };
 
   // Revert to the LAST SAVED row state — drops every unsaved keystroke
@@ -1057,6 +1258,14 @@ function NoteCardInner({
   // dirty value the user just typed. Also clears the draft store so
   // the orange border / unsaved-toasts forget about this row.
   const handleUndo = () => {
+    // #1540: a pin held behind the row (kept typing the server also changed)
+    // undoes to the newest server text, not the older pinned text: putting the
+    // pin's values into the newer cached row would let the next rebase adopt
+    // them as that version's server values.
+    if (savedRef.current.version !== serverRowRef.current.version) {
+      repin(serverRowRef.current);
+    }
+    submittedRef.current = null;
     const savedQuote = savedRef.current.quote;
     const savedSupportRef = savedRef.current.support_reference;
     const rowQuote = tsvToDisplay(savedQuote);
@@ -1076,7 +1285,8 @@ function NoteCardInner({
         support_reference: savedSupportRef,
       });
     }
-    void drafts.clear(draftKey);
+    // Only a draft this card owns (#1549): another tab's typing on this row stays.
+    void drafts.clearOwn(draftKey, restoredDraftGenRef.current);
     onChange({
       quote: savedQuote,
       note: savedRef.current.note,
@@ -1265,6 +1475,15 @@ function NoteCardInner({
     },
     fromVersion: number,
   ) => {
+    // #1540: a restore is an explicit "make the row look like this version",
+    // so a pin held behind the row (kept typing the server also changed) moves
+    // to the newest server row first. Diffing against the older pin would drop
+    // fields where the snapshot equals the old pin but not the newest row
+    // (restoring the pinned version itself would send nothing at all).
+    if (savedRef.current.version !== serverRowRef.current.version) {
+      repin(serverRowRef.current);
+    }
+    submittedRef.current = null;
     const rawQuote = snap.quote ?? "";
     const rawNote = snap.note ?? "";
     const rawSr = snap.support_reference ?? null;
@@ -1294,7 +1513,17 @@ function NoteCardInner({
     // Drop that unsaved pick from the parent row too, even when nothing is saved.
     onChange({ occurrence: savedRef.current.occurrence, ...patch });
     if (Object.keys(patch).length === 0) return;
-    onSave(patch, { restoredFromVersion: fromVersion });
+    const pin = tnPinOf(savedRef.current);
+    submittedRef.current = {
+      version: pin.version,
+      rowVersion: row.version,
+      shown: shownOfPatch(patch),
+    };
+    onSave(patch, {
+      expectedVersion: pin.version,
+      baseline: rowPinBaseline(pin, patch as Partial<TnShown>),
+      restoredFromVersion: fromVersion,
+    });
   };
 
   const aiPrereqsMet = !!supportRef && quote.trim().length > 0;
@@ -1330,6 +1559,12 @@ function NoteCardInner({
     if (!aiRecentlyCompletedAt) return;
     const newQuote = tsvToDisplay(row.quote);
     const newNote = tsvToDisplay(row.note);
+    // #1540: the card adopts the AI's row, so a pin held behind it moves too
+    // (otherwise the adopted text would diff as an edit against the old pin).
+    if (savedRef.current.version !== serverRowRef.current.version) {
+      repin(serverRowRef.current);
+      submittedRef.current = null;
+    }
     setQuote(newQuote);
     setNote(newNote);
     setOccurrenceEdit(null);
@@ -1344,6 +1579,29 @@ function NoteCardInner({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [aiRecentlyCompletedAt]);
 
+  // #1542: Shell saves the builder's quote at once, at the cached version. A
+  // pin held behind the row on another field (kept typing the server also
+  // changed) does not follow that save, so the next Save would resend the
+  // already-saved quote against the old version and the conflict prompt would
+  // list a field that was never in conflict. Once a server version holds the
+  // built quote, move only the pin's quote and occurrence to it. The pin's
+  // version and other fields stay, so the held field still reaches the
+  // conflict prompt. A save that never lands leaves the pin alone.
+  const builtQuoteRef = useRef<{ quote: string | null; occurrence: number } | null>(null);
+  const pinBuiltQuoteOnceSaved = () => {
+    const built = builtQuoteRef.current;
+    if (!built) return;
+    const server = serverRowRef.current;
+    if (server.quote !== built.quote || (server.occurrence ?? 1) !== built.occurrence) return;
+    builtQuoteRef.current = null;
+    if (!pinHeld()) return;
+    repin({ ...savedRef.current, quote: server.quote, occurrence: server.occurrence });
+  };
+  useEffect(() => {
+    pinBuiltQuoteOnceSaved();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [row.version]);
+
   // Quote-builder commit. The picker only opens while this card is active,
   // so the row→quote sync effect above is blocked by the open session
   // guard and the built quote (already applied to row.quote by Shell) would
@@ -1354,6 +1612,9 @@ function NoteCardInner({
   useEffect(() => {
     if (quoteBuildAppliedAt == null) return;
     const newQuote = tsvToDisplay(row.quote);
+    builtQuoteRef.current = { quote: row.quote, occurrence: row.occurrence ?? 1 };
+    // A build that matched the stored quote saved nothing: the server has it.
+    pinBuiltQuoteOnceSaved();
     setQuote(newQuote);
     // The builder saved its own occurrence; a pending translate pick is stale.
     setOccurrenceEdit(null);
@@ -1395,12 +1656,18 @@ function NoteCardInner({
   // 200ms debounce and a freshly-created note can still be blank there, so
   // building from the cached row produced spurious "AI prerequisites
   // missing." Mirror flushPending's TSV conversion so the request sees
-  // exactly what a save would persist.
-  const buildAiLive = () => ({
-    quote: quote.replace(/\n/g, "\\n"),
-    note: note.replace(/\n/g, "\\n"),
-    support_reference: supportRef,
-  });
+  // exactly what a save would persist. The occurrence follows a translate
+  // pick like the highlight does (#1556): while the pin is held behind the
+  // row, the cached row's occurrence is the server's, not the box's.
+  const buildAiLive = (): AiLiveNote => {
+    const occurrence = liveOccurrence(occurrenceEditRef.current, quote, savedRef.current.occurrence);
+    return {
+      quote: quote.replace(/\n/g, "\\n"),
+      note: note.replace(/\n/g, "\\n"),
+      support_reference: supportRef,
+      ...(occurrence === undefined ? {} : { occurrence }),
+    };
+  };
 
   const handleAiClick = () => {
     if (!onStartAi || !aiPrereqsMet || isAiPending) return;
@@ -1490,7 +1757,9 @@ function NoteCardInner({
             occurrence: savedRef.current.occurrence,
           },
         },
-        row.version,
+        // #1540: the version the baseline belongs to, so a restored draft
+        // keeps the version it was typed against.
+        savedRef.current.version,
         {
           kind: "row",
           rowKind: "tn",
@@ -1508,7 +1777,10 @@ function NoteCardInner({
       // stale effect from clearing a newer pendingRef that an onChange
       // handler replaced between the render and this effect firing.
       pendingRef.current = {};
-      void drafts.clear(draftKey);
+      // Only a draft this card owns (#1549): the row's draft may hold typing
+      // from another tab, and this card goes clean whenever it follows the
+      // server. Another tab's copy of text the server now holds goes (#1551).
+      void drafts.clearOwn(draftKey, restoredDraftGenRef.current, tnPinOf(savedRef.current));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
@@ -1757,19 +2029,21 @@ function NoteCardInner({
         {hasRowDiff && (
           <Tooltip
             title={
-              savePendingVersion !== null
-                ? "can't discard while a save is in flight — wait for it to land"
-                : "discard unsaved edits — revert to the last saved version of this note"
+              conflictOpen
+                ? "can't discard while this note's save is in conflict — resolve it from the sync bar"
+                : savePendingVersion !== null
+                  ? "can't discard while a save is in flight — wait for it to land"
+                  : "discard unsaved edits — revert to the last saved version of this note"
             }
           >
             <span>
               <IconButton
                 size="small"
                 onClick={handleUndo}
-                disabled={savePendingVersion !== null}
+                disabled={saveBlocked}
                 sx={{
                   p: 0.25,
-                  color: savePendingVersion !== null ? "action.disabled" : "warning.main",
+                  color: saveBlocked ? "action.disabled" : "warning.main",
                 }}
               >
                 <UndoIcon fontSize="inherit" />
@@ -1779,22 +2053,24 @@ function NoteCardInner({
         )}
         <Tooltip
           title={
-            savePendingVersion !== null
-              ? "saving…"
-              : hasRowDiff
-                ? "save pending edits to the server"
-                : "no pending edits"
+            conflictOpen
+              ? "this note's save is in conflict — resolve it from the sync bar"
+              : savePendingVersion !== null
+                ? "saving…"
+                : hasRowDiff
+                  ? "save pending edits to the server"
+                  : "no pending edits"
           }
         >
           <span>
             <IconButton
               size="small"
               onClick={flushPending}
-              disabled={!hasRowDiff || savePendingVersion !== null}
+              disabled={!hasRowDiff || saveBlocked}
               sx={{
                 p: 0.25,
                 color:
-                  hasRowDiff && savePendingVersion === null
+                  hasRowDiff && !saveBlocked
                     ? "primary.main"
                     : "action.disabled",
               }}

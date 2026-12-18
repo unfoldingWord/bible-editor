@@ -5,14 +5,14 @@
 // to bring it back. Shell re-reads the chapter and puts the server's row back;
 // this decides whether and where.
 //
-// tn PATCHes are left alone: a refused one is already shown as unsaved by
-// NoteCard (its baseline is pinned to the server version) and kept in its
-// draft, and putting the server's text back into the cached row would make an
-// idle card re-sync to it and clear that draft. tq/twl PATCHes do get their
-// fields put back (#1115, planRefusedRowPatchRollback below): their rows
-// compare against a pin (rowEditPin.ts) and keep their typing when the cache
-// changes under it, and a cache left holding refused text would show it as
-// saved after a remount.
+// Refused tn/tq/twl PATCHes get their fields put back too (#1115, #1542:
+// planRefusedRowPatchRollback below). Every row kind compares its fields
+// against a pin (rowEditPin.ts; NoteCard since #1540) and keeps its typing
+// when the cache changes under it, so the server's values going back into
+// the cache cannot clear a draft. A cache left holding refused text would
+// instead seed a remounted card's pin with it: the card would read as saved
+// and drop the draft although the server never took the text.
+// rowPatchRollbackApplies decides which ops qualify.
 //
 // Pure (no React, no IndexedDB) so the decision is unit-tested in
 // refusedRowRollback.test.mjs.
@@ -72,8 +72,73 @@ export function planRefusedRowPatchRollback(args: {
   if (stillQueuedForTarget || !serverRow || !cachedRow) return null;
   if (versionAtStart !== undefined && cachedRow.version !== versionAtStart) return null;
   const out: Record<string, unknown> = {};
-  for (const k of [...Object.keys(patch), "restored_from_version", "version", "updated_at"]) {
+  // The server derives a tq row's verse from its ref_raw, so a ref_raw patch
+  // puts the server's verse back too (a row moved elsewhere meanwhile).
+  const derived = "ref_raw" in patch ? ["verse"] : [];
+  for (const k of [...Object.keys(patch), ...derived, "restored_from_version", "version", "updated_at"]) {
     if (k in serverRow && cachedRow[k] !== serverRow[k]) out[k] = serverRow[k];
   }
   return Object.keys(out).length > 0 ? out : null;
+}
+
+// #1542: whether a PATCH that left the outbox without landing gets
+// planRefusedRowPatchRollback. `refused` is a chapter-lock refusal or a
+// discard; `conflict` is a 409 the outbox left in the conflict prompt (op
+// status "conflict"; an auto-healed 409 is re-armed to "pending" instead).
+//   - A tn move (a patch carrying `verse`) is left to the move rollback,
+//     which puts back its position only (#1165).
+//   - On a conflict the op still holds the edit until Resolve or a discard,
+//     so its text stays the card's unsaved typing. tn, tq and twl roll back
+//     there (tq/twl since #1545), because a remount (pin toggle, verse
+//     change) otherwise re-pins onto the refused text, reads as saved and
+//     drops the draft. When the cache was behind the server at the click, the
+//     rollback copies the server's newer version in; the card still keeps
+//     Save and Undo off until the conflict ends (Resolve lands or the op is
+//     discarded), from the op's status in the outbox, not the version
+//     (noteConflictGate.ts, #1545).
+//   - Only a patch of the row's text fields (isRowTextPatch) rolls back on a
+//     conflict. A sort_order-only patch parks in conflict after its auto-heal
+//     retries, and a twl move carries `verse`; putting the cached order or
+//     position back there would make the list look undone while Resolve
+//     still resends it.
+export const TN_TEXT_FIELDS = ["quote", "note", "support_reference", "occurrence"];
+
+// The fields each row kind edits as text: tn's note fields, and the pin keys
+// of the tq and twl rows (QuestionsTable TQ_KEYS, WordsTable TWL_KEYS).
+const ROW_TEXT_FIELDS: Record<string, readonly string[]> = {
+  tn: TN_TEXT_FIELDS,
+  tq: ["ref_raw", "question", "response"],
+  twl: ["orig_words", "tw_link", "occurrence"],
+};
+
+// A tn/tq/twl PATCH of the row's text: not a move (a patch carrying `verse`)
+// and not a reorder (sort_order only). The conflict rollback above and the
+// Save gate (noteConflictGate.ts) both use it, so a row rolled back on a
+// conflict is always gated too.
+export function isRowTextPatch(op: {
+  target: { kind: string; rowKind?: string };
+  action: string;
+  patch?: Record<string, unknown>;
+}): boolean {
+  const t = op.target;
+  if (t.kind !== "row" || op.action !== "patch") return false;
+  if (typeof op.patch?.verse === "number") return false;
+  const fields = ROW_TEXT_FIELDS[t.rowKind ?? ""];
+  return !!fields && fields.some((k) => k in (op.patch ?? {}));
+}
+
+export function rowPatchRollbackApplies(
+  op: {
+    target: { kind: string; rowKind?: string };
+    action: string;
+    patch?: Record<string, unknown>;
+    status?: string;
+  },
+  cause: "refused" | "conflict",
+): boolean {
+  const t = op.target;
+  if (t.kind !== "row" || op.action !== "patch") return false;
+  if (t.rowKind === "tn" && typeof op.patch?.verse === "number") return false;
+  if (cause === "conflict") return op.status === "conflict" && isRowTextPatch(op);
+  return true;
 }

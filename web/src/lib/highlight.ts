@@ -9,7 +9,8 @@
 //
 // Quotes may include gap markers — "&", "...", "…" — for non-contiguous
 // references. Gap markers split the quote into GROUPS; within a group
-// (words joined by whitespace or maqaf ־) the match must be exactly
+// (words joined by whitespace, maqaf ־, paseq ׀ or sof pasuq ׃ — the last
+// two are UHB text nodes, not words; #1559) the match must be exactly
 // adjacent in document order, but between groups we tolerate intervening
 // unmatched tokens. That distinction is what stops "כָּל־הַגֹּנֵב" from
 // grabbing an earlier stray "כָּל" that sits several words upstream of
@@ -62,7 +63,7 @@ function quoteGroups(quote: string): string[][] {
     .split(GAP)
     .map((segment) =>
       segment
-        .split(/[\s־]+/)
+        .split(/[\s־׀׃]+/)
         .map((w) => w.trim())
         .filter((w) => w.length > 0),
     )
@@ -890,7 +891,7 @@ function matchSourceGroupsInVerse(
     .split(/[&…]+|\.{3}|\n+/g)
     .map((segment) =>
       segment
-        .split(/[\s־]+/)
+        .split(/[\s־׀׃]+/)
         .map((w) => w.trim())
         .filter((w) => w.length > 0),
     )

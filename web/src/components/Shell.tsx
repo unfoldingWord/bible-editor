@@ -95,6 +95,7 @@ import { TimelineRail, type VerseTile, type VerseTileLane } from "./TimelineRail
 import { ScriptureColumn, type ScriptureMode } from "./ScriptureColumn";
 import type { BookViewportRestore } from "./BookView";
 import { ResourceColumn, type AlignmentTabProps, type PanelMode, type ReorderPreview, type ResourceCheckoff, type ResourceLane } from "./ResourceColumn";
+import type { LiveNoteQuote } from "./NoteCard";
 import type { AlignerLock, AlignmentPanelHandle } from "./AlignmentPanel";
 import type { PanelSlot, ReadingLineHandle } from "./SideBySideAligner";
 import { TopBar } from "./TopBar";
@@ -120,10 +121,15 @@ function textLaneShade(checkers: number[] | undefined, meUserId: number | null, 
   return shadeFromCheckers(checkers, meUserId);
 }
 import { planRefusedVerseRollback, rollbackMayApply, siblingStillDraining } from "../sync/refusedVerseRollback";
-import { planRefusedRowDeleteRollback, planRefusedRowPatchRollback } from "../sync/refusedRowRollback";
+import {
+  planRefusedRowDeleteRollback,
+  planRefusedRowPatchRollback,
+  rowPatchRollbackApplies,
+} from "../sync/refusedRowRollback";
 import { dropOwnRowDeleteClick, markOwnRowDelete, recordOwnRowDeleteClickOp } from "../sync/pendingRowDeletes";
 import { rowDeleteOutcomes } from "../sync/rowDeleteOutcomes";
 import { tnMoveRelay } from "../sync/tnMoveRelay";
+import { rowPatchRelay } from "../sync/rowPatchRelay";
 import { enqueueOwnTnMove } from "../sync/refusedTnMoves";
 import {
   alignmentDraftKey,
@@ -1244,7 +1250,7 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
   // or a discard means no 200 will follow, so the row stayed hidden although
   // the server still has it. Re-read the chapter on screen and put the
   // server's row back (planRefusedRowDeleteRollback decides). Refused PATCHes
-  // are left alone: see refusedRowRollback.ts.
+  // have their own rollback (rollBackRefusedRowPatch below).
   // Read only after the awaited GET, so it is written after commit (#1117).
   const restoreRowRef = useRef(restoreRow);
   useLayoutEffect(() => {
@@ -1332,14 +1338,19 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
     },
     [fetchRollbackChapter, applyLocalRowPatch],
   );
-  // #1115: a refused or discarded tq/twl PATCH left its text in the cache as
+  // #1115: a refused or discarded row PATCH left its text in the cache as
   // if saved. Put the server's values back; the row keeps the typing on screen
   // as unsaved (its pin, rowEditPin.ts), and a remount no longer shows the
-  // refused text as saved. tn is excluded (refusedRowRollback.ts).
+  // refused text as saved. tn joined in #1542, including a PATCH left in the
+  // conflict prompt, and tq/twl conflicts in #1545 (rowPatchRollbackApplies
+  // decides).
   const rollBackRefusedRowPatch = useCallback(
-    async (op: Pick<OutboxOp, "id" | "target" | "action" | "patch">) => {
+    async (
+      op: Pick<OutboxOp, "id" | "target" | "action" | "patch" | "status">,
+      cause: "refused" | "conflict" = "refused",
+    ) => {
       const t = op.target;
-      if (t.kind !== "row" || t.rowKind === "tn" || op.action !== "patch") return;
+      if (t.kind !== "row" || !rowPatchRollbackApplies(op, cause)) return;
       const rowKind = t.rowKind;
       try {
         const key = outboxTargetKey(t);
@@ -1355,7 +1366,7 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
         if (!cur || cur.book !== t.book) return;
         const chapterNo = cur.chapter;
         const versionAtStart = (
-          cur[rowKind] as ReadonlyArray<TqRow | TwlRow>
+          cur[rowKind] as ReadonlyArray<TnRow | TqRow | TwlRow>
         ).find((r) => r.id === t.id)?.version;
         const server = await fetchRollbackChapter(t.book, chapterNo);
         const stillQueuedForTarget = await patchQueued();
@@ -1370,7 +1381,7 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
         }
         const now = dataRef.current;
         if (!now || now.book !== t.book || now.chapter !== chapterNo) return;
-        const find = (rows: ReadonlyArray<TqRow | TwlRow>) =>
+        const find = (rows: ReadonlyArray<TnRow | TqRow | TwlRow>) =>
           rows.find((r) => r.id === t.id) as unknown as Record<string, unknown> | undefined;
         const plan = planRefusedRowPatchRollback({
           patch: op.patch,
@@ -1380,7 +1391,7 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
           // Skip if the row moved during the re-read (a newer save landed).
           versionAtStart: versionAtStart ?? null,
         });
-        if (plan) applyLocalRowPatch(rowKind, t.id, plan as Partial<TqRow & TwlRow>);
+        if (plan) applyLocalRowPatch(rowKind, t.id, plan as Partial<TnRow & TqRow & TwlRow>);
       } catch {
         // Best-effort: the next chapter refetch catches up.
       }
@@ -1423,6 +1434,10 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
             "error",
           );
         }
+        // #1542, #1545: a tn/tq/twl text PATCH left in the conflict prompt
+        // keeps its edit in the op; the cache goes back to the server's text
+        // so a remounted card does not re-pin onto the refused text.
+        if (result.kind === "conflict") void rollBackRefusedRowPatch(op, "conflict");
       }),
     [pushPipelineToast, reloadLocks, rollBackRefusedVerse, rollBackRefusedRowDelete, rollBackRefusedTnMove, rollBackRefusedRowPatch],
   );
@@ -1476,6 +1491,35 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
         );
       }),
     [pushPipelineToast, reloadLocks, rollBackRefusedTnMove],
+  );
+  // #1545 item 4: a row PATCH refused, left in the conflict prompt, or
+  // discarded in another tab (the drain is shared across tabs, its
+  // announcements are not) gets the same cache rollback here, since this tab
+  // may have applied its text. The rollback re-reads the server and changes
+  // only a cache that differs from it. The tab that queued a refused op also
+  // gets the toast and lock reload. Local outcomes are handled above.
+  useEffect(
+    () =>
+      rowPatchRelay.on((o) => {
+        // A failed op stays parked in the outbox; locally it gets no rollback
+        // either (only NoteCard settles its Save).
+        if (o.kind === "failed") return;
+        if (o.kind === "conflict") {
+          void rollBackRefusedRowPatch(o.op, "conflict");
+          return;
+        }
+        void rollBackRefusedRowPatch(o.op);
+        if (o.kind !== "locked") return;
+        reloadLocks();
+        if (!o.own) return;
+        pushPipelineToast(
+          !("verse" in o.op.patch) && !("sort_order" in o.op.patch)
+            ? "Not saved — the AI run for this chapter is mid-flight. Your edit is kept as unsaved; save it again after the run finishes."
+            : "Edit dropped — the AI run for this chapter is mid-flight. Try again after it finishes.",
+          "error",
+        );
+      }),
+    [pushPipelineToast, reloadLocks, rollBackRefusedRowPatch],
   );
   // #1071: say "kept" only when a crash draft or an open panel actually holds
   // the refused drags. Two queued saves of one verse refused together get
@@ -2363,6 +2407,17 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const lexiconMap = useMemo(() => lexiconMapRaw, [lexiconKey]);
 
+  // #1545 item 5: the active note card's quote box, when the cached row does
+  // not hold it (NoteCard onLiveQuote). Display only: read by the highlight
+  // memo below and nothing that saves, enqueues, rolls back or builds a patch.
+  const [liveNoteQuote, setLiveNoteQuote] = useState<({ id: string } & LiveNoteQuote) | null>(null);
+  const onNoteLiveQuote = useCallback((id: string, live: LiveNoteQuote | null) => {
+    setLiveNoteQuote((cur) => {
+      if (!live) return cur?.id === id ? null : cur;
+      if (cur && cur.id === id && cur.quote === live.quote && cur.occurrence === live.occurrence) return cur;
+      return { id, ...live };
+    });
+  }, []);
   // When a tn note OR a twl word row is "active", treat its quote as the
   // highlight source. Notes and words are mutually exclusive; clicking one
   // clears the other. Words use `orig_words` (Hebrew source words) which the
@@ -2386,9 +2441,11 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
       const r = data.tn.find((row) => row.id === activeNoteId);
       if (!r) return empty;
       const covered = noteCoveredVerses(r);
+      // #1545 item 5: the card's box when the cache does not hold it.
+      const live = liveNoteQuote?.id === activeNoteId ? liveNoteQuote : null;
       return {
-        activeQuote: r.quote ?? null,
-        activeOccurrence: r.occurrence ?? null,
+        activeQuote: live ? live.quote : (r.quote ?? null),
+        activeOccurrence: live && live.occurrence !== undefined ? live.occurrence : (r.occurrence ?? null),
         activeQuotePartialGroups: covered.length > 1,
         activeQuoteCoveredVersesRaw: covered,
         // The note's own verse: its occurrence counts there (#957).
@@ -2406,7 +2463,7 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
       };
     }
     return empty;
-  }, [activeNoteId, activeWordId, data]);
+  }, [activeNoteId, activeWordId, data, liveNoteQuote]);
   // ScriptureColumn compares activeNoteCoveredVerses by identity (#896): gate on
   // the joined verse list so a data change that doesn't move the active note/word
   // keeps the same array reference instead of forcing a full re-render.
@@ -4266,8 +4323,14 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
     // #1092: tie the op to the draft generation it saves, so its 200 cannot
     // clear typing that arrives while it is in flight.
     const draftGeneration = drafts.rowSaveGeneration(draftRowKey(kind, row.book, row.id));
+    // #1545 item 4: this tab's op, so a refusal drained by another tab is
+    // explained here. Marked before it is queued: another tab can drain it
+    // before the put resolves here.
+    const opId = enqueueOpts.opId ?? crypto.randomUUID();
+    rowPatchRelay.markOwn(opId);
     return outbox.enqueueRow(kind, row.id, expectedVersion ?? row.version, patch as Record<string, unknown>, {
       ...enqueueOpts,
+      opId,
       book: row.book,
       baseline,
       draftGeneration,
@@ -5209,6 +5272,7 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
           onNoteChange={(id, patch) => {
             applyLocalRowPatch("tn", id, patch);
           }}
+          onNoteLiveQuote={onNoteLiveQuote}
           onNoteSave={(id, patch, opts) => {
             const row = data.tn.find((r) => r.id === id);
             if (row) enqueueRow("tn", row, patch, opts);
@@ -5226,11 +5290,14 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
             // not be flushed at all), which is what produced the bogus "AI
             // prerequisites missing." id/version/book/verse stay from the
             // cached row so the outbox If-Match and toast targeting hold.
+            // The occurrence only picks the English context sent to the AI
+            // (#1556); onSuccess below never saves it.
             const aiRow: TnRow = {
               ...row,
               quote: live.quote,
               note: live.note,
               support_reference: live.support_reference,
+              occurrence: live.occurrence !== undefined ? live.occurrence : row.occurrence,
             };
             const built = buildTnQuickRequest(aiRow, data);
             if (!built.ok) {
@@ -5272,7 +5339,12 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
                 applyLocalRowPatch("tn", r.id, patch);
                 // #1092: record the draft this save carries (usually none),
                 // so its 200 keeps typing that arrives while it is in flight.
+                // #1545 item 4: this tab's op, so a lock refusal drained by
+                // another tab still gets its toast here.
+                const aiOpId = crypto.randomUUID();
+                rowPatchRelay.markOwn(aiOpId);
                 void outbox.enqueueRow("tn", r.id, r.version, patch, {
+                  opId: aiOpId,
                   book: r.book,
                   draftGeneration: drafts.rowSaveGeneration(draftRowKey("tn", r.book, r.id)),
                 });
