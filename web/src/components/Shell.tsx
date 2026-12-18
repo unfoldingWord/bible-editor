@@ -4272,6 +4272,30 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
       }`
     : undefined;
 
+  // The Book locks button and dialog, shared by the no-data render below
+  // (so a lock admin who hits a locked book that isn't loaded can still reach
+  // Unlock and load, #1564) and the main render. `openBook` differs: the main
+  // render goes through the dirty gate, which can't run in the no-data branch.
+  const bookLocksButton = (
+    <Tooltip title="Book locks">
+      <IconButton size="small" onClick={() => setBookLocksDialogOpen(true)} aria-label="book locks">
+        <LockIcon fontSize="small" />
+      </IconButton>
+    </Tooltip>
+  );
+  const bookLocksDialog = (openBook: (b: string) => void) => (
+    <BookLocksDialog
+      open={bookLocksDialogOpen}
+      onClose={() => setBookLocksDialogOpen(false)}
+      onChanged={bookLocks.refresh}
+      books={bookLocks.books}
+      notLoaded={bookLocks.notLoaded}
+      canManageLocks={bookLocks.canManageLocks}
+      refresh={bookLocks.refresh}
+      onOpenBook={openBook}
+    />
+  );
+
   // Initial load (or retry from scratch) — no data to show yet. Render the
   // TopBar anyway (it fetches its own book list, and includes SyncStatusBar)
   // so a bad deep link / 404 chapter still leaves the user a way to navigate
@@ -4299,7 +4323,10 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
           onLogout={onLogout}
           notificationsMenu={notificationsMenu}
           syncWarnings={syncWarnings}
+          bookLocksButton={bookLocksButton}
+          onOpenBookLocks={() => setBookLocksDialogOpen(true)}
         />
+        {bookLocksDialog((b) => onNavigate?.(b, 1, 1))}
         <Box sx={{ p: 4, display: "flex", alignItems: "center", gap: 2 }}>
           {status === "error" ? (
             <Alert severity="error">failed to load {book} {chapter}: {error}</Alert>
@@ -4936,32 +4963,13 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
             }
           />
         }
-        bookLocksButton={
-          <Tooltip title="Book locks">
-            <IconButton
-              size="small"
-              onClick={() => setBookLocksDialogOpen(true)}
-              aria-label="book locks"
-            >
-              <LockIcon fontSize="small" />
-            </IconButton>
-          </Tooltip>
-        }
+        bookLocksButton={bookLocksButton}
         onOpenBookLocks={() => setBookLocksDialogOpen(true)}
         railCollapsed={railCollapsed}
         onToggleRail={toggleRail}
         onLogout={onLogout}
       />
-      <BookLocksDialog
-        open={bookLocksDialogOpen}
-        onClose={() => setBookLocksDialogOpen(false)}
-        onChanged={bookLocks.refresh}
-        books={bookLocks.books}
-        notLoaded={bookLocks.notLoaded}
-        canManageLocks={bookLocks.canManageLocks}
-        refresh={bookLocks.refresh}
-        onOpenBook={(b) => runWithDirtyGate(() => onNavigate?.(b, 1, 1))}
-      />
+      {bookLocksDialog((b) => runWithDirtyGate(() => onNavigate?.(b, 1, 1)))}
       {currentBookLock?.locked && (
         <Alert
           severity="warning"

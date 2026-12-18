@@ -40,7 +40,7 @@ import {
   type Resource,
 } from "../sync/api";
 import { BOOKS, bookName } from "../lib/bookNames";
-import { classifyLockRow, loadErrorText, unlockAndLoad } from "../lib/bookLockLoad";
+import { classifyLockRow, isBookLockedBody, loadErrorText, unlockAndLoad } from "../lib/bookLockLoad";
 
 interface Props {
   open: boolean;
@@ -82,7 +82,13 @@ function lockErrorText(e: unknown, code: string): string {
 }
 
 // Steps of the "Unlock and load" dialog (#1564).
-type LoadStep = "confirm" | "unlocking" | "loading" | "done" | "unlockFailed" | "loadFailed";
+// "relocked": the load 423'd because someone locked the book again between
+// the unlock and the load, so it is locked, not "unlocked but not loaded".
+type LoadStep = "confirm" | "unlocking" | "loading" | "done" | "unlockFailed" | "loadFailed" | "relocked";
+
+function loadFailStep(e: unknown): LoadStep {
+  return e instanceof ApiError && e.status === 423 && isBookLockedBody(e.body) ? "relocked" : "loadFailed";
+}
 
 export function BookLocksDialog({
   open,
@@ -195,7 +201,7 @@ export function BookLocksDialog({
       setLoadStep("unlockFailed");
     } else {
       setLoadError(loadErrorText(outcome.error));
-      setLoadStep("loadFailed");
+      setLoadStep(loadFailStep(outcome.error));
     }
     refresh();
     onChanged?.();
@@ -210,7 +216,7 @@ export function BookLocksDialog({
       setLoadStep("done");
     } catch (e) {
       setLoadError(loadErrorText(e));
-      setLoadStep("loadFailed");
+      setLoadStep(loadFailStep(e));
     }
     refresh();
     onChanged?.();
@@ -610,6 +616,11 @@ export function BookLocksDialog({
               Couldn't unlock {loadBook ? bookName(loadBook) : ""}, so nothing changed. {loadError}
             </Alert>
           )}
+          {loadStep === "relocked" && loadBook && (
+            <Alert severity="error">
+              {bookName(loadBook)} wasn't loaded. {loadError}
+            </Alert>
+          )}
           {loadStep === "loadFailed" && loadBook && (
             <Alert severity="warning">
               {bookName(loadBook)} is now unlocked but not loaded: {loadError}
@@ -627,7 +638,7 @@ export function BookLocksDialog({
               </Button>
             </>
           )}
-          {(loadStep === "unlockFailed" || loadStep === "loadFailed") && (
+          {(loadStep === "unlockFailed" || loadStep === "loadFailed" || loadStep === "relocked") && (
             <Button onClick={closeLoadDialog}>Close</Button>
           )}
           {loadStep === "loadFailed" && (

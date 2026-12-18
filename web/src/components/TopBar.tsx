@@ -18,6 +18,7 @@ import {
   FormControlLabel,
   Switch,
 } from "@mui/material";
+import CloseIcon from "@mui/icons-material/Close";
 import FormatSizeIcon from "@mui/icons-material/FormatSize";
 import RemoveIcon from "@mui/icons-material/Remove";
 import AddIcon from "@mui/icons-material/Add";
@@ -330,6 +331,19 @@ export function TopBar({
     } catch (e) {
       const locked = lockedImportMessage(bookName(code), e);
       if (locked) {
+        // This tab's book list is fetched once, so the book may have been
+        // loaded since (from Book locks, or by someone else) and only locked
+        // afterwards. A loaded locked book opens read-only, so check before
+        // telling anyone it isn't loaded.
+        const fresh = await api.getBooks().catch(() => null);
+        if (fresh) {
+          setBooks(fresh.books);
+          setCanManageLocks(fresh.canManageLocks);
+          if (fresh.books.some((b) => b.book === code)) {
+            onNavigate(code, targetChapter, verse);
+            return;
+          }
+        }
         setImportLocked(true);
         setImportError(locked);
       } else {
@@ -823,17 +837,24 @@ export function TopBar({
           severity={importLocked ? "info" : "error"}
           onClose={() => setImportError(null)}
           action={
+            // `action` replaces the close button `onClose` would add, so
+            // keep one next to the Book locks link.
             importLocked && canManageLocks && onOpenBookLocks ? (
-              <Button
-                color="inherit"
-                size="small"
-                onClick={() => {
-                  setImportError(null);
-                  onOpenBookLocks();
-                }}
-              >
-                Book locks
-              </Button>
+              <>
+                <Button
+                  color="inherit"
+                  size="small"
+                  onClick={() => {
+                    setImportError(null);
+                    onOpenBookLocks();
+                  }}
+                >
+                  Book locks
+                </Button>
+                <IconButton size="small" color="inherit" aria-label="close" onClick={() => setImportError(null)}>
+                  <CloseIcon fontSize="small" />
+                </IconButton>
+              </>
             ) : undefined
           }
         >
