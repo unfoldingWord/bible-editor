@@ -1646,7 +1646,10 @@ const VerseCell = memo(function VerseCell({
   const showTextCheck = textCheckTitle != null && !readOnly;
 
   return (
-    <Box sx={{ lineHeight: 1.6 }}>
+    // dir on the cell, not only on the Hebrew span: the span is inline, so
+    // without it the cell's lines stay left-to-right and the Hebrew renders
+    // left-justified with the verse number on the wrong side.
+    <Box dir={rtl ? "rtl" : undefined} sx={{ lineHeight: 1.6 }}>
       <Typography
         component="span"
         variant="caption"
