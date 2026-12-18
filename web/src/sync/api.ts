@@ -1903,6 +1903,8 @@ export interface NoteReviewChapterSummary {
   tags?: Record<string, { total: number; pending: number }>;
   /** Notes the AI only flagged, not rewritten (all, and still pending). Absent on older servers. */
   flagged?: { total: number; pending: number };
+  /** Of each AI tag's notes, those the AI only flagged (all, and still pending). Absent on older servers. */
+  tagsFlagged?: Record<string, { total: number; pending: number }>;
 }
 
 export interface NoteReviewImportResult {

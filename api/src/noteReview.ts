@@ -188,6 +188,8 @@ noteReview.get("/:book", requireAuth, async (c) => {
   type Count = { total: number; pending: number };
   const tagsByChapter = new Map<number, Record<string, Count>>();
   const flaggedByChapter = new Map<number, Count>();
+  // Of each tag's notes, those the AI only flagged (the rest it rewrote).
+  const tagsFlaggedByChapter = new Map<number, Record<string, Count>>();
   const bump = (t: Count, status: string) => {
     t.total++;
     if (status === "pending") t.pending++;
@@ -200,12 +202,16 @@ noteReview.get("/:book", requireAuth, async (c) => {
       const f = flaggedByChapter.get(r.chapter) ?? { total: 0, pending: 0 };
       bump(f, r.status);
       flaggedByChapter.set(r.chapter, f);
+      const tf = tagsFlaggedByChapter.get(r.chapter) ?? {};
+      for (const tag of splitTags(r.ai_tags)) bump((tf[tag] ??= { total: 0, pending: 0 }), r.status);
+      tagsFlaggedByChapter.set(r.chapter, tf);
     }
   }
   const chapters = (chapterRs.results ?? []).map((ch) => ({
     ...ch,
     tags: tagsByChapter.get(ch.chapter) ?? {},
     flagged: flaggedByChapter.get(ch.chapter) ?? { total: 0, pending: 0 },
+    tagsFlagged: tagsFlaggedByChapter.get(ch.chapter) ?? {},
   }));
 
   let items: ReturnType<typeof toItem>[] = [];

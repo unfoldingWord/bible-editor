@@ -358,21 +358,50 @@ export type FilterMode = "pending" | "all";
 // The tag filter's value for "notes the AI did not rewrite but flagged for a
 // person to check" (not a tag the AI writes).
 export const NOT_REWRITTEN_FILTER = "__not-rewritten__";
+// ... and for "only the notes the AI rewrote" (hides the not rewritten ones).
+export const REWRITTEN_FILTER = "__rewritten__";
 
-// With a tag picked, only notes carrying that AI tag show; with
-// NOT_REWRITTEN_FILTER, only notes the AI only flagged.
+export type RewriteKind = "any" | "rewritten" | "not-rewritten";
+
+// The tag filter's value for one AI tag, optionally narrowed to the notes the
+// AI rewrote or only flagged ("human review, not rewritten").
+export function tagFilterValue(tag: string, kind: RewriteKind = "any"): string {
+  return kind === "any" ? tag : `${tag}::${kind}`;
+}
+
+// Read a tag filter value back: which tag (null for any) and which notes.
+export function parseTagFilter(value: string | null): { tag: string | null; kind: RewriteKind } {
+  if (value == null) return { tag: null, kind: "any" };
+  if (value === NOT_REWRITTEN_FILTER) return { tag: null, kind: "not-rewritten" };
+  if (value === REWRITTEN_FILTER) return { tag: null, kind: "rewritten" };
+  for (const kind of ["rewritten", "not-rewritten"] as const) {
+    if (value.endsWith(`::${kind}`)) return { tag: value.slice(0, -kind.length - 2), kind };
+  }
+  return { tag: value, kind: "any" };
+}
+
+// The filter in words, for the empty-list message ("notes tagged "x" the AI rewrote").
+export function tagFilterLabel(value: string | null): string {
+  const { tag, kind } = parseTagFilter(value);
+  const which = kind === "rewritten" ? " the AI rewrote" : kind === "not-rewritten" ? " the AI flagged but did not rewrite" : "";
+  return tag == null ? `notes${which}` : `notes tagged "${tag}"${which}`;
+}
+
+// With a tag picked, only notes carrying that AI tag show; NOT_REWRITTEN_FILTER
+// keeps only notes the AI only flagged, REWRITTEN_FILTER only the others, and
+// a tag can be narrowed the same way (tagFilterValue).
 export function visibleItems<T extends ReviewItemLike>(
   items: T[],
   filter: FilterMode,
   touched: ReadonlySet<string>,
-  tag: string | null = null,
+  tagFilter: string | null = null,
 ): T[] {
-  const tagged =
-    tag == null
-      ? items
-      : tag === NOT_REWRITTEN_FILTER
-        ? items.filter((i) => isFlaggedOnly(i))
-        : items.filter((i) => splitTags(i.ai_tags).includes(tag));
+  const { tag, kind } = parseTagFilter(tagFilter);
+  const tagged = items.filter(
+    (i) =>
+      (tag == null || splitTags(i.ai_tags).includes(tag)) &&
+      (kind === "any" || (kind === "not-rewritten") === isFlaggedOnly(i)),
+  );
   if (filter === "all") return tagged;
   return tagged.filter((i) => touched.has(i.id) || i.status === "pending");
 }
