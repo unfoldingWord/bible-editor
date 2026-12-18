@@ -7,6 +7,8 @@ import { useState } from "react";
 import { Tooltip, type TooltipProps } from "@mui/material";
 import { chooseLexPlacement, lexAnchorRect, type LexPlacement } from "../lib/lexPlacement";
 
+const OPPOSITE: Record<LexPlacement, LexPlacement> = { bottom: "top", top: "bottom", left: "right", right: "left" };
+
 function regionOf(word: HTMLElement): HTMLElement {
   return (
     word.closest<HTMLElement>("[data-lex-region]") ??
@@ -42,8 +44,21 @@ export function lexPopperPlacement(word: HTMLElement) {
         return last;
       },
     },
-    // Flipping would put the box back over the block.
-    popperOptions: { modifiers: [{ name: "flip", enabled: false }] },
+    popperOptions: {
+      // Fixed, so a box past the bottom/right edge never makes the page
+      // scrollable: in Chrome the scrollbar that appeared narrowed the page,
+      // the word slid from under the cursor, and the box flashed (#1561).
+      strategy: "fixed" as const,
+      modifiers: [
+        // The 280px guess above is often short (long entries run ~600px). If
+        // the measured box doesn't fit, try the block's other side only: the
+        // anchor is the block's edge, so that is still outside the block.
+        { name: "flip", options: { fallbackPlacements: [OPPOSITE[placement]], padding: 8 } },
+        // Neither side fits: slide the box onto the screen, even if it then
+        // covers part of the block. On screen beats off the edge.
+        { name: "preventOverflow", options: { altAxis: true, tether: false, padding: 8 } },
+      ],
+    },
   };
 }
 
