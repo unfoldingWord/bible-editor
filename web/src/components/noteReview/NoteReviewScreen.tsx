@@ -722,6 +722,11 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
     setLockedVerse(null);
   }, [book, chapter]);
   useEffect(() => setScrollVerse(null), [current?.id]);
+  // Inline and back starts over: the panel shows the current note's verse.
+  useEffect(() => {
+    setScrollVerse(null);
+    setLockedVerse(null);
+  }, [placement]);
   const topVerse = lockedVerse ?? scrollVerse ?? current?.verse ?? null;
   const toggleVerseLock = () => setLockedVerse((v) => (v != null ? null : topVerse));
   // A history dialog belongs to one book: changing book closes it.
@@ -1197,7 +1202,7 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
             </>
           )}
           <Typography variant="caption" color="text.secondary" sx={{ marginInlineStart: "auto !important", textAlign: "end" }}>
-            J/K move · A approve · E edit · O keep original · U undo · H history · Q quote · R back to AI rewrite · X check · [ ] verse · V verse top/inline · L lock top verse
+            J/K move · A approve · E edit · O keep original · U undo · H history · Q quote · R back to AI rewrite · X check · [ ] verse · V verse top/inline{placement === "top" ? " · L lock top verse" : ""}
           </Typography>
         </Stack>
       </Box>

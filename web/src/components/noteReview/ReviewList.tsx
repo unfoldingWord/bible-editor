@@ -253,10 +253,10 @@ export function ReviewList(props: ReviewListProps) {
   }, [rows, inline]);
 
   // Top view: report the verse of the first note showing below the pinned
-  // header as the reader scrolls. Only a scroll the reader makes counts
-  // (wheel, touch, scrollbar, paging keys): a scroll the app makes (the cursor
-  // moving, a row brought into view, the header changing height) leaves the
-  // panel on the current note's verse.
+  // header as the reader scrolls. A scroll the reader starts (wheel, touch,
+  // scrollbar, paging keys) puts the panel in follow mode until the cursor
+  // next moves; a scroll the app makes for a cursor move leaves the panel on
+  // the current note's verse.
   const readerScrollAt = useRef(-Infinity);
   const cursorMovedAt = useRef(0);
   useEffect(() => {
@@ -268,8 +268,7 @@ export function ReviewList(props: ReviewListProps) {
     let frame = 0;
     const report = () => {
       frame = 0;
-      const now = performance.now();
-      if (now - readerScrollAt.current > 1000 || readerScrollAt.current < cursorMovedAt.current) return;
+      if (readerScrollAt.current < cursorMovedAt.current) return;
       const line = box.getBoundingClientRect().top + stickyHRef.current + 8;
       for (const el of box.querySelectorAll<HTMLElement>("[data-review-row]")) {
         if (el.getBoundingClientRect().bottom > line) {
@@ -311,7 +310,8 @@ export function ReviewList(props: ReviewListProps) {
   // Keep the current row in view below the pinned header (and, inline, below
   // its pinned verse) as the cursor moves. The first note of a verse brings
   // its verse into view too.
-  useEffect(() => {
+  const keepCurrentInView = useRef(() => {});
+  keepCurrentInView.current = () => {
     if (!currentId) return;
     const box = scrollRef.current;
     const el = box?.querySelector<HTMLElement>(`[data-review-row="${CSS.escape(currentId)}"]`);
@@ -324,7 +324,14 @@ export function ReviewList(props: ReviewListProps) {
       const covered = box.getBoundingClientRect().top + stickyHRef.current + head.offsetHeight - el.getBoundingClientRect().top;
       if (covered > 0) box.scrollTop -= covered + 4;
     }
-  }, [currentId, inline]);
+  };
+  useEffect(() => keepCurrentInView.current(), [currentId, inline]);
+  // The pinned header changed height (its first measurement, or a new verse in
+  // the Top panel): after a cursor move, keep the current row clear of it. Not
+  // while the reader scrolls, which would snap the list back to the cursor.
+  useEffect(() => {
+    if (readerScrollAt.current < cursorMovedAt.current) keepCurrentInView.current();
+  }, [stickyH]);
 
   // Keyboard focus must stay in the list for the shortcuts to work: when the
   // element that held it disappears (an approved circle turns disabled, the
