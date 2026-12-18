@@ -23,7 +23,7 @@ import { requireAuth, requireEditor, currentUserId } from "./auth";
 import { BOOK_NUMBERS, NT_BOOKS, dcsUrls, dcsResourceFile, fileCommitSha, fetchText } from "./dcsSources";
 import { reimportBookFromDcs, recordResourceSync, ALL_RESOURCES, type Resource } from "./bookReimport";
 import { buildBookLintReport, parseLintChapter } from "./bookLintReport";
-import { effectiveBookLock, canManageLocks, requireAutoMergeConfirmation, type BookLock } from "./bookLock";
+import { effectiveBookLock, canManageLocks, notLoadedBookLocks, requireAutoMergeConfirmation, type BookLock } from "./bookLock";
 import { isPublishedBook } from "./publishedGuard";
 import { exportBranchOverrideValid } from "./export";
 import { LockPushBody } from "./exportRequestBodies";
@@ -37,6 +37,7 @@ export const books = new Hono<{ Bindings: Env; Variables: { userId?: number; use
 // explicit override — see bookLock.ts) so the book picker can render a lock
 // badge without a second request per book, plus whether the current user can
 // change locks at all (used to show/hide the lock/unlock control).
+// `notLoaded` carries the same lock state for books that aren't loaded yet.
 books.get("/", async (c) => {
   const rs = await c.env.DB.prepare(
     `SELECT book, imported_at FROM book_imports ORDER BY book`,
@@ -73,9 +74,17 @@ books.get("/", async (c) => {
     return { ...b, locked, lockReason, lockSource };
   });
 
+  // Books with no book_imports row, with their lock state (#1564). Kept out
+  // of `books`, which every caller reads as "loaded".
+  const notLoaded = notLoadedBookLocks(
+    Object.keys(BOOK_NUMBERS),
+    new Set(booksOut.map((b) => b.book)),
+    explicit,
+  );
+
   const username = c.get("username");
   const canManage = await canManageLocks(c.env, username);
-  return c.json({ books: booksOut, canManageLocks: canManage });
+  return c.json({ books: booksOut, notLoaded, canManageLocks: canManage });
 });
 
 const LockBody = z.object({

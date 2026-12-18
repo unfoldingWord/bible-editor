@@ -4,11 +4,13 @@
 // consumers; `refresh` lets the dialog re-pull after a lock/unlock mutation.
 
 import { useCallback, useEffect, useState } from "react";
-import { api, type BookListEntry } from "../sync/api";
+import { api, type BookListEntry, type NotLoadedEntry } from "../sync/api";
 import { createRefocusThrottle } from "../sync/refocusThrottle";
 
 export interface UseBookLocksReturn {
   books: BookListEntry[];
+  // Lock state of books that aren't loaded (#1564); undefined when unknown.
+  notLoaded: NotLoadedEntry[] | undefined;
   canManageLocks: boolean;
   lockedSet: Set<string>;
   refresh: () => void;
@@ -36,8 +38,23 @@ function sameBooks(a: BookListEntry[], b: BookListEntry[]): boolean {
   );
 }
 
+function sameNotLoaded(a: NotLoadedEntry[] | undefined, b: NotLoadedEntry[] | undefined): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  return (
+    a.length === b.length &&
+    a.every(
+      (x, i) =>
+        x.book === b[i].book &&
+        x.locked === b[i].locked &&
+        x.lockReason === b[i].lockReason &&
+        x.lockSource === b[i].lockSource,
+    )
+  );
+}
+
 export function useBookLocks(authReady: boolean): UseBookLocksReturn {
   const [books, setBooks] = useState<BookListEntry[]>([]);
+  const [notLoaded, setNotLoaded] = useState<NotLoadedEntry[] | undefined>(undefined);
   const [canManageLocks, setCanManageLocks] = useState(false);
 
   // Keeps the previous array when the list is unchanged, so a refocus that
@@ -48,6 +65,7 @@ export function useBookLocks(authReady: boolean): UseBookLocksReturn {
       .then((r) => {
         refocusThrottle.markSuccess();
         setBooks((prev) => (sameBooks(prev, r.books) ? prev : r.books));
+        setNotLoaded((prev) => (sameNotLoaded(prev, r.notLoaded) ? prev : r.notLoaded));
         setCanManageLocks(r.canManageLocks);
       })
       .catch(() => {
@@ -57,6 +75,7 @@ export function useBookLocks(authReady: boolean): UseBookLocksReturn {
         // only means the UI can't pre-emptively gray out an input — not
         // that anything actually becomes unsafe to write.
         setBooks((prev) => (prev.length === 0 ? prev : []));
+        setNotLoaded(undefined);
         setCanManageLocks(false);
       });
   }, []);
@@ -101,5 +120,5 @@ export function useBookLocks(authReady: boolean): UseBookLocksReturn {
   // book is locked just because we don't know.
   const lockedSet = new Set(books.filter((b) => b.locked).map((b) => b.book));
 
-  return { books, canManageLocks, lockedSet, refresh: load };
+  return { books, notLoaded, canManageLocks, lockedSet, refresh: load };
 }

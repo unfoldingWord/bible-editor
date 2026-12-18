@@ -18,6 +18,7 @@ import {
   FormControlLabel,
   Switch,
 } from "@mui/material";
+import CloseIcon from "@mui/icons-material/Close";
 import FormatSizeIcon from "@mui/icons-material/FormatSize";
 import RemoveIcon from "@mui/icons-material/Remove";
 import AddIcon from "@mui/icons-material/Add";
@@ -35,6 +36,7 @@ import LogoutIcon from "@mui/icons-material/Logout";
 import AdminPanelSettingsIcon from "@mui/icons-material/AdminPanelSettings";
 import SettingsIcon from "@mui/icons-material/Settings";
 import { api, getRole, type BookListEntry, type BookSummary } from "../sync/api";
+import { lockedImportMessage } from "../lib/bookLockLoad";
 import { SyncStatusBar } from "./SyncStatusBar";
 import { VersionIndicator } from "./VersionIndicator";
 import { BOOKS, bookName, resolveBook } from "../lib/bookNames";
@@ -242,6 +244,9 @@ interface Props {
   exportMenu?: ReactNode;
   printPreview?: ReactNode;
   bookLocksButton?: ReactNode;
+  // Opens the Book locks dialog; offered to a lock admin when picking a
+  // locked book that isn't loaded is refused (#1564).
+  onOpenBookLocks?: () => void;
   railCollapsed?: boolean;
   onToggleRail?: () => void;
   onRequestReload?: () => void;
@@ -265,6 +270,7 @@ export function TopBar({
   exportMenu,
   printPreview,
   bookLocksButton,
+  onOpenBookLocks,
   railCollapsed,
   onToggleRail,
   onRequestReload,
@@ -276,6 +282,10 @@ export function TopBar({
   const [refError, setRefError] = useState<string | null>(null);
   const [importing, setImporting] = useState<string | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
+  // The import was refused because the book is locked (423), so the snackbar
+  // stays up longer and, for a lock admin, links to Book locks.
+  const [importLocked, setImportLocked] = useState(false);
+  const [canManageLocks, setCanManageLocks] = useState(false);
   const { mode, toggle } = useContext(ThemeModeContext);
   const barRef = useRef<HTMLDivElement>(null);
   const moreRef = useRef<HTMLButtonElement>(null);
@@ -290,7 +300,13 @@ export function TopBar({
   const [, setTick] = useState(0);
 
   useEffect(() => {
-    api.getBooks().then((r) => setBooks(r.books)).catch(() => setBooks([]));
+    api
+      .getBooks()
+      .then((r) => {
+        setBooks(r.books);
+        setCanManageLocks(r.canManageLocks);
+      })
+      .catch(() => setBooks([]));
   }, []);
 
   // The note review link shows only once an admin has imported AI rewrites
@@ -323,14 +339,34 @@ export function TopBar({
   ) => {
     setImporting(code);
     setImportError(null);
+    setImportLocked(false);
     try {
       await api.importBook(code);
       const r = await api.getBooks();
       setBooks(r.books);
       onNavigate(code, targetChapter, verse);
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      setImportError(`Couldn't import ${bookName(code)}: ${msg}`);
+      const locked = lockedImportMessage(bookName(code), e);
+      if (locked) {
+        // This tab's book list is fetched once, so the book may have been
+        // loaded since (from Book locks, or by someone else) and only locked
+        // afterwards. A loaded locked book opens read-only, so check before
+        // telling anyone it isn't loaded.
+        const fresh = await api.getBooks().catch(() => null);
+        if (fresh) {
+          setBooks(fresh.books);
+          setCanManageLocks(fresh.canManageLocks);
+          if (fresh.books.some((b) => b.book === code)) {
+            onNavigate(code, targetChapter, verse);
+            return;
+          }
+        }
+        setImportLocked(true);
+        setImportError(locked);
+      } else {
+        const msg = e instanceof Error ? e.message : String(e);
+        setImportError(`Couldn't import ${bookName(code)}: ${msg}`);
+      }
     } finally {
       setImporting(null);
     }
@@ -825,11 +861,35 @@ export function TopBar({
       </Snackbar>
       <Snackbar
         open={importError !== null}
-        autoHideDuration={6000}
+        autoHideDuration={importLocked ? 20000 : 6000}
         onClose={() => setImportError(null)}
         anchorOrigin={{ vertical: "bottom", horizontal: "center" }}
       >
-        <Alert severity="error" onClose={() => setImportError(null)}>
+        <Alert
+          severity={importLocked ? "info" : "error"}
+          onClose={() => setImportError(null)}
+          action={
+            // `action` replaces the close button `onClose` would add, so
+            // keep one next to the Book locks link.
+            importLocked && canManageLocks && onOpenBookLocks ? (
+              <>
+                <Button
+                  color="inherit"
+                  size="small"
+                  onClick={() => {
+                    setImportError(null);
+                    onOpenBookLocks();
+                  }}
+                >
+                  Book locks
+                </Button>
+                <IconButton size="small" color="inherit" aria-label="close" onClick={() => setImportError(null)}>
+                  <CloseIcon fontSize="small" />
+                </IconButton>
+              </>
+            ) : undefined
+          }
+        >
           {importError}
         </Alert>
       </Snackbar>
