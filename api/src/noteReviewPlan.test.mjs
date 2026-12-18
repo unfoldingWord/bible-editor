@@ -1,6 +1,6 @@
 // Unit tests for the note-review import planner (noteReviewPlan.ts).
 // Run from api/: node --experimental-strip-types --no-warnings src/noteReviewPlan.test.mjs
-import { planNoteReviewImport, deriveMergeBase } from "./noteReviewPlan.ts";
+import { planNoteReviewImport, deriveMergeBase, splitTags } from "./noteReviewPlan.ts";
 
 let failed = 0;
 function assert(cond, msg) {
@@ -258,6 +258,64 @@ const plan = (o) => planNoteReviewImport({ branchRows: [], baseRows: [], editorR
   const q = deriveMergeBase([{ sha: "c1", parents: [{ sha: 5 }, { sha: "base" }] }], 1);
   assert(q.error === "ambiguous", "a malformed parent next to a good one is still ambiguous");
 }
+
+// The AI's type comes with the rewrite; the type alone is not an "other column".
+{
+  const p = plan({
+    branchRows: [tsv("aaaa", "new", { SupportReference: "rc://*/ta/man/translate/figs-explicit" })],
+    baseRows: [tsv("aaaa", "orig", { SupportReference: "rc://*/ta/man/translate/figs-idiom" })],
+    editorRows: [ed("aaaa", "orig", { support_reference: "rc://*/ta/man/translate/figs-idiom" })],
+  });
+  assert(p.inserts.length === 1 && p.inserts[0].ai_support_reference === "rc://*/ta/man/translate/figs-explicit",
+    "a changed type is stored as the AI's type");
+  assert(p.counts.retyped === 1 && p.otherColumnsChanged.length === 0, "retyped counted, not an other-column change");
+}
+// Same type on the branch: ai_support_reference stays null.
+{
+  const p = plan({
+    branchRows: [tsv("aaaa", "new", { SupportReference: "x" })],
+    baseRows: [tsv("aaaa", "orig", { SupportReference: "x" })],
+    editorRows: [ed("aaaa", "orig")],
+  });
+  assert(p.inserts[0].ai_support_reference === null && p.inserts[0].ai_tags === null, "unchanged type and blank tags store null");
+}
+// Tags only: queued as flagged, never "already applied".
+{
+  const p = plan({
+    branchRows: [tsv("aaaa", "orig", { Tags: "human review" })],
+    baseRows: [tsv("aaaa", "orig")],
+    editorRows: [ed("aaaa", "orig")],
+  });
+  assert(p.inserts.length === 1 && p.counts.flagged === 1 && p.counts.alreadyApplied === 0,
+    "a tagged, unchanged note is queued as flagged");
+  assert(p.inserts[0].ai_note === "orig" && p.inserts[0].ai_tags === "human review", "flagged row carries the tags and its own text");
+}
+// Rewrite with tags keeps the tags.
+{
+  const p = plan({
+    branchRows: [tsv("aaaa", "new", { Tags: "human review; needs alternate translation" })],
+    baseRows: [tsv("aaaa", "orig")],
+    editorRows: [ed("aaaa", "orig")],
+  });
+  assert(p.inserts[0].ai_tags === "human review; needs alternate translation" && p.counts.flagged === 0, "rewrite keeps its tags");
+}
+// Text landed but the AI's type did not: still a proposal.
+{
+  const p = plan({
+    branchRows: [tsv("aaaa", "new", { SupportReference: "b" })],
+    baseRows: [tsv("aaaa", "orig", { SupportReference: "a" })],
+    editorRows: [ed("aaaa", "new", { support_reference: "a" })],
+  });
+  assert(p.inserts.length === 1 && p.counts.alreadyApplied === 0, "text in the note without the AI type is not applied");
+  const q = plan({
+    branchRows: [tsv("aaaa", "new", { SupportReference: "b" })],
+    baseRows: [tsv("aaaa", "orig", { SupportReference: "a" })],
+    editorRows: [ed("aaaa", "new", { support_reference: "b" })],
+  });
+  assert(q.inserts.length === 0 && q.counts.alreadyApplied === 1, "text and AI type both in the note: already applied");
+}
+assert(JSON.stringify(splitTags(" human review;needs alternate translation; human review ;")) ===
+  JSON.stringify(["human review", "needs alternate translation"]), "splitTags trims, drops blanks and repeats");
 
 if (failed) {
   console.error(`\n${failed} failure(s)`);
