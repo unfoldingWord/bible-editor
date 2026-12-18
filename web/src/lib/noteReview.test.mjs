@@ -500,3 +500,13 @@ test("a type-only AI change on a note edited later keeps the edited text", () =>
   assert.ok(!canKeep(landed));
   assert.equal(effectiveStatus(landed), "approved");
 });
+
+test("the Not rewritten filter keeps only notes the AI only flagged", async () => {
+  const { NOT_REWRITTEN_FILTER } = await import("./noteReview.ts");
+  const rows = [
+    item({ id: "a", ai_note: "old text", ai_tags: "human review" }),
+    item({ id: "b", ai_tags: "human review" }),
+    item({ id: "c", ai_note: "old text", ai_support_reference: "rc://x", ai_tags: "issue changed" }),
+  ];
+  assert.deepEqual(visibleItems(rows, "all", new Set(), NOT_REWRITTEN_FILTER).map((r) => r.id), ["a"]);
+});

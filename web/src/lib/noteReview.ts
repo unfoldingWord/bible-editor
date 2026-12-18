@@ -355,14 +355,24 @@ export type FilterMode = "pending" | "all";
 // changes, so the cursor does not jump. A row whose database status is still
 // pending stays too, even when its note already equals the rewrite (saved but
 // not recorded): it still needs its decision recorded.
-// With a tag picked, only notes carrying that AI tag show.
+// The tag filter's value for "notes the AI did not rewrite but flagged for a
+// person to check" (not a tag the AI writes).
+export const NOT_REWRITTEN_FILTER = "__not-rewritten__";
+
+// With a tag picked, only notes carrying that AI tag show; with
+// NOT_REWRITTEN_FILTER, only notes the AI only flagged.
 export function visibleItems<T extends ReviewItemLike>(
   items: T[],
   filter: FilterMode,
   touched: ReadonlySet<string>,
   tag: string | null = null,
 ): T[] {
-  const tagged = tag == null ? items : items.filter((i) => splitTags(i.ai_tags).includes(tag));
+  const tagged =
+    tag == null
+      ? items
+      : tag === NOT_REWRITTEN_FILTER
+        ? items.filter((i) => isFlaggedOnly(i))
+        : items.filter((i) => splitTags(i.ai_tags).includes(tag));
   if (filter === "all") return tagged;
   return tagged.filter((i) => touched.has(i.id) || i.status === "pending");
 }

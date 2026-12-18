@@ -1898,6 +1898,8 @@ export interface NoteReviewChapterSummary {
   pending: number;
   /** Notes carrying each AI tag (all, and still pending). Absent on older servers. */
   tags?: Record<string, { total: number; pending: number }>;
+  /** Notes the AI only flagged, not rewritten (all, and still pending). Absent on older servers. */
+  flagged?: { total: number; pending: number };
 }
 
 export interface NoteReviewImportResult {

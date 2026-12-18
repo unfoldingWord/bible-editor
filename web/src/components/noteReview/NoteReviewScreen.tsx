@@ -63,6 +63,7 @@ import {
   shortSupportRef,
   splitTags,
   isFlaggedOnly,
+  NOT_REWRITTEN_FILTER,
   shouldSkipPatch,
   visibleItems,
   workingText,
@@ -814,9 +815,22 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
     }
     return [...m.entries()].sort((a, b) => a[0].localeCompare(b[0]));
   }, [chapters]);
+  // Notes the AI did not rewrite but flagged for a person to check.
+  const bookFlagged = useMemo(
+    () =>
+      chapters.reduce(
+        (a, ch) => ({ total: a.total + (ch.flagged?.total ?? 0), pending: a.pending + (ch.flagged?.pending ?? 0) }),
+        { total: 0, pending: 0 },
+      ),
+    [chapters],
+  );
   // A chapter's counts for the picker: the tag's when one is picked.
   const chapterCounts = (c: NoteReviewChapterSummary) =>
-    tagFilter == null ? c : (c.tags?.[tagFilter] ?? { total: 0, pending: 0 });
+    tagFilter == null
+      ? c
+      : tagFilter === NOT_REWRITTEN_FILTER
+        ? (c.flagged ?? { total: 0, pending: 0 })
+        : (c.tags?.[tagFilter] ?? { total: 0, pending: 0 });
 
   const topLine = (
     <Stack direction="row" alignItems="center" spacing={1.5} sx={{ px: 2, py: 1, flexWrap: "wrap", rowGap: 1, borderBottom: "1px solid", borderColor: "divider" }}>
@@ -880,7 +894,7 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
           </ToggleButton>
         </ToggleButtonGroup>
       </Stack>
-      {bookTags.length > 0 && (
+      {(bookTags.length > 0 || bookFlagged.total > 0) && (
         <Select
           size="small"
           value={tagFilter ?? ""}
@@ -892,6 +906,9 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
           sx={{ minWidth: 170 }}
         >
           <MenuItem value="">Any AI tag</MenuItem>
+          {bookFlagged.total > 0 && (
+            <MenuItem value={NOT_REWRITTEN_FILTER}>Not rewritten, flagged for review ({bookFlagged.pending} pending)</MenuItem>
+          )}
           {bookTags.map(([tag, n]) => (
             <MenuItem key={tag} value={tag}>
               {tag} ({n.pending} pending)
@@ -1074,7 +1091,9 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
     body = (
       <Stack alignItems="center" justifyContent="center" spacing={1} sx={{ flex: 1, textAlign: "center", px: 2 }} data-review-empty="">
         <Typography variant="h6" sx={{ fontSize: "1.125rem" }}>
-          {`No ${filter === "pending" ? "pending " : ""}notes tagged "${tagFilter}" in chapter ${chapter}`}
+          {tagFilter === NOT_REWRITTEN_FILTER
+            ? `No ${filter === "pending" ? "pending " : ""}flagged, not rewritten notes in chapter ${chapter}`
+            : `No ${filter === "pending" ? "pending " : ""}notes tagged "${tagFilter}" in chapter ${chapter}`}
         </Typography>
         <Typography variant="body2" color="text.secondary">
           The chapter list above shows which chapters have them.
