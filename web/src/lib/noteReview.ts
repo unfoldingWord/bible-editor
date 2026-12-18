@@ -60,9 +60,15 @@ export function diffSegments(
 }
 
 // The text an approve lands and the editor opens on: the reviewer's saved
-// edit if there is one, else the AI rewrite (verbatim TSV form).
-export function workingText(item: Pick<ReviewItemLike, "draft_note" | "ai_note">): string {
-  return item.draft_note ?? item.ai_note;
+// edit if there is one, else the AI rewrite (verbatim TSV form). A note the AI
+// only flagged proposes no text: its working copy is the note as it is now,
+// so approving it never puts back an older text someone has since edited.
+export function workingText(
+  item: Pick<ReviewItemLike, "draft_note" | "ai_note"> & Partial<Pick<ReviewItemLike, "base_note" | "ai_support_reference" | "current_note" | "master_note">>,
+): string {
+  if (item.draft_note != null) return item.draft_note;
+  if (item.base_note !== undefined && isFlaggedOnly(item as ReviewItemLike)) return item.current_note ?? item.master_note ?? item.ai_note;
+  return item.ai_note;
 }
 
 // Note types compare with a missing type as "".
@@ -194,10 +200,11 @@ export const ORIGINAL_FONT_STACK = '"Times New Roman","SBL Hebrew","Cardo",serif
 // only records the decision), and never for a decided row.
 export function editedSinceImport(item: ReviewItemLike): boolean {
   if (item.status !== "pending" || item.row_gone || item.current_note == null) return false;
-  // A type changed in the editor since import, which a saved edit would replace.
-  if (item.draft_note != null && item.current_support_reference !== undefined &&
+  // A type changed in the editor since import, which the type to land (a saved
+  // edit's, or the AI's) would replace.
+  if (item.current_support_reference !== undefined &&
       !sameType(item.current_support_reference, item.master_support_reference) &&
-      !sameType(item.current_support_reference, item.draft_support_reference)) return true;
+      !sameType(item.current_support_reference, workingType(item))) return true;
   if (display(item.current_note) === display(workingText(item))) return false;
   return display(item.current_note) !== display(item.master_note) || display(item.base_note) !== display(item.master_note);
 }

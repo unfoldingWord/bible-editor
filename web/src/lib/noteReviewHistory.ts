@@ -5,7 +5,7 @@
 
 import type { HistoryFieldSpec } from "../components/rowHistoryFields";
 import type { NoteReviewHistoryEntry, RowHistoryEntry } from "../sync/api";
-import { display, rightText, rightType, sameType, type ReviewItemLike } from "./noteReview.ts";
+import { display, isFlaggedOnly, rightText, rightType, sameType, type ReviewItemLike } from "./noteReview.ts";
 
 export const REVIEW_HISTORY_FIELDS: HistoryFieldSpec[] = [
   { key: "support_reference", label: "Note type", raw: true },
@@ -27,12 +27,15 @@ export function reviewHistoryVersions(item: Item, entries: NoteReviewHistoryEntr
     label,
   });
   const type0 = item.master_support_reference ?? null;
-  const out = [
-    base(1, "Original", item.master_note, type0, item.imported_at, "note before review"),
-    base(2, "AI rewrite", item.ai_note, type0, item.imported_at, "AI rewrite branch"),
-  ];
+  const out = [base(1, "Original", item.master_note, type0, item.imported_at, "note before review")];
+  // A note the AI only flagged has no rewrite to list. A rewrite carries the
+  // AI's type when it changed it.
+  if (!isFlaggedOnly(item)) {
+    out.push(base(2, "AI rewrite", item.ai_note, item.ai_support_reference ?? type0, item.imported_at, "AI rewrite branch"));
+  }
+  const first = out.length + 1;
   entries.forEach((e, i) =>
-    out.push(base(i + 3, e.action === "approved" ? "Approved" : "Saved edit", e.note, e.support_reference, e.created_at, e.username)),
+    out.push(base(i + first, e.action === "approved" ? "Approved" : "Saved edit", e.note, e.support_reference, e.created_at, e.username)),
   );
   return out;
 }

@@ -474,3 +474,18 @@ test("import summary reports flagged and retyped notes", () => {
   assert.match(lines, /2 were not rewritten but tagged/);
   assert.match(lines, /1 rewrites also change the note type/);
 });
+
+test("a flagged note edited elsewhere: approving lands the note as it is now, nothing older", () => {
+  const it = item({ ai_note: "old text", base_note: "old text", master_note: "old text", current_note: "edited later", ai_tags: "human review" });
+  assert.equal(workingText(it), "edited later");
+  assert.equal(approveDecision(it).text, "edited later");
+  assert.equal(rightText(it), "edited later");
+  assert.ok(!editedSinceImport(it));
+  assert.ok(shouldSkipPatch(it, approveDecision(it).text));
+});
+
+test("a retyped rewrite over a type changed in the editor since import is flagged", () => {
+  const it = item({ ai_support_reference: B, master_support_reference: A, current_support_reference: "rc://*/ta/man/translate/figs-other" });
+  assert.ok(editedSinceImport(it));
+  assert.ok(!editedSinceImport(item({ ai_support_reference: B, master_support_reference: A, current_support_reference: A })));
+});

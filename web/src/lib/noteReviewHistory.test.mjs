@@ -26,3 +26,14 @@ test("current version follows what the row shows", () => {
   assert.equal(currentHistoryVersion(item({ status: "kept" }), v), 1);
   assert.equal(currentHistoryVersion(item({ status: "edited", current_note: "mine", current_support_reference: "rc://u" }), v), 4);
 });
+
+test("the AI rewrite version carries the AI's type when it changed it", () => {
+  const v = reviewHistoryVersions(item({ ai_support_reference: "rc://ai" }), []);
+  assert.equal(v[1].label, "AI rewrite");
+  assert.equal(v[1].snapshot.support_reference, "rc://ai");
+});
+
+test("a note the AI only flagged lists no AI rewrite", () => {
+  const v = reviewHistoryVersions(item({ ai_note: "old", ai_tags: "human review" }), entries);
+  assert.deepEqual(v.map((e) => [e.version, e.label]), [[1, "Original"], [2, "Saved edit"], [3, "Approved"]]);
+});
