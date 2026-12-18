@@ -378,7 +378,12 @@ noteReview.post("/:book/import", requireAdmin, async (c) => {
   const markAppliedSql = c.env.DB.prepare(
     `UPDATE note_review SET status = 'approved', resolved_at = ?3, resolved_version = ?4,
             ai_note = ?5, base_note = ?6, source_branch = ?7, source_sha = ?8, base_sha = ?9,
-            ai_support_reference = ?10, ai_tags = ?11
+            ai_support_reference = ?10, ai_tags = ?11,
+            -- A type-only change found already in the note: undo must take
+            -- back only the type, so the text it restores is the note as it
+            -- is now (?13), not the copy saved at the first import.
+            replaced_note = CASE WHEN ?12 = 1 THEN ?13 ELSE replaced_note END,
+            replaced_support_reference = CASE WHEN ?12 = 1 THEN master_support_reference ELSE replaced_support_reference END
       WHERE book = ?1 AND id = ?2 AND status = 'pending' AND draft_note IS NULL`,
   );
   const bindCand = (s: D1PreparedStatement, r: ReviewCandidate) =>
@@ -389,7 +394,8 @@ noteReview.post("/:book/import", requireAdmin, async (c) => {
     ...plan.inserts.map((r) => bindCand(insertSql, r)),
     ...plan.updates.map((r) => bindCand(updateSql, r)),
     ...plan.deletes.flatMap((id) => [deleteSql.bind(book, id), deleteHistorySql.bind(book, id)]),
-    ...plan.markApplied.map((m) => markAppliedSql.bind(book, m.id, now, m.version, m.ai_note, m.base_note, branch, branchSha, baseSha, m.ai_support_reference, m.ai_tags)),
+    ...plan.markApplied.map((m) => markAppliedSql.bind(book, m.id, now, m.version, m.ai_note, m.base_note, branch, branchSha, baseSha, m.ai_support_reference, m.ai_tags,
+      aiTextUnchanged(m) ? 1 : 0, m.master_note)),
   ];
   for (let i = 0; i < stmts.length; i += WRITE_BATCH) {
     await c.env.DB.batch(stmts.slice(i, i + WRITE_BATCH));
