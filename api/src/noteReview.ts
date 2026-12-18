@@ -110,6 +110,10 @@ async function loadItem(env: Env, book: string, id: string) {
   return r ? toItem(r) : null;
 }
 
+// The AI only tagged this note: text and type unchanged on the branch.
+const isFlaggedOnly = (r: { ai_note: string; base_note: string; ai_support_reference: string | null }) =>
+  r.ai_support_reference == null && normalizeNoteBreaks(r.ai_note) === normalizeNoteBreaks(r.base_note);
+
 // Note types compare with a missing type as "".
 const sameType = (a: string | null | undefined, b: string | null | undefined) => (a ?? "") === (b ?? "");
 
@@ -403,10 +407,10 @@ noteReview.post("/:book/:id/draft", requireEditor, async (c) => {
   const { note, rev } = parsed.data;
 
   const review = await c.env.DB.prepare(
-    `SELECT status, ai_note, ai_support_reference FROM note_review WHERE book = ?1 AND id = ?2`,
+    `SELECT status, ai_note, base_note, ai_support_reference FROM note_review WHERE book = ?1 AND id = ?2`,
   )
     .bind(book, id)
-    .first<{ status: string; ai_note: string; ai_support_reference: string | null }>();
+    .first<{ status: string; ai_note: string; base_note: string; ai_support_reference: string | null }>();
   if (!review) return c.json({ error: "not_found" }, 404);
   if (review.status !== "pending") {
     return c.json({ error: "decision_conflict", item: await loadItem(c.env, book, id) }, 409);
@@ -415,19 +419,21 @@ noteReview.post("/:book/:id/draft", requireEditor, async (c) => {
     return c.json({ error: "validation_failed", reason: "blank_note" }, 400);
   }
   const live = await c.env.DB.prepare(
-    `SELECT support_reference FROM tn_rows WHERE book = ?1 AND id = ?2 AND deleted_at IS NULL AND trashed_at IS NULL`,
+    `SELECT note, support_reference FROM tn_rows WHERE book = ?1 AND id = ?2 AND deleted_at IS NULL AND trashed_at IS NULL`,
   )
     .bind(book, id)
-    .first<{ support_reference: string | null }>();
+    .first<{ note: string | null; support_reference: string | null }>();
   if (!live) return c.json({ error: "row_gone" }, 404);
 
   // The AI rewrite with the type it proposes (the AI's type, else the note's
   // own type as it is now) is no draft at all.
+  // A note the AI only flagged proposes the note as it is now.
   const aiType = review.ai_support_reference ?? live.support_reference;
+  const proposed = isFlaggedOnly(review) ? (live.note ?? "") : review.ai_note;
   const type = parsed.data.support_reference === undefined ? aiType : parsed.data.support_reference;
   const clear =
     note === null ||
-    (normalizeNoteBreaks(note) === normalizeNoteBreaks(review.ai_note) && sameType(type, aiType));
+    (normalizeNoteBreaks(note) === normalizeNoteBreaks(proposed) && sameType(type, aiType));
   const userId = currentUserId(c);
   const now = Math.floor(Date.now() / 1000);
   // The history row lands only if this request's UPDATE did (changes() is the
@@ -521,7 +527,7 @@ noteReview.post("/:book/:id/resolve", requireEditor, async (c) => {
   const review = await c.env.DB.prepare(
     `SELECT status, ai_note, master_note, draft_note, landed_note, replaced_note,
             master_support_reference, landed_support_reference, replaced_support_reference,
-            ai_support_reference
+            ai_support_reference, base_note
        FROM note_review WHERE book = ?1 AND id = ?2`,
   )
     .bind(book, id)
@@ -536,6 +542,7 @@ noteReview.post("/:book/:id/resolve", requireEditor, async (c) => {
       landed_support_reference: string | null;
       replaced_support_reference: string | null;
       ai_support_reference: string | null;
+      base_note: string;
     }>();
   if (!review) return c.json({ error: "not_found" }, 404);
   const tn = await c.env.DB.prepare(
@@ -667,8 +674,7 @@ noteReview.post("/:book/:id/resolve", requireEditor, async (c) => {
     // does not hold the kept note.
     // A note the AI only tagged proposes no change, so its text being in the
     // note says nothing.
-    const aiChanges =
-      normalizeNoteBreaks(review.ai_note) !== normalizeNoteBreaks(review.master_note) || review.ai_support_reference != null;
+    const aiChanges = !isFlaggedOnly(review);
     const aiLanded =
       landedNow === normalizeNoteBreaks(review.ai_note) &&
       (review.ai_support_reference == null || sameType(tn.support_reference, review.ai_support_reference));
@@ -750,10 +756,18 @@ noteReview.post("/:book/:id/resolve", requireEditor, async (c) => {
   // The type is an edit only when it differs from the type the note had
   // before the approve (someone may have changed it in the editor since import).
   const typeSame = sameType(landedType, replacedType);
+  // A note the AI only flagged: approving it unchanged (the text it replaced,
+  // whatever that was) is keeping it.
+  const keptAsIs =
+    (landed === normalizeNoteBreaks(review.master_note) ||
+      (isFlaggedOnly(review) && replacedNote != null && landed === normalizeNoteBreaks(replacedNote))) &&
+    typeSame;
   const recorded =
-    landed === normalizeNoteBreaks(review.master_note) && typeSame
+    keptAsIs
       ? "kept"
-      : landed === normalizeNoteBreaks(review.ai_note) && sameType(landedType, review.ai_support_reference ?? replacedType)
+      : !isFlaggedOnly(review) &&
+          landed === normalizeNoteBreaks(review.ai_note) &&
+          sameType(landedType, review.ai_support_reference ?? replacedType)
         ? "approved"
         : "edited";
   const [res] = await c.env.DB.batch([

@@ -314,6 +314,18 @@ const plan = (o) => planNoteReviewImport({ branchRows: [], baseRows: [], editorR
   });
   assert(q.inserts.length === 0 && q.counts.alreadyApplied === 1, "text and AI type both in the note: already applied");
 }
+// Tags only, but someone edited the note after the AI's copy: still queued
+// (flagged), and the edit is counted so the screen can show it.
+{
+  const p = plan({
+    branchRows: [tsv("aaaa", "orig", { Tags: "human review" })],
+    baseRows: [tsv("aaaa", "orig")],
+    editorRows: [ed("aaaa", "human edit later")],
+  });
+  assert(p.inserts.length === 1 && p.counts.flagged === 1 && p.counts.changedSinceBase === 1 && p.counts.alreadyApplied === 0,
+    "flagged note edited since base: queued, counted as changed");
+  assert(p.inserts[0].master_note === "human edit later", "flagged row records the edited note as master");
+}
 assert(JSON.stringify(splitTags(" human review;needs alternate translation; human review ;")) ===
   JSON.stringify(["human review", "needs alternate translation"]), "splitTags trims, drops blanks and repeats");
 
