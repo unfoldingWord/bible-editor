@@ -54,6 +54,7 @@ import {
 } from "../sync/api";
 import { bookName } from "../lib/bookNames";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { NoteReviewImportCard } from "./noteReview/NoteReviewImportCard";
 
 const RESOURCES: Resource[] = ["ult", "ust", "tn", "tq", "twl"];
 const RESOURCE_LABELS: Record<Resource, string> = {
@@ -1154,6 +1155,7 @@ function RunTab() {
         <PushCard bookOptions={books} lockedBooks={lockedBooks} />
         <PullCard bookOptions={books} />
       </Stack>
+      <NoteReviewImportCard bookOptions={books} />
       <RecentRuns />
     </Stack>
   );

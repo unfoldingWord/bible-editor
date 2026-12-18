@@ -58,6 +58,10 @@ interface Props {
   onSelectKeys: (keys: HighlightKey[]) => void;
   onCancel: () => void;
   onCommit: () => void;
+  /** Where the picker opens relative to its anchor. Shell's note card sits in
+   *  the right column, so it opens to the left; the review screen's quote
+   *  cell sits near the left edge, so it opens below. */
+  placement?: "left-start" | "bottom-start";
 }
 
 export function QuoteBuilderPopper({
@@ -72,6 +76,7 @@ export function QuoteBuilderPopper({
   onSelectKeys,
   onCancel,
   onCommit,
+  placement = "left-start",
 }: Props) {
   // OT books read their source from UHB (Hebrew, RTL); NT books from UGNT
   // (Greek, LTR). Shell hands us whichever exists, so label and direction
@@ -100,10 +105,12 @@ export function QuoteBuilderPopper({
     <Popper
       open={open}
       anchorEl={anchorEl}
-      placement="left-start"
+      placement={placement}
       modifiers={[
         { name: "offset", options: { offset: [0, 8] } },
-        { name: "preventOverflow", options: { padding: 8 } },
+        // Opening below an anchor low on the screen would push the footer
+        // (Use selection) off the bottom; let it slide up over the anchor.
+        { name: "preventOverflow", options: { padding: 8, ...(placement === "bottom-start" && { altAxis: true, tether: false }) } },
       ]}
       sx={{ zIndex: (t) => t.zIndex.modal }}
     >

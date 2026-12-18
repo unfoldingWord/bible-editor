@@ -28,6 +28,10 @@ const AdminPanel = lazy(() =>
   import("./components/AdminPanel").then((m) => ({ default: m.AdminPanel })),
 );
 
+const NoteReviewScreen = lazy(() =>
+  import("./components/noteReview/NoteReviewScreen").then((m) => ({ default: m.NoteReviewScreen })),
+);
+
 // OBA (Obadiah) is the shortest book in the canon — one chapter, 21 verses.
 // Loads faster than ZEC on a cold cache and keeps the default landing page
 // snappy. Bookmarks / direct links still win because parseHash only falls
@@ -233,6 +237,7 @@ export function App() {
     hydratedRef.current = true;
     const me = auth.me;
     if (!me?.lastBook || me.lastChapter === null || me.lastVerse === null) return;
+    if (loc.review || loc.admin) return;
     if (!isDefaultLoc(loc)) return;
     navigate(me.lastBook, me.lastChapter, me.lastVerse);
   }, [auth, loc]);
@@ -241,11 +246,13 @@ export function App() {
   // on a different device / after a logout can land back here.
   useEffect(() => {
     if (auth.kind !== "ready") return;
+    // The review and admin screens are not places to come back to.
+    if (loc.review || loc.admin) return;
     const t = setTimeout(() => {
       void updateLastLocation(loc.book, loc.chapter, loc.verse);
     }, 1500);
     return () => clearTimeout(t);
-  }, [auth.kind, loc.book, loc.chapter, loc.verse]);
+  }, [auth.kind, loc.book, loc.chapter, loc.verse, loc.review, loc.admin]);
 
   // Must run before any of the early returns below — otherwise the hook is
   // conditionally invoked across renders (loading → ready calls one extra
@@ -492,6 +499,30 @@ export function App() {
         }
       >
         <AdminPanel onClose={backToApp} />
+      </Suspense>
+    );
+  }
+
+  // #/review/BOOK/CH is the note review screen (AI note rewrites): a separate
+  // full-page view like admin. Any signed-in user may open it; viewers see it
+  // read-only (the screen checks isViewerReadOnly itself).
+  if (loc.review) {
+    return (
+      <Suspense
+        fallback={
+          <Stack alignItems="center" justifyContent="center" sx={{ height: "100vh" }} spacing={2}>
+            <CircularProgress />
+          </Stack>
+        }
+      >
+        <NoteReviewScreen
+          book={loc.book}
+          chapter={loc.chapter}
+          onNavigate={(b, c) => {
+            location.hash = `#/review/${b}/${c}`;
+          }}
+          onExit={() => navigate(loc.book, loc.chapter, 1)}
+        />
       </Suspense>
     );
   }

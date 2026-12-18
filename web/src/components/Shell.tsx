@@ -81,7 +81,6 @@ import {
   verseScopedKey,
   sourceQuoteForTargetText,
   sourceQuoteForBridgedTarget,
-  type QuoteBuildSegment,
   type TranslatedQuote,
 } from "../lib/quoteBuilder";
 import { regroupTwlSuggestionsByXref, resolveSpanToSource } from "../lib/twlResolve";
@@ -142,6 +141,7 @@ import { onAlignerSaveRefused } from "../sync/alignmentDrafts";
 import { AiCompletionToasts } from "./AiCompletionToasts";
 import { UnsavedToasts } from "./UnsavedToasts";
 import { QuoteBuilderPopper } from "./QuoteBuilderPopper";
+import { quoteBuildSegmentsForRow } from "../lib/quoteBuildSegments";
 import { collectStrongs } from "./HebrewLine";
 
 interface AlignerTarget {
@@ -175,38 +175,6 @@ function buildAlignerSlice(sourceData: ChapterPayload, verse: number, bibleVersi
       : sourceData.verses[sourceLabel]?.[rangeStart] ?? null;
   const twlForVerse = sourceData.twl.filter((r) => r.verse >= rangeStart && r.verse <= rangeEnd);
   return { sourceLabel, targetVerse, sourceVerse, twlForVerse, rangeStart, rangeEnd };
-}
-
-// Bundle UHB(/UGNT) + ULT + UST verseObjects for every verse a quote-build
-// target covers.
-function quoteBuildSegmentsForRow(
-  row: { verse: number; ref_raw?: string | null },
-  kind: "tn" | "twl",
-  verseIndexByVersion: Record<string, Record<number, VerseDto>>,
-): QuoteBuildSegment[] {
-  const verses = kind === "tn" ? noteCoveredVerses(row) : [row.verse];
-  const grab = (bv: string, verse: number): unknown[] | null => {
-    const dto = verseIndexByVersion[bv]?.[verse];
-    const vo = (dto?.content as { verseObjects?: unknown[] } | null)?.verseObjects;
-    return Array.isArray(vo) ? vo : null;
-  };
-  return verses.map((verse) => {
-    const seg: QuoteBuildSegment = {
-      verse,
-      uhb: grab("UHB", verse) ?? grab("UGNT", verse),
-      ult: grab("ULT", verse),
-      ust: grab("UST", verse),
-    };
-    // A bridged ULT/UST row shows against this one verse's source: name it,
-    // as tCore's x-ref spells it, so the bridge's other verses stay out (#1414).
-    const src = verseIndexByVersion["UHB"]?.[verse] ?? verseIndexByVersion["UGNT"]?.[verse];
-    const bridged = ["ULT", "UST"].some((bv) => {
-      const dto = verseIndexByVersion[bv]?.[verse];
-      return !!dto && isRangeRow(dto);
-    });
-    if (src && bridged) seg.sourceRef = `${src.chapter}:${verse}`;
-    return seg;
-  });
 }
 
 // The verse an English → source lookup on the ULT is about, as tCore's x-ref
