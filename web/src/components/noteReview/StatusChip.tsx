@@ -78,3 +78,67 @@ export function ChangedChip() {
     </Tooltip>
   );
 }
+
+const KINDLE = "#E59D33";
+
+// Known AI tags get a color and a plain explanation; any other tag shows as is.
+const TAG_STYLE: Record<string, { color: string; help: string }> = {
+  "needs alternate translation": {
+    color: KINDLE,
+    help: "The AI couldn't write a good alternate translation. Add one before approving.",
+  },
+  "issue changed": {
+    color: INSPIRE,
+    help: "The AI changed what this note is about (often its type). Check that the new note still fits the quote.",
+  },
+  "human review": {
+    color: CULTIVATE,
+    help: "The AI asks a person to check this note carefully.",
+  },
+};
+
+export function TagChip({ tag }: { tag: string }) {
+  const theme = useTheme();
+  const style = TAG_STYLE[tag];
+  const color = style?.color ?? theme.palette.text.secondary;
+  return (
+    <Tooltip title={style?.help ?? "A tag the AI added to this note."}>
+      <Chip
+        size="small"
+        label={tag}
+        data-review-tag={tag}
+        sx={{
+          height: 18,
+          fontSize: "0.625rem",
+          fontWeight: 700,
+          color: "text.primary",
+          bgcolor: alpha(color, 0.18),
+          border: "1px solid",
+          borderColor: alpha(color, 0.7),
+        }}
+      />
+    </Tooltip>
+  );
+}
+
+export function FlaggedChip() {
+  const theme = useTheme();
+  return (
+    <Tooltip title="The AI did not rewrite this note, but asks a person to check it. Keep it if it is fine, or edit it.">
+      <Chip
+        size="small"
+        label="Not rewritten"
+        data-review-flagged=""
+        sx={{
+          height: 18,
+          fontSize: "0.625rem",
+          fontWeight: 700,
+          color: "text.primary",
+          bgcolor: "transparent",
+          border: "1px dashed",
+          borderColor: theme.palette.text.secondary,
+        }}
+      />
+    </Tooltip>
+  );
+}

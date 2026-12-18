@@ -16,7 +16,7 @@ import type { NoteReviewItem } from "../../sync/api";
 import { carryRapidSelection, NO_RAPID_SELECTION, type RapidSelection } from "../../lib/rapidSelection";
 import { ORIGINAL_FONT_STACK, diffSegments, display, rightText, rowCaption, type ReviewStatus, type RowState } from "../../lib/noteReview";
 import type { DiffOp } from "../../lib/wordDiff";
-import { ChangedChip, INSPIRE, StateChip } from "./StatusChip";
+import { ChangedChip, FlaggedChip, INSPIRE, StateChip, TagChip } from "./StatusChip";
 
 export interface ReviewRow {
   item: NoteReviewItem;
@@ -28,6 +28,10 @@ export interface ReviewRow {
   /** The note type before review; shown crossed out when the new type differs. */
   originalType: string;
   isCurrent: boolean;
+  /** The AI's reviewer tags on this note. */
+  tags: string[];
+  /** The AI only tagged this note: not rewritten. */
+  flagged: boolean;
   /** The note already holds the text to land but the decision was never recorded. */
   recordOnly: boolean;
   /** A reviewer saved an edit that is not approved yet. */
@@ -610,6 +614,14 @@ export function ReviewList(props: ReviewListProps) {
                     </Typography>
                   </Box>
                   {r.changed && <ChangedChip />}
+                  {(r.flagged || r.tags.length > 0) && (
+                    <Box component="span" sx={{ display: "flex", gap: 0.5, flexWrap: "wrap" }} data-review-tags={r.tags.join(";")}>
+                      {r.flagged && <FlaggedChip />}
+                      {r.tags.map((t) => (
+                        <TagChip key={t} tag={t} />
+                      ))}
+                    </Box>
+                  )}
                   <Typography component="span" sx={{ fontSize: "0.75rem", fontWeight: 600, lineHeight: 1.25 }}>
                     {r.originalType !== r.supportRef ? (
                       <>

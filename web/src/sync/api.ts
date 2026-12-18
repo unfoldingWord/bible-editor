@@ -1829,6 +1829,10 @@ export interface NoteReviewItem {
   base_note: string;
   /** Note on the AI branch (verbatim TSV cell). */
   ai_note: string;
+  /** The type the AI proposes (rc:// form), only when it changed it; null = type kept. */
+  ai_support_reference: string | null;
+  /** The AI's reviewer tags ("human review; needs alternate translation"), or null. */
+  ai_tags: string | null;
   /** The note as it stood in Bible Editor at import = master (verbatim TSV cell). */
   master_note: string;
   /** A reviewer's saved edit that is not approved yet (verbatim TSV form), or null. */
@@ -1892,6 +1896,8 @@ export interface NoteReviewChapterSummary {
   chapter: number;
   total: number;
   pending: number;
+  /** Notes carrying each AI tag (all, and still pending). Absent on older servers. */
+  tags?: Record<string, { total: number; pending: number }>;
 }
 
 export interface NoteReviewImportResult {
@@ -1912,10 +1918,12 @@ export interface NoteReviewImportResult {
     markedApplied: number;
     missingInEditor: number;
     blankOnBranch: number;
+    flagged: number;
+    retyped: number;
     addedOnBranch: number;
     removedOnBranch: number;
   };
-  /** First 50 ids whose Reference/SupportReference/Quote/Occurrence differ on the AI branch. */
+  /** First 50 ids whose Reference/Quote/Occurrence differ on the AI branch. */
   otherColumnsChanged: string[];
 }
 

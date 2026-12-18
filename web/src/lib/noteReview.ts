@@ -16,6 +16,10 @@ export interface ReviewItemLike {
   status: ReviewStatus;
   base_note: string;
   ai_note: string;
+  /** The type the AI proposes, only when it changed it (absent/null: type kept). */
+  ai_support_reference?: string | null;
+  /** The AI's reviewer tags cell, or null. */
+  ai_tags?: string | null;
   /** The note as it stood in Bible Editor at import = master (verbatim). */
   master_note: string;
   /** A reviewer's saved, not yet approved edit (verbatim), or null. */
@@ -73,10 +77,29 @@ function liveType(item: ReviewItemLike): string | null {
   return item.master_support_reference ?? null;
 }
 
-// The type that goes with workingText: the saved edit's, else the note's own
-// type as it is now (so approving never undoes a type set in the editor).
+// The type that goes with workingText: the saved edit's, else the AI's type
+// when it changed it, else the note's own type as it is now (so approving
+// never undoes a type set in the editor).
 export function workingType(item: ReviewItemLike): string | null {
-  return item.draft_note != null ? (item.draft_support_reference ?? null) : liveType(item);
+  if (item.draft_note != null) return item.draft_support_reference ?? null;
+  return item.ai_support_reference ?? liveType(item);
+}
+
+// The AI only tagged this note: its text and type are unchanged, and a person
+// is asked to check it as it is ("flagged, not rewritten").
+export function isFlaggedOnly(item: Pick<ReviewItemLike, "ai_note" | "base_note" | "ai_support_reference">): boolean {
+  return item.ai_support_reference == null && display(item.ai_note) === display(item.base_note);
+}
+
+// A Tags cell as its tags, in order, without blanks or repeats (the server's
+// splitTags).
+export function splitTags(cell: string | null | undefined): string[] {
+  const out: string[] = [];
+  for (const t of (cell ?? "").split(";")) {
+    const tag = t.trim();
+    if (tag && !out.includes(tag)) out.push(tag);
+  }
+  return out;
 }
 
 // The type shown with rightText.
@@ -154,7 +177,9 @@ export function rowCaption(item: ReviewItemLike): string {
     case "gone":
       return "This note was deleted in Bible Editor";
     default:
-      return "AI rewrite (click to edit)";
+      return isFlaggedOnly(item)
+        ? "Not rewritten: the AI flagged it for a person to check (click to edit)"
+        : "AI rewrite (click to edit)";
   }
 }
 
@@ -187,7 +212,8 @@ export function effectiveStatus(item: ReviewItemLike): ReviewStatus {
     item.current_note != null &&
     display(item.current_note) === display(workingText(item)) &&
     (item.current_support_reference === undefined || sameType(item.current_support_reference, workingType(item))) &&
-    display(item.current_note) !== display(item.master_note)
+    !isFlaggedOnly(item) &&
+    (display(item.current_note) !== display(item.master_note) || item.ai_support_reference != null)
   ) {
     return "approved";
   }
@@ -207,7 +233,7 @@ export function approveDecision(item: ReviewItemLike, typed?: string, typedType?
   const text =
     typed === undefined || typed === working || typed === display(working) ? working : typed.replace(/\r?\n/g, "\\n");
   const type = typedType === undefined ? workingType(item) : typedType;
-  const sameAsAi = display(text) === display(item.ai_note) && sameType(type, baseType(item));
+  const sameAsAi = display(text) === display(item.ai_note) && sameType(type, item.ai_support_reference ?? baseType(item));
   return { text, type, status: sameAsAi ? "approved" : "edited" };
 }
 
@@ -269,7 +295,16 @@ export function canKeep(item: ReviewItemLike): boolean {
   if (effectiveStatus(item) === "approved") return false;
   if (item.current_note != null) {
     const cur = display(item.current_note);
-    if (cur === display(item.ai_note) || (item.draft_note != null && cur === display(item.draft_note))) return false;
+    // The server refuses the same cases. A note the AI only flagged proposes
+    // no change, so its text being in the note says nothing.
+    const aiLanded =
+      !isFlaggedOnly(item) &&
+      cur === display(item.ai_note) &&
+      (item.ai_support_reference == null ||
+        item.current_support_reference === undefined ||
+        sameType(item.current_support_reference, item.ai_support_reference));
+    const draftLanded = item.draft_note != null && cur === display(item.draft_note) && cur !== display(item.master_note);
+    if (aiLanded || draftLanded) return false;
   }
   return true;
 }
@@ -299,9 +334,16 @@ export type FilterMode = "pending" | "all";
 // changes, so the cursor does not jump. A row whose database status is still
 // pending stays too, even when its note already equals the rewrite (saved but
 // not recorded): it still needs its decision recorded.
-export function visibleItems<T extends ReviewItemLike>(items: T[], filter: FilterMode, touched: ReadonlySet<string>): T[] {
-  if (filter === "all") return items;
-  return items.filter((i) => touched.has(i.id) || i.status === "pending");
+// With a tag picked, only notes carrying that AI tag show.
+export function visibleItems<T extends ReviewItemLike>(
+  items: T[],
+  filter: FilterMode,
+  touched: ReadonlySet<string>,
+  tag: string | null = null,
+): T[] {
+  const tagged = tag == null ? items : items.filter((i) => splitTags(i.ai_tags).includes(tag));
+  if (filter === "all") return tagged;
+  return tagged.filter((i) => touched.has(i.id) || i.status === "pending");
 }
 
 // The row after `from` (or the first row when from < 0) that still needs a
@@ -461,6 +503,8 @@ export interface ImportCountsLike {
   markedApplied: number;
   missingInEditor: number;
   blankOnBranch: number;
+  flagged?: number;
+  retyped?: number;
   addedOnBranch: number;
   removedOnBranch: number;
 }
@@ -478,11 +522,13 @@ export function importSummaryLines(c: ImportCountsLike): string[] {
     [c.alreadyApplied, "already match the rewrite in Bible Editor (skipped)"],
     [c.missingInEditor, "not found in Bible Editor, or deleted there (skipped)"],
     [c.blankOnBranch, "blank on the AI branch (skipped)"],
+    [c.flagged ?? 0, "were not rewritten but tagged by the AI for a person to check (queued as flagged)"],
+    [c.retyped ?? 0, "rewrites also change the note type (the new type is proposed with the text)"],
     [c.addedOnBranch, "new on the AI branch (skipped)"],
     [c.removedOnBranch, "missing from the AI branch (informational)"],
   ];
   for (const [n, what] of extra) if (n > 0) lines.push(`${n} ${what}.`);
-  lines.push(`${c.unchanged} of ${c.branchRows} branch notes were not rewritten by the AI.`);
+  lines.push(`${c.unchanged} of ${c.branchRows} branch notes were not changed or tagged by the AI.`);
   return lines;
 }
 
@@ -493,5 +539,5 @@ export function otherColumnsChangedLine(ids: string[]): string {
   if (ids.length >= OTHER_COLUMNS_CAP) {
     return `Other columns also changed on these notes (first ${OTHER_COLUMNS_CAP} shown): ${ids.join(", ")}`;
   }
-  return `The AI also changed other columns (reference, support reference, quote or occurrence) on ${ids.length} ${ids.length === 1 ? "note" : "notes"}; only the note text is reviewed: ${ids.join(", ")}`;
+  return `The AI also changed other columns (reference, quote or occurrence) on ${ids.length} ${ids.length === 1 ? "note" : "notes"}; only the note text is reviewed: ${ids.join(", ")}`;
 }

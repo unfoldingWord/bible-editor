@@ -36,6 +36,8 @@ import {
   shouldSkipPatch,
   isTransientError,
   otherColumnsChangedLine,
+  isFlaggedOnly,
+  splitTags,
 } from "./noteReview.ts";
 
 const item = (o = {}) => ({
@@ -399,4 +401,76 @@ test("reviewErrorMessage: chapter lock and missing row", () => {
   assert.match(reviewErrorMessage({ status: 409, body: { error: "chapter_locked" } }, "patch").message, /AI run is in progress/);
   assert.equal(reviewErrorMessage({ status: 409, body: { error: "chapter_locked" } }, "patch").reload, false);
   assert.equal(reviewErrorMessage({ status: 404, body: { error: "row_gone" } }, "resolve").reload, true);
+});
+
+// ── AI type, tags and flagged notes ──────────────────────────────────────
+
+const A = "rc://*/ta/man/translate/figs-idiom";
+const B = "rc://*/ta/man/translate/figs-explicit";
+
+test("the AI's type is the proposed type and approving it as is records approved", () => {
+  const it = item({ ai_support_reference: B, master_support_reference: A, current_support_reference: A });
+  assert.equal(workingType(it), B);
+  assert.equal(rightType(it), B);
+  assert.deepEqual(approveDecision(it), { text: "new text", type: B, status: "approved" });
+  // Putting the old type back is an edit.
+  assert.equal(approveDecision(it, undefined, A).status, "edited");
+});
+
+test("no AI type: the note's own type stays the proposed type", () => {
+  const it = item({ ai_support_reference: null, master_support_reference: A, current_support_reference: A });
+  assert.equal(workingType(it), A);
+  assert.equal(approveDecision(it).status, "approved");
+});
+
+test("a saved edit's type wins over the AI's type", () => {
+  const it = item({ ai_support_reference: B, draft_note: "mine", draft_support_reference: A, current_support_reference: A });
+  assert.equal(workingType(it), A);
+});
+
+test("a flagged-only note: not rewritten, keepable, never reads approved", () => {
+  const it = item({ ai_note: "old text", ai_tags: "human review" });
+  assert.ok(isFlaggedOnly(it));
+  assert.ok(canKeep(it));
+  assert.equal(effectiveStatus(it), "pending");
+  assert.match(rowCaption(it), /Not rewritten/);
+  assert.ok(!isFlaggedOnly(item()));
+  assert.ok(!isFlaggedOnly(item({ ai_note: "old text", ai_support_reference: B })));
+});
+
+test("a rewrite whose text landed without the AI type is still keepable and pending", () => {
+  const it = item({ current_note: "new text", ai_support_reference: B, current_support_reference: A, master_support_reference: A });
+  assert.ok(canKeep(it));
+  assert.equal(effectiveStatus(it), "pending");
+  const landed = item({ current_note: "new text", ai_support_reference: B, current_support_reference: B, master_support_reference: A });
+  assert.ok(!canKeep(landed));
+  assert.equal(effectiveStatus(landed), "approved");
+});
+
+test("a type-only AI change reads approved once the type landed", () => {
+  const it = item({ ai_note: "old text", ai_support_reference: B, current_support_reference: B, master_support_reference: A });
+  assert.ok(!isFlaggedOnly(it));
+  assert.equal(effectiveStatus(it), "approved");
+});
+
+test("tag filter keeps only notes carrying the tag", () => {
+  const rows = [
+    item({ id: "a", ai_tags: "human review; needs alternate translation" }),
+    item({ id: "b", ai_tags: "human review" }),
+    item({ id: "c", ai_tags: null }),
+    item({ id: "d", ai_tags: "needs alternate translation", status: "approved" }),
+  ];
+  const ids = (xs) => xs.map((x) => x.id).join(",");
+  assert.equal(ids(visibleItems(rows, "all", new Set(), "needs alternate translation")), "a,d");
+  assert.equal(ids(visibleItems(rows, "pending", new Set(), "needs alternate translation")), "a");
+  assert.equal(ids(visibleItems(rows, "all", new Set())), "a,b,c,d");
+  assert.deepEqual(splitTags(" a; b ;a;"), ["a", "b"]);
+});
+
+test("import summary reports flagged and retyped notes", () => {
+  const base = { branchRows: 10, unchanged: 5, created: 4, refreshed: 0, removed: 0, alreadyResolved: 0, hasDraft: 0,
+    alreadyApplied: 0, changedSinceBase: 0, markedApplied: 0, missingInEditor: 0, blankOnBranch: 0, addedOnBranch: 0, removedOnBranch: 0 };
+  const lines = importSummaryLines({ ...base, flagged: 2, retyped: 1 }).join(" | ");
+  assert.match(lines, /2 were not rewritten but tagged/);
+  assert.match(lines, /1 rewrites also change the note type/);
 });

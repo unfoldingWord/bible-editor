@@ -61,6 +61,8 @@ import {
   NOT_RECORDED_MESSAGE,
   reviewErrorMessage,
   shortSupportRef,
+  splitTags,
+  isFlaggedOnly,
   shouldSkipPatch,
   visibleItems,
   workingText,
@@ -109,6 +111,8 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
   // An undo that would replace someone's later change, waiting on a confirm.
   const [confirmUndo, setConfirmUndo] = useState<{ run: () => void } | null>(null);
   const [filter, setFilter] = useState<FilterMode>("pending");
+  // Show only notes carrying this AI tag ("needs alternate translation"), or all.
+  const [tagFilter, setTagFilter] = useState<string | null>(null);
   // Rows resolved during this visit: they stay listed under "Pending only" until
   // the chapter is reloaded or the filter changes, so the cursor does not jump.
   const [touched, setTouched] = useState<ReadonlySet<string>>(new Set());
@@ -216,6 +220,10 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
     setFilter(next);
     setTouched(new Set());
   };
+  const changeTagFilter = (next: string | null) => {
+    setTagFilter(next);
+    setTouched(new Set());
+  };
 
   const tnById = useMemo(() => {
     const m = new Map<string, TnRow>();
@@ -223,7 +231,7 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
     return m;
   }, [chapterData]);
 
-  const visible = useMemo(() => visibleItems(items, filter, touched), [items, filter, touched]);
+  const visible = useMemo(() => visibleItems(items, filter, touched, tagFilter), [items, filter, touched, tagFilter]);
   const current = visible.find((i) => i.id === cursorId) ?? visible[0] ?? null;
   const currentId = current?.id ?? null;
   const actionsOff = viewer || locked;
@@ -243,6 +251,8 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
           supportRef: shortSupportRef(rightType(item) ?? (item.master_support_reference === undefined ? tn?.support_reference : null)),
           originalType: shortSupportRef(item.master_support_reference ?? tn?.support_reference),
           isCurrent: item.id === currentId,
+          tags: splitTags(item.ai_tags),
+          flagged: isFlaggedOnly(item),
           // Saved but not recorded: the note already holds the text to land, the decision is missing.
           recordOnly: status === "approved" && item.status === "pending",
           draft: hasDraft(item),
@@ -271,7 +281,7 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
     setTouched((prev) => new Set(prev).add(updated.id));
     if (moveCursor) {
       const nextTouched = new Set(touched).add(updated.id);
-      const nextVisible = visibleItems(nextItems, filter, nextTouched);
+      const nextVisible = visibleItems(nextItems, filter, nextTouched, tagFilter);
       const at = nextVisible.findIndex((i) => i.id === updated.id);
       const n = nextPendingIndex(nextVisible, at);
       if (n >= 0) setCursorId(nextVisible[n].id);
@@ -684,6 +694,7 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
     let firstError: ReviewError | null = null;
     let reloadNeeded = false;
     let skippedEdited = 0;
+    let skippedFlagged = 0;
     // Bulk verbs act only on notes still waiting for a decision (database
     // status pending): a note someone already approved, edited or kept (still
     // shown while the filter keeps touched rows) is never changed by a
@@ -705,6 +716,13 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
         if (verb === "Kept" && !canKeep(item)) {
           left.push(id);
           skippedSame++;
+          continue;
+        }
+        // The AI only flagged this note for a person to check: approving its
+        // unchanged text in bulk would skip that check.
+        if (verb === "Approved" && isFlaggedOnly(item)) {
+          left.push(id);
+          skippedFlagged++;
           continue;
         }
         // Someone edited this note after the AI copied it: approving would
@@ -736,6 +754,9 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
       (todo.length === 0 ? "None of the selected notes is waiting for a decision." : bulkResultMessage(verb, done, todo.length)) +
       (skippedEdited > 0
         ? ` ${skippedEdited} ${skippedEdited === 1 ? "was" : "were"} changed in the editor since import (or edited after the AI copy); approve ${skippedEdited === 1 ? "it" : "them"} one at a time.`
+        : "") +
+      (skippedFlagged > 0
+        ? ` ${skippedFlagged} ${skippedFlagged === 1 ? "was" : "were"} flagged by the AI but not rewritten; check ${skippedFlagged === 1 ? "it" : "them"} one at a time.`
         : "") +
       (skippedSame > 0
         ? ` ${skippedSame} already ${skippedSame === 1 ? "has" : "have"} the text in the note, so there is nothing to keep.`
@@ -780,6 +801,20 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
   const chapterOptions = chapters.some((c) => c.chapter === chapter)
     ? chapters
     : [...chapters, { chapter, total: 0, pending: 0 }].sort((a, b) => a.chapter - b.chapter);
+  // Every AI tag in the book, with how many notes still pending carry it.
+  const bookTags = useMemo(() => {
+    const m = new Map<string, { total: number; pending: number }>();
+    for (const ch of chapters) {
+      for (const [tag, n] of Object.entries(ch.tags ?? {})) {
+        const t = m.get(tag) ?? { total: 0, pending: 0 };
+        m.set(tag, { total: t.total + n.total, pending: t.pending + n.pending });
+      }
+    }
+    return [...m.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  }, [chapters]);
+  // A chapter's counts for the picker: the tag's when one is picked.
+  const chapterCounts = (c: NoteReviewChapterSummary) =>
+    tagFilter == null ? c : (c.tags?.[tagFilter] ?? { total: 0, pending: 0 });
 
   const topLine = (
     <Stack direction="row" alignItems="center" spacing={1.5} sx={{ px: 2, py: 1, flexWrap: "wrap", rowGap: 1, borderBottom: "1px solid", borderColor: "divider" }}>
@@ -811,11 +846,14 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
         inputProps={{ "aria-label": "Chapter" }}
         sx={{ minWidth: 130 }}
       >
-        {chapterOptions.map((c) => (
-          <MenuItem key={c.chapter} value={c.chapter}>
-            {c.chapter} ({c.pending}/{c.total})
-          </MenuItem>
-        ))}
+        {chapterOptions.map((c) => {
+          const n = chapterCounts(c);
+          return (
+            <MenuItem key={c.chapter} value={c.chapter} sx={tagFilter != null && n.total === 0 ? { color: "text.disabled" } : undefined}>
+              {c.chapter} ({n.pending}/{n.total})
+            </MenuItem>
+          );
+        })}
       </Select>
       <Typography variant="body2" color="text.secondary" data-review-progress="">
         {totalAll > 0 ? `${totalAll - pendingAll} of ${totalAll} reviewed` : "No notes to review"}
@@ -840,6 +878,25 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
           </ToggleButton>
         </ToggleButtonGroup>
       </Stack>
+      {bookTags.length > 0 && (
+        <Select
+          size="small"
+          value={tagFilter ?? ""}
+          displayEmpty
+          disabled={editing || busy}
+          onChange={(e) => changeTagFilter(e.target.value === "" ? null : String(e.target.value))}
+          inputProps={{ "aria-label": "Show notes with this AI tag" }}
+          data-review-tag-filter={tagFilter ?? ""}
+          sx={{ minWidth: 170 }}
+        >
+          <MenuItem value="">Any AI tag</MenuItem>
+          {bookTags.map(([tag, n]) => (
+            <MenuItem key={tag} value={tag}>
+              {tag} ({n.pending} pending)
+            </MenuItem>
+          ))}
+        </Select>
+      )}
       <ToggleButtonGroup
         size="small"
         exclusive
@@ -1009,6 +1066,20 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
             ? "An admin imports rewrites from Door43 one book at a time. Pick another book above, or check back later."
             : "Pick another chapter above."}
         </Typography>
+      </Stack>
+    );
+  } else if (visible.length === 0 && tagFilter != null) {
+    body = (
+      <Stack alignItems="center" justifyContent="center" spacing={1} sx={{ flex: 1, textAlign: "center", px: 2 }} data-review-empty="">
+        <Typography variant="h6" sx={{ fontSize: "1.125rem" }}>
+          {`No ${filter === "pending" ? "pending " : ""}notes tagged "${tagFilter}" in chapter ${chapter}`}
+        </Typography>
+        <Typography variant="body2" color="text.secondary">
+          The chapter list above shows which chapters have them.
+        </Typography>
+        <Button size="small" onClick={() => changeTagFilter(null)}>
+          Show all notes
+        </Button>
       </Stack>
     );
   } else {

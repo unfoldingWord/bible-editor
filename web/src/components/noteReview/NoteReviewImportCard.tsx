@@ -22,6 +22,13 @@ export function NoteReviewImportCard({ bookOptions }: { bookOptions: string[] })
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<NoteReviewImportResult | null>(null);
 
+  // The AI branches are named tn-modernize-<BOOK>: picking a book fills that in,
+  // unless someone typed another branch name.
+  const pickBook = (next: string) => {
+    setBook(next);
+    if (branch.trim() === "" || /^tn-modernize-[A-Z0-9]+$/.test(branch.trim())) setBranch(next ? `tn-modernize-${next}` : "");
+  };
+
   const canImport = !!book && branch.trim() !== "" && !running;
 
   const doImport = () => {
@@ -47,7 +54,7 @@ export function NoteReviewImportCard({ bookOptions }: { bookOptions: string[] })
         read from the branch, never changed there.
       </Typography>
       <Stack spacing={1.5} sx={{ maxWidth: 520 }}>
-        <Select size="small" displayEmpty value={book} onChange={(e) => setBook(e.target.value)} inputProps={{ "aria-label": "Book" }}>
+        <Select size="small" displayEmpty value={book} onChange={(e) => pickBook(e.target.value)} inputProps={{ "aria-label": "Book" }}>
           <MenuItem value="">(choose a book)</MenuItem>
           {bookOptions.map((b) => (
             <MenuItem key={b} value={b}>
