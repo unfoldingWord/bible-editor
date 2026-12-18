@@ -293,6 +293,21 @@ export function TopBar({
     api.getBooks().then((r) => setBooks(r.books)).catch(() => setBooks([]));
   }, []);
 
+  // The note review link shows only once an admin has imported AI rewrites
+  // for this book, so nobody lands on an empty review screen.
+  const [hasReview, setHasReview] = useState(false);
+  useEffect(() => {
+    let live = true;
+    setHasReview(false);
+    api
+      .getNoteReviewBooks()
+      .then((r) => live && setHasReview(r.books.some((b) => b.book === book)))
+      .catch(() => live && setHasReview(false));
+    return () => {
+      live = false;
+    };
+  }, [book]);
+
   useEffect(() => {
     setSummary(null);
     api.getBookSummary(book).then(setSummary).catch(() => setSummary(null));
@@ -368,7 +383,7 @@ export function TopBar({
     ) : null,
     logos: logosSyncToggle ?? null,
     version: <VersionIndicator onRequestReload={onRequestReload} />,
-    review: (
+    review: hasReview ? (
       <Tooltip title="Review AI note rewrites">
         <IconButton
           size="small"
@@ -381,7 +396,7 @@ export function TopBar({
           <RateReviewIcon fontSize="small" />
         </IconButton>
       </Tooltip>
-    ),
+    ) : null,
     admin:
       isAdmin || bookLocksButton ? (
         <>
