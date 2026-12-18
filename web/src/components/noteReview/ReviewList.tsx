@@ -90,6 +90,10 @@ export interface ReviewListProps {
   onCloseQuote?: () => void;
   /** Flips where the verse text shows (the V key). */
   onTogglePlacement: () => void;
+  /** Top view: the verse of the note at the top of the list, as the reader scrolls. */
+  onTopVerse?: (verse: number) => void;
+  /** Top view: lock or unlock the verse shown at the top (L). */
+  onToggleVerseLock?: () => void;
   onStartEdit: () => void;
   onStopEdit: () => void;
   onSaveEdit: () => void;
@@ -212,7 +216,7 @@ export function ReviewList(props: ReviewListProps) {
   const {
     rows, currentId, selectionScope, header, editingId, editor, footer, busy, actionsOff, showChecks,
     onSelect, onEdit, onApprove, onNext, onPrev, onPrevVerse, onNextVerse, onApproveCurrent,
-    onStartEdit, onStopEdit, onSaveEdit, onSaveDraft, onRestoreAi, onKeepCurrent, onUndoCurrent, onHistoryCurrent, onHistory, renderVerseHead, onTogglePlacement, onEditQuote, quoteOpen, onCloseQuote, bulk,
+    onStartEdit, onStopEdit, onSaveEdit, onSaveDraft, onRestoreAi, onKeepCurrent, onUndoCurrent, onHistoryCurrent, onHistory, renderVerseHead, onTogglePlacement, onTopVerse, onToggleVerseLock, onEditQuote, quoteOpen, onCloseQuote, bulk,
   } = props;
   const theme = useTheme();
   const dark = theme.palette.mode === "dark";
@@ -222,6 +226,11 @@ export function ReviewList(props: ReviewListProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickyRef = useRef<HTMLDivElement>(null);
   const [stickyH, setStickyH] = useState(0);
+  // Read by the cursor-follow effect without re-running it: in Top view the
+  // header's height changes as its verse follows the scroll, and re-running
+  // would scroll back to the current note.
+  const stickyHRef = useRef(0);
+  stickyHRef.current = stickyH;
   useEffect(() => {
     const el = stickyRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
@@ -243,6 +252,62 @@ export function ReviewList(props: ReviewListProps) {
     return out;
   }, [rows, inline]);
 
+  // Top view: report the verse of the first note showing below the pinned
+  // header as the reader scrolls. Only a scroll the reader makes counts
+  // (wheel, touch, scrollbar, paging keys): a scroll the app makes (the cursor
+  // moving, a row brought into view, the header changing height) leaves the
+  // panel on the current note's verse.
+  const readerScrollAt = useRef(-Infinity);
+  const cursorMovedAt = useRef(0);
+  useEffect(() => {
+    cursorMovedAt.current = performance.now();
+  }, [currentId]);
+  useEffect(() => {
+    const box = scrollRef.current;
+    if (!box || inline || !onTopVerse) return;
+    let frame = 0;
+    const report = () => {
+      frame = 0;
+      const now = performance.now();
+      if (now - readerScrollAt.current > 1000 || readerScrollAt.current < cursorMovedAt.current) return;
+      const line = box.getBoundingClientRect().top + stickyHRef.current + 8;
+      for (const el of box.querySelectorAll<HTMLElement>("[data-review-row]")) {
+        if (el.getBoundingClientRect().bottom > line) {
+          const v = Number(el.dataset.reviewRowVerse);
+          if (v) onTopVerse(v);
+          return;
+        }
+      }
+    };
+    const onScroll = () => {
+      if (!frame) frame = requestAnimationFrame(report);
+    };
+    const reader = () => {
+      readerScrollAt.current = performance.now();
+    };
+    // The scrollbar is the box itself: a press on it (not on a row) is a drag.
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.target === box) reader();
+    };
+    const PAGING = new Set(["PageDown", "PageUp", "Home", "End"]);
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (PAGING.has(e.key)) reader();
+    };
+    box.addEventListener("scroll", onScroll, { passive: true });
+    box.addEventListener("wheel", reader, { passive: true });
+    box.addEventListener("touchmove", reader, { passive: true });
+    box.addEventListener("pointerdown", onPointerDown);
+    box.addEventListener("keydown", onKey);
+    return () => {
+      box.removeEventListener("scroll", onScroll);
+      box.removeEventListener("wheel", reader);
+      box.removeEventListener("touchmove", reader);
+      box.removeEventListener("pointerdown", onPointerDown);
+      box.removeEventListener("keydown", onKey);
+      cancelAnimationFrame(frame);
+    };
+  }, [inline, onTopVerse]);
+
   // Keep the current row in view below the pinned header (and, inline, below
   // its pinned verse) as the cursor moves. The first note of a verse brings
   // its verse into view too.
@@ -256,10 +321,10 @@ export function ReviewList(props: ReviewListProps) {
     el.scrollIntoView({ block: "nearest" });
     if (head) {
       // The pinned verse covers the top of the list: move a row hidden under it into view.
-      const covered = box.getBoundingClientRect().top + stickyH + head.offsetHeight - el.getBoundingClientRect().top;
+      const covered = box.getBoundingClientRect().top + stickyHRef.current + head.offsetHeight - el.getBoundingClientRect().top;
       if (covered > 0) box.scrollTop -= covered + 4;
     }
-  }, [currentId, stickyH, inline]);
+  }, [currentId, inline]);
 
   // Keyboard focus must stay in the list for the shortcuts to work: when the
   // element that held it disappears (an approved circle turns disabled, the
@@ -395,6 +460,9 @@ export function ReviewList(props: ReviewListProps) {
     } else if (code === "KeyV" && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
       e.preventDefault();
       if (!e.repeat) onTogglePlacement();
+    } else if (code === "KeyL" && !e.shiftKey && !e.ctrlKey && !e.metaKey && onToggleVerseLock) {
+      e.preventDefault();
+      if (!e.repeat) onToggleVerseLock();
     } else if (code === "KeyQ" && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
       e.preventDefault();
       if (!e.repeat && currentId) {
@@ -509,6 +577,7 @@ export function ReviewList(props: ReviewListProps) {
                 key={id}
                 role="listitem"
                 data-review-row={id}
+                data-review-row-verse={r.item.verse}
                 aria-current={r.isCurrent ? "true" : undefined}
                 // A click anywhere on the row makes it current. Controls keep
                 // their own click, and a click that ends a text selection selects text.

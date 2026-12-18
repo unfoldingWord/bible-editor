@@ -510,3 +510,23 @@ test("the Not rewritten filter keeps only notes the AI only flagged", async () =
   ];
   assert.deepEqual(visibleItems(rows, "all", new Set(), NOT_REWRITTEN_FILTER).map((r) => r.id), ["a"]);
 });
+
+test("rewritten and not rewritten filters, alone and per tag", async () => {
+  const { NOT_REWRITTEN_FILTER, REWRITTEN_FILTER, tagFilterValue, parseTagFilter, tagFilterLabel } = await import("./noteReview.ts");
+  const rows = [
+    item({ id: "a", ai_note: "old text", ai_tags: "human review" }), // flagged only
+    item({ id: "b", ai_tags: "human review" }), // rewritten, tagged
+    item({ id: "c", ai_note: "old text", ai_support_reference: "rc://x", ai_tags: "issue changed" }), // type only
+    item({ id: "d" }), // rewritten, no tag
+  ];
+  const ids = (f) => visibleItems(rows, "all", new Set(), f).map((r) => r.id);
+  assert.deepEqual(ids(REWRITTEN_FILTER), ["b", "c", "d"]);
+  assert.deepEqual(ids(NOT_REWRITTEN_FILTER), ["a"]);
+  assert.deepEqual(ids(tagFilterValue("human review")), ["a", "b"]);
+  assert.deepEqual(ids(tagFilterValue("human review", "rewritten")), ["b"]);
+  assert.deepEqual(ids(tagFilterValue("human review", "not-rewritten")), ["a"]);
+  assert.deepEqual(parseTagFilter(tagFilterValue("human review", "not-rewritten")), { tag: "human review", kind: "not-rewritten" });
+  assert.deepEqual(parseTagFilter(null), { tag: null, kind: "any" });
+  assert.equal(tagFilterLabel(tagFilterValue("human review", "rewritten")), 'notes tagged "human review" the AI rewrote');
+  assert.equal(tagFilterLabel(NOT_REWRITTEN_FILTER), "notes the AI flagged but did not rewrite");
+});

@@ -44,7 +44,7 @@ function Column({
         component="div"
         dir={dir ?? "auto"}
         lang={dir === "rtl" ? "he" : undefined}
-        data-review-verse={label}
+        data-review-verse={label.split(" ")[0]}
         sx={{ m: 0, fontSize: small ? "0.875rem" : "1rem", lineHeight: small ? 1.45 : 1.55, textAlign: "start", unicodeBidi: "isolate", ...(dir === "rtl" || dir === "ltr" ? { fontFamily: ORIGINAL_FONT_STACK } : {}), ...markHighlightSx(theme.palette.mode) }}
         {...(html ? { dangerouslySetInnerHTML: { __html: html } } : {})}
       >
@@ -116,6 +116,11 @@ export function VersePanel({
   const orig = pickVersionKey(keys, ["UHB", "UGNT"]);
   const text = (k: string | null) =>
     k && versesByVersion && verse != null ? verseTextFor(versesByVersion[k], verse) : "";
+  // A bridged verse (\v 6-7) says so in its label: its text covers both verses.
+  const labelFor = (k: string | null, name: string) => {
+    const row = k && versesByVersion && verse != null ? verseRowFor(versesByVersion[k], verse) : undefined;
+    return row?.verse_end != null && row.verse_end !== row.verse ? `${name} ${row.verse}–${row.verse_end}` : name;
+  };
   const marked = (k: string | null) =>
     k && quote && versesByVersion && verse != null ? markedHtml(versesByVersion, k, orig, verse, quote, occurrence) : null;
   return (
@@ -160,11 +165,11 @@ export function VersePanel({
           >
             {verse}
           </Typography>
-          <Column label="ULT" text={text(ult)} html={marked(ult)} small={inline} />
-          <Column label="UST" text={text(ust)} html={marked(ust)} small={inline} />
+          <Column label={labelFor(ult, "ULT")} text={text(ult)} html={marked(ult)} small={inline} />
+          <Column label={labelFor(ust, "UST")} text={text(ust)} html={marked(ust)} small={inline} />
           <Column
             small={inline}
-            label={orig ? orig.toUpperCase() : "Original"}
+            label={labelFor(orig, orig ? orig.toUpperCase() : "Original")}
             text={text(orig)}
             html={marked(orig)}
             dir={orig?.toUpperCase() === "UHB" ? "rtl" : "ltr"}
