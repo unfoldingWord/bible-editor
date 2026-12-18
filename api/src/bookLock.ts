@@ -48,6 +48,40 @@ export function evaluateBookLock(book: string, row: BookLockRow | null | undefin
   return null;
 }
 
+// Lock state for every book that has no book_imports row (#1564). GET
+// /api/books lists only loaded books in `books`, and three web consumers read
+// that array as "loaded", so books that aren't loaded go in this separate list.
+// Without it, the Book locks dialog had no way to tell a published (so locked)
+// book that isn't loaded from one that is simply not loaded, and nobody could
+// unlock it to let the import through. `explicit` is every book_locks row,
+// keyed by upper-case book code, so the caller issues one query for all books.
+export interface NotLoadedBookLock {
+  book: string;
+  locked: boolean;
+  lockReason: string | null;
+  lockSource: "published" | "explicit" | null;
+}
+
+export function notLoadedBookLocks(
+  allBooks: Iterable<string>,
+  loaded: ReadonlySet<string>,
+  explicit: ReadonlyMap<string, BookLockRow>,
+): NotLoadedBookLock[] {
+  const out: NotLoadedBookLock[] = [];
+  for (const raw of allBooks) {
+    const book = raw.toUpperCase();
+    if (loaded.has(book)) continue;
+    const lock = evaluateBookLock(book, explicit.get(book));
+    out.push({
+      book,
+      locked: lock !== null,
+      lockReason: lock?.reason ?? null,
+      lockSource: lock?.source ?? null,
+    });
+  }
+  return out;
+}
+
 // Shape of the confirmation-required response when an allowLocked:true export
 // against a locked/published book carries neither branchName nor an explicit
 // allowAutoMerge acknowledgement — see publishedGuard.ts's

@@ -2,7 +2,9 @@
 // (Benjamin, Rich, or Perry) toggle locks. A locked book is read-only in
 // the app and frozen out of the nightly Door43 export; published books are
 // locked automatically by the server (lockSource: "published") and can
-// still be unlocked by hand if needed.
+// still be unlocked by hand if needed. A locked book that isn't loaded yet
+// can't be loaded (the import 423s), so admins get "Unlock and load" for it
+// instead of a toggle (#1564).
 
 import { useEffect, useState } from "react";
 import {
@@ -21,6 +23,7 @@ import {
   ListItem,
   ListItemText,
   Stack,
+  CircularProgress,
   Tooltip,
   Typography,
 } from "@mui/material";
@@ -32,10 +35,12 @@ import {
   api,
   reviewBranchFor,
   type BookListEntry,
+  type NotLoadedEntry,
   type PushLockedBookResponse,
   type Resource,
 } from "../sync/api";
 import { BOOKS, bookName } from "../lib/bookNames";
+import { classifyLockRow, loadErrorText, unlockAndLoad } from "../lib/bookLockLoad";
 
 interface Props {
   open: boolean;
@@ -46,8 +51,12 @@ interface Props {
   // refetching on window focus meant every focus fired GET /api/books
   // twice. `refresh` still re-pulls after a lock/unlock mutation.
   books: BookListEntry[];
+  // Lock state of books that aren't loaded (#1564); undefined when unknown.
+  notLoaded: NotLoadedEntry[] | undefined;
   canManageLocks: boolean;
   refresh: () => void;
+  // Opens a book in the editor, offered once "Unlock and load" succeeds.
+  onOpenBook?: (book: string) => void;
 }
 
 const NOT_ADMIN_MESSAGE = "Only Benjamin, Rich, or Perry can change book locks.";
@@ -62,7 +71,29 @@ const PUSH_RESOURCES: { id: Resource; label: string }[] = [
 ];
 const ALL_PUSH_RESOURCES: Resource[] = PUSH_RESOURCES.map((r) => r.id);
 
-export function BookLocksDialog({ open, onClose, onChanged, books, canManageLocks, refresh }: Props) {
+// Plain text for a failed lock or unlock request.
+function lockErrorText(e: unknown, code: string): string {
+  if (e instanceof ApiError && e.status === 403) {
+    const body = e.body as { reason?: string } | undefined;
+    return body?.reason === "not_a_lock_admin" ? NOT_ADMIN_MESSAGE : "You don't have permission to change locks.";
+  }
+  const msg = e instanceof Error ? e.message : String(e);
+  return `Couldn't update the lock for ${code}: ${msg}`;
+}
+
+// Steps of the "Unlock and load" dialog (#1564).
+type LoadStep = "confirm" | "unlocking" | "loading" | "done" | "unlockFailed" | "loadFailed";
+
+export function BookLocksDialog({
+  open,
+  onClose,
+  onChanged,
+  books,
+  notLoaded,
+  canManageLocks,
+  refresh,
+  onOpenBook,
+}: Props) {
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -82,6 +113,13 @@ export function BookLocksDialog({ open, onClose, onChanged, books, canManageLock
   const [pushResult, setPushResult] = useState<PushLockedBookResponse | null>(null);
   const [pushError, setPushError] = useState<string | null>(null);
 
+  // "Unlock and load" for a locked book that isn't loaded. `loadBook` is the
+  // book the dialog is open for; null when closed.
+  const [loadBook, setLoadBook] = useState<string | null>(null);
+  const [loadStep, setLoadStep] = useState<LoadStep>("confirm");
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const loadBusy = loadStep === "unlocking" || loadStep === "loading";
+
   // Reset transient error state each time the dialog opens, and pick up
   // whatever lock state changed while it was closed.
   useEffect(() => {
@@ -93,6 +131,7 @@ export function BookLocksDialog({ open, onClose, onChanged, books, canManageLock
   }, [open, refresh]);
 
   const byCode = new Map(books.map((b) => [b.book, b]));
+  const loadedSet = new Set(byCode.keys());
 
   const toggle = async (code: string, locked: boolean) => {
     setPending(code);
@@ -118,16 +157,63 @@ export function BookLocksDialog({ open, onClose, onChanged, books, canManageLock
       refresh();
       onChanged?.();
     } catch (e) {
-      if (e instanceof ApiError && e.status === 403) {
-        const body = e.body as { reason?: string } | undefined;
-        setError(body?.reason === "not_a_lock_admin" ? NOT_ADMIN_MESSAGE : "You don't have permission to change locks.");
-      } else {
-        const msg = e instanceof Error ? e.message : String(e);
-        setError(`Couldn't update the lock for ${code}: ${msg}`);
-      }
+      setError(lockErrorText(e, code));
     } finally {
       setPending(null);
     }
+  };
+
+  const openLoadDialog = (code: string) => {
+    setLoadBook(code);
+    setLoadStep("confirm");
+    setLoadError(null);
+  };
+
+  const closeLoadDialog = () => {
+    setLoadBook(null);
+    setLoadStep("confirm");
+    setLoadError(null);
+  };
+
+  // Unlock, then load. A failed load leaves the book unlocked on purpose: the
+  // dialog says so and offers Retry load, and opening the book from the book
+  // picker retries too. Re-locking is a separate, deliberate admin action.
+  const doUnlockAndLoad = async () => {
+    if (!loadBook) return;
+    const code = loadBook;
+    setLoadStep("unlocking");
+    setLoadError(null);
+    const outcome = await unlockAndLoad({
+      unlock: () => api.unlockBook(code),
+      load: () => api.importBook(code),
+      onLoading: () => setLoadStep("loading"),
+    });
+    if (outcome.kind === "loaded") {
+      setLoadStep("done");
+    } else if (outcome.kind === "unlockFailed") {
+      setLoadError(lockErrorText(outcome.error, code));
+      setLoadStep("unlockFailed");
+    } else {
+      setLoadError(loadErrorText(outcome.error));
+      setLoadStep("loadFailed");
+    }
+    refresh();
+    onChanged?.();
+  };
+
+  const retryLoad = async () => {
+    if (!loadBook) return;
+    setLoadStep("loading");
+    setLoadError(null);
+    try {
+      await api.importBook(loadBook);
+      setLoadStep("done");
+    } catch (e) {
+      setLoadError(loadErrorText(e));
+      setLoadStep("loadFailed");
+    }
+    refresh();
+    onChanged?.();
   };
 
   const closePushPrompt = () => {
@@ -201,19 +287,91 @@ export function BookLocksDialog({ open, onClose, onChanged, books, canManageLock
           <List dense sx={{ maxHeight: 420, overflowY: "auto" }}>
             {BOOKS.map(({ code, name }) => {
               const entry = byCode.get(code);
-              // GET /api/books only lists IMPORTED books (see bookImport.ts),
-              // so a book with no `entry` has never been imported. The server
-              // still enforces a lock on it if it's on the published list
-              // (bookLock.ts checks isPublishedBook regardless of import
-              // status), but that published-books list is server-side only —
-              // duplicating it here would risk drifting out of sync. Rather
-              // than guess "unlocked" (false — a published-but-unimported book
-              // would show an open padlock while the server 423s it) or guess
-              // "locked" (also potentially false, for an unpublished book),
-              // render "not imported" as its own state: honest about what we
-              // don't know, and the toggle is disabled so nobody can write a
-              // redundant explicit lock row on unverified information.
-              const notImported = !entry;
+              const state = classifyLockRow(code, loadedSet, notLoaded);
+              if (state.kind === "lockedNotLoaded") {
+                // Locked and not loaded: an import would 423, so a plain toggle
+                // would only unlock half the way. Admins get Unlock and load,
+                // which unlocks and then loads, behind a confirmation.
+                const published = state.source === "published";
+                return (
+                  <ListItem
+                    key={code}
+                    secondaryAction={
+                      canManageLocks ? (
+                        <Button
+                          size="small"
+                          variant="outlined"
+                          startIcon={<LockOpenIcon fontSize="small" />}
+                          disabled={loadBook !== null}
+                          onClick={() => openLoadDialog(code)}
+                          aria-label={`unlock and load ${name}`}
+                        >
+                          Unlock and load
+                        </Button>
+                      ) : (
+                        <Tooltip title={NOT_ADMIN_MESSAGE}>
+                          <span>
+                            <IconButton edge="end" size="small" disabled aria-label={`${name} is locked`}>
+                              <LockIcon fontSize="small" />
+                            </IconButton>
+                          </span>
+                        </Tooltip>
+                      )
+                    }
+                  >
+                    <ListItemText
+                      sx={{ pr: canManageLocks ? 16 : 0 }}
+                      primary={
+                        <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+                          <Typography variant="body2" color="text.disabled">
+                            {name}
+                          </Typography>
+                          <Chip
+                            size="small"
+                            label={published ? "published, not loaded" : "locked, not loaded"}
+                            color={published ? "primary" : "default"}
+                            variant="outlined"
+                          />
+                        </Box>
+                      }
+                      secondary={state.reason ?? undefined}
+                    />
+                  </ListItem>
+                );
+              }
+              if (state.kind === "notLoaded") {
+                // Not loaded and not locked: opening it from the book picker
+                // loads it, so there is nothing to do here.
+                return (
+                  <ListItem
+                    key={code}
+                    secondaryAction={
+                      <Tooltip title="Not loaded yet. Opening it from the book picker loads it.">
+                        <span>
+                          <IconButton edge="end" size="small" disabled aria-label={`${name} is unlocked`}>
+                            <LockOpenIcon fontSize="small" />
+                          </IconButton>
+                        </span>
+                      </Tooltip>
+                    }
+                  >
+                    <ListItemText
+                      primary={
+                        <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+                          <Typography variant="body2" color="text.disabled">
+                            {name}
+                          </Typography>
+                          <Chip size="small" label="not loaded" variant="outlined" />
+                        </Box>
+                      }
+                    />
+                  </ListItem>
+                );
+              }
+              // "unknown" means the server didn't send lock state for books
+              // that aren't loaded (an older server, or the list failed). Show
+              // it as unknown rather than guess, with the toggle disabled.
+              const notImported = state.kind === "unknown";
               const locked = entry?.locked ?? false;
               const disabled = notImported || !canManageLocks || pending === code;
               const control = (
@@ -399,6 +557,101 @@ export function BookLocksDialog({ open, onClose, onChanged, books, canManageLock
           )}
           {pushState !== "idle" && pushState !== "pushing" && (
             <Button onClick={closePushPrompt}>Close</Button>
+          )}
+        </DialogActions>
+      </Dialog>
+      <Dialog
+        open={loadBook !== null}
+        // In flight, closing would only hide the dialog, not stop the requests,
+        // and the result (above all "unlocked but not loaded") would be lost.
+        onClose={loadBusy ? undefined : closeLoadDialog}
+        disableEscapeKeyDown={loadBusy}
+        maxWidth="xs"
+        fullWidth
+      >
+        <DialogTitle>Unlock and load {loadBook ? bookName(loadBook) : ""}?</DialogTitle>
+        <DialogContent>
+          {loadStep === "confirm" && loadBook && (
+            <Stack spacing={1}>
+              <Typography variant="body2">This will:</Typography>
+              <Box component="ul" sx={{ m: 0, pl: 2.5 }}>
+                <Typography component="li" variant="body2">
+                  Unlock {bookName(loadBook)}, so anyone with editor rights can edit it.
+                </Typography>
+                <Typography component="li" variant="body2">
+                  Let the nightly export write it to Door43 master again.
+                </Typography>
+                <Typography component="li" variant="body2">
+                  Load it now from Door43 master.
+                </Typography>
+              </Box>
+              <Typography variant="body2" color="text.secondary">
+                You can lock it again later from this list.
+              </Typography>
+            </Stack>
+          )}
+          {loadBusy && (
+            <Stack direction="row" spacing={1.5} alignItems="center">
+              <CircularProgress size={18} />
+              <Typography variant="body2">
+                {loadStep === "unlocking"
+                  ? "Unlocking…"
+                  : `Loading ${loadBook ? bookName(loadBook) : ""} from Door43… this can take a minute.`}
+              </Typography>
+            </Stack>
+          )}
+          {loadStep === "done" && loadBook && (
+            <Alert severity="success">
+              {bookName(loadBook)} is unlocked and loaded.
+            </Alert>
+          )}
+          {loadStep === "unlockFailed" && (
+            <Alert severity="error">
+              Couldn't unlock {loadBook ? bookName(loadBook) : ""}, so nothing changed. {loadError}
+            </Alert>
+          )}
+          {loadStep === "loadFailed" && loadBook && (
+            <Alert severity="warning">
+              {bookName(loadBook)} is now unlocked but not loaded: {loadError}
+              <br />
+              Retry load below, or open it from the book picker, which also retries the load.
+            </Alert>
+          )}
+        </DialogContent>
+        <DialogActions>
+          {loadStep === "confirm" && (
+            <>
+              <Button onClick={closeLoadDialog}>Cancel</Button>
+              <Button onClick={doUnlockAndLoad} variant="contained">
+                Unlock and load
+              </Button>
+            </>
+          )}
+          {(loadStep === "unlockFailed" || loadStep === "loadFailed") && (
+            <Button onClick={closeLoadDialog}>Close</Button>
+          )}
+          {loadStep === "loadFailed" && (
+            <Button onClick={retryLoad} variant="contained">
+              Retry load
+            </Button>
+          )}
+          {loadStep === "done" && (
+            <>
+              <Button onClick={closeLoadDialog}>Close</Button>
+              {onOpenBook && loadBook && (
+                <Button
+                  variant="contained"
+                  onClick={() => {
+                    const code = loadBook;
+                    closeLoadDialog();
+                    onClose();
+                    onOpenBook(code);
+                  }}
+                >
+                  Open {bookName(loadBook)}
+                </Button>
+              )}
+            </>
           )}
         </DialogActions>
       </Dialog>

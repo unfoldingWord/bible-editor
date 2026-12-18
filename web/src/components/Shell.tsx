@@ -4947,6 +4947,7 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
             </IconButton>
           </Tooltip>
         }
+        onOpenBookLocks={() => setBookLocksDialogOpen(true)}
         railCollapsed={railCollapsed}
         onToggleRail={toggleRail}
         onLogout={onLogout}
@@ -4956,8 +4957,10 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
         onClose={() => setBookLocksDialogOpen(false)}
         onChanged={bookLocks.refresh}
         books={bookLocks.books}
+        notLoaded={bookLocks.notLoaded}
         canManageLocks={bookLocks.canManageLocks}
         refresh={bookLocks.refresh}
+        onOpenBook={(b) => runWithDirtyGate(() => onNavigate?.(b, 1, 1))}
       />
       {currentBookLock?.locked && (
         <Alert

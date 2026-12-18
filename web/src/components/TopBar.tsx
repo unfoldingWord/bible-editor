@@ -34,6 +34,7 @@ import LogoutIcon from "@mui/icons-material/Logout";
 import AdminPanelSettingsIcon from "@mui/icons-material/AdminPanelSettings";
 import SettingsIcon from "@mui/icons-material/Settings";
 import { api, getRole, type BookListEntry, type BookSummary } from "../sync/api";
+import { lockedImportMessage } from "../lib/bookLockLoad";
 import { SyncStatusBar } from "./SyncStatusBar";
 import { VersionIndicator } from "./VersionIndicator";
 import { BOOKS, bookName, resolveBook } from "../lib/bookNames";
@@ -240,6 +241,9 @@ interface Props {
   exportMenu?: ReactNode;
   printPreview?: ReactNode;
   bookLocksButton?: ReactNode;
+  // Opens the Book locks dialog; offered to a lock admin when picking a
+  // locked book that isn't loaded is refused (#1564).
+  onOpenBookLocks?: () => void;
   railCollapsed?: boolean;
   onToggleRail?: () => void;
   onRequestReload?: () => void;
@@ -263,6 +267,7 @@ export function TopBar({
   exportMenu,
   printPreview,
   bookLocksButton,
+  onOpenBookLocks,
   railCollapsed,
   onToggleRail,
   onRequestReload,
@@ -274,6 +279,10 @@ export function TopBar({
   const [refError, setRefError] = useState<string | null>(null);
   const [importing, setImporting] = useState<string | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
+  // The import was refused because the book is locked (423), so the snackbar
+  // stays up longer and, for a lock admin, links to Book locks.
+  const [importLocked, setImportLocked] = useState(false);
+  const [canManageLocks, setCanManageLocks] = useState(false);
   const { mode, toggle } = useContext(ThemeModeContext);
   const barRef = useRef<HTMLDivElement>(null);
   const moreRef = useRef<HTMLButtonElement>(null);
@@ -288,7 +297,13 @@ export function TopBar({
   const [, setTick] = useState(0);
 
   useEffect(() => {
-    api.getBooks().then((r) => setBooks(r.books)).catch(() => setBooks([]));
+    api
+      .getBooks()
+      .then((r) => {
+        setBooks(r.books);
+        setCanManageLocks(r.canManageLocks);
+      })
+      .catch(() => setBooks([]));
   }, []);
 
   useEffect(() => {
@@ -306,14 +321,21 @@ export function TopBar({
   ) => {
     setImporting(code);
     setImportError(null);
+    setImportLocked(false);
     try {
       await api.importBook(code);
       const r = await api.getBooks();
       setBooks(r.books);
       onNavigate(code, targetChapter, verse);
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      setImportError(`Couldn't import ${bookName(code)}: ${msg}`);
+      const locked = lockedImportMessage(bookName(code), e);
+      if (locked) {
+        setImportLocked(true);
+        setImportError(locked);
+      } else {
+        const msg = e instanceof Error ? e.message : String(e);
+        setImportError(`Couldn't import ${bookName(code)}: ${msg}`);
+      }
     } finally {
       setImporting(null);
     }
@@ -793,11 +815,28 @@ export function TopBar({
       </Snackbar>
       <Snackbar
         open={importError !== null}
-        autoHideDuration={6000}
+        autoHideDuration={importLocked ? 20000 : 6000}
         onClose={() => setImportError(null)}
         anchorOrigin={{ vertical: "bottom", horizontal: "center" }}
       >
-        <Alert severity="error" onClose={() => setImportError(null)}>
+        <Alert
+          severity={importLocked ? "info" : "error"}
+          onClose={() => setImportError(null)}
+          action={
+            importLocked && canManageLocks && onOpenBookLocks ? (
+              <Button
+                color="inherit"
+                size="small"
+                onClick={() => {
+                  setImportError(null);
+                  onOpenBookLocks();
+                }}
+              >
+                Book locks
+              </Button>
+            ) : undefined
+          }
+        >
           {importError}
         </Alert>
       </Snackbar>

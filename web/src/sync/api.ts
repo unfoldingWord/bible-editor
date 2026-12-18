@@ -4,6 +4,7 @@
 
 import type { LexiconEntry } from "../hooks/lexiconStore";
 import type { JobVerseRange } from "../lib/pipelineScope";
+import type { NotLoadedEntry } from "../lib/bookLockLoad";
 
 export type RowKind = "tn" | "tq" | "twl";
 
@@ -1009,6 +1010,8 @@ export interface NoteTemplatesResponse {
   templates: Record<string, NoteTemplate[]>;
 }
 
+export type { NotLoadedEntry };
+
 export interface BookListEntry {
   book: string;
   imported_at: number;
@@ -1857,7 +1860,10 @@ export const api = {
 
   getNoteTemplates: () => request<NoteTemplatesResponse>(`/api/note-templates`),
 
-  getBooks: () => request<{ books: BookListEntry[]; canManageLocks: boolean }>(`/api/books`),
+  // `notLoaded` (#1564): lock state of books with no import yet. Optional
+  // because an older server omits it; `books` stays loaded-only.
+  getBooks: () =>
+    request<{ books: BookListEntry[]; notLoaded?: NotLoadedEntry[]; canManageLocks: boolean }>(`/api/books`),
 
   // Lock/unlock a book. Only the three lock admins can call these — the
   // server 403s with { error: "forbidden", reason: "not_a_lock_admin" }
