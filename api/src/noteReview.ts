@@ -26,6 +26,7 @@ import {
   planNoteReviewImport,
   deriveMergeBase,
   normalizeNoteBreaks,
+  splitTags,
   type CompareCommit,
   type EditorRow,
   type ExistingReview,
@@ -48,6 +49,8 @@ interface ItemRow {
   ref_raw: string;
   base_note: string;
   ai_note: string;
+  ai_support_reference: string | null;
+  ai_tags: string | null;
   master_note: string;
   draft_note: string | null;
   draft_rev: number;
@@ -75,6 +78,7 @@ interface ItemRow {
 
 const ITEM_SELECT = `
   SELECT nr.id, nr.chapter, nr.verse, nr.ref_raw, nr.base_note, nr.ai_note, nr.status,
+         nr.ai_support_reference, nr.ai_tags,
          nr.master_note, nr.draft_note, nr.draft_rev, nr.draft_at,
          du.dcs_username AS draft_by_username,
          u.dcs_username AS resolved_by_username, nr.resolved_at, nr.resolved_version,
@@ -153,12 +157,30 @@ noteReview.get("/:book", requireAuth, async (c) => {
     chapter = parsed.data;
   }
 
-  const chapters = await c.env.DB.prepare(
-    `SELECT chapter, COUNT(*) AS total, SUM(status = 'pending') AS pending
-       FROM note_review WHERE book = ?1 GROUP BY chapter ORDER BY chapter`,
-  )
-    .bind(book)
-    .all();
+  const [chapterRs, tagRs] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT chapter, COUNT(*) AS total, SUM(status = 'pending') AS pending
+         FROM note_review WHERE book = ?1 GROUP BY chapter ORDER BY chapter`,
+    )
+      .bind(book)
+      .all<{ chapter: number; total: number; pending: number }>(),
+    c.env.DB.prepare(`SELECT chapter, ai_tags, status FROM note_review WHERE book = ?1 AND ai_tags IS NOT NULL`)
+      .bind(book)
+      .all<{ chapter: number; ai_tags: string; status: string }>(),
+  ]);
+  // Per chapter, how many notes carry each AI tag (all, and still pending):
+  // the screen's tag filter shows these on the chapter picker.
+  const tagsByChapter = new Map<number, Record<string, { total: number; pending: number }>>();
+  for (const r of tagRs.results ?? []) {
+    const m = tagsByChapter.get(r.chapter) ?? {};
+    for (const tag of splitTags(r.ai_tags)) {
+      const t = (m[tag] ??= { total: 0, pending: 0 });
+      t.total++;
+      if (r.status === "pending") t.pending++;
+    }
+    tagsByChapter.set(r.chapter, m);
+  }
+  const chapters = (chapterRs.results ?? []).map((ch) => ({ ...ch, tags: tagsByChapter.get(ch.chapter) ?? {} }));
 
   let items: ReturnType<typeof toItem>[] = [];
   if (chapter !== null) {
@@ -169,7 +191,7 @@ noteReview.get("/:book", requireAuth, async (c) => {
       .all<ItemRow>();
     items = (rs.results ?? []).map(toItem);
   }
-  return c.json({ book, chapters: chapters.results ?? [], items });
+  return c.json({ book, chapters, items });
 });
 
 // ── DCS helpers ────────────────────────────────────────────────────────────
@@ -281,7 +303,7 @@ noteReview.post("/:book/import", requireAdmin, async (c) => {
 
   const [editorRs, existingRs] = await Promise.all([
     c.env.DB.prepare(
-      `SELECT id, chapter, verse, ref_raw, note, version, deleted_at, trashed_at FROM tn_rows WHERE book = ?1`,
+      `SELECT id, chapter, verse, ref_raw, note, version, deleted_at, trashed_at, support_reference FROM tn_rows WHERE book = ?1`,
     )
       .bind(book)
       .all<EditorRow>(),
@@ -301,9 +323,10 @@ noteReview.post("/:book/import", requireAdmin, async (c) => {
   const insertSql = c.env.DB.prepare(
     `INSERT INTO note_review
        (book, id, chapter, verse, ref_raw, base_note, ai_note,
-        source_branch, source_sha, base_sha, status, imported_at, master_note, master_support_reference)
+        source_branch, source_sha, base_sha, status, imported_at, master_note, master_support_reference,
+        ai_support_reference, ai_tags)
      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending', ?11, ?12,
-             (SELECT support_reference FROM tn_rows WHERE book = ?1 AND id = ?2))
+             (SELECT support_reference FROM tn_rows WHERE book = ?1 AND id = ?2), ?13, ?14)
      ON CONFLICT (book, id) DO NOTHING`,
   );
   // status = 'pending' in the WHERE so a decision recorded while this import
@@ -313,7 +336,7 @@ noteReview.post("/:book/import", requireAdmin, async (c) => {
     `UPDATE note_review
         SET chapter = ?3, verse = ?4, ref_raw = ?5, base_note = ?6, ai_note = ?7,
             source_branch = ?8, source_sha = ?9, base_sha = ?10, imported_at = ?11,
-            master_note = ?12, draft_rev = draft_rev + 1,
+            master_note = ?12, draft_rev = draft_rev + 1, ai_support_reference = ?13, ai_tags = ?14,
             master_support_reference = (SELECT support_reference FROM tn_rows WHERE book = ?1 AND id = ?2)
       WHERE book = ?1 AND id = ?2 AND status = 'pending' AND draft_note IS NULL`,
   );
@@ -328,18 +351,19 @@ noteReview.post("/:book/import", requireAdmin, async (c) => {
   // resolved_by stays NULL: the reviewer who applied it is not known here.
   const markAppliedSql = c.env.DB.prepare(
     `UPDATE note_review SET status = 'approved', resolved_at = ?3, resolved_version = ?4,
-            ai_note = ?5, base_note = ?6, source_branch = ?7, source_sha = ?8, base_sha = ?9
+            ai_note = ?5, base_note = ?6, source_branch = ?7, source_sha = ?8, base_sha = ?9,
+            ai_support_reference = ?10, ai_tags = ?11
       WHERE book = ?1 AND id = ?2 AND status = 'pending' AND draft_note IS NULL`,
   );
   const bindCand = (s: D1PreparedStatement, r: ReviewCandidate) =>
     s.bind(book, r.id, r.chapter, r.verse, r.ref_raw, r.base_note, r.ai_note,
-      branch, branchSha, baseSha, now, r.master_note);
+      branch, branchSha, baseSha, now, r.master_note, r.ai_support_reference, r.ai_tags);
 
   const stmts: D1PreparedStatement[] = [
     ...plan.inserts.map((r) => bindCand(insertSql, r)),
     ...plan.updates.map((r) => bindCand(updateSql, r)),
     ...plan.deletes.flatMap((id) => [deleteSql.bind(book, id), deleteHistorySql.bind(book, id)]),
-    ...plan.markApplied.map((m) => markAppliedSql.bind(book, m.id, now, m.version, m.ai_note, m.base_note, branch, branchSha, baseSha)),
+    ...plan.markApplied.map((m) => markAppliedSql.bind(book, m.id, now, m.version, m.ai_note, m.base_note, branch, branchSha, baseSha, m.ai_support_reference, m.ai_tags)),
   ];
   for (let i = 0; i < stmts.length; i += WRITE_BATCH) {
     await c.env.DB.batch(stmts.slice(i, i + WRITE_BATCH));
@@ -379,10 +403,10 @@ noteReview.post("/:book/:id/draft", requireEditor, async (c) => {
   const { note, rev } = parsed.data;
 
   const review = await c.env.DB.prepare(
-    `SELECT status, ai_note, master_support_reference FROM note_review WHERE book = ?1 AND id = ?2`,
+    `SELECT status, ai_note, ai_support_reference FROM note_review WHERE book = ?1 AND id = ?2`,
   )
     .bind(book, id)
-    .first<{ status: string; ai_note: string; master_support_reference: string | null }>();
+    .first<{ status: string; ai_note: string; ai_support_reference: string | null }>();
   if (!review) return c.json({ error: "not_found" }, 404);
   if (review.status !== "pending") {
     return c.json({ error: "decision_conflict", item: await loadItem(c.env, book, id) }, 409);
@@ -397,11 +421,13 @@ noteReview.post("/:book/:id/draft", requireEditor, async (c) => {
     .first<{ support_reference: string | null }>();
   if (!live) return c.json({ error: "row_gone" }, 404);
 
-  // The AI rewrite with the note's own type (as it is now) is no draft at all.
-  const type = parsed.data.support_reference === undefined ? live.support_reference : parsed.data.support_reference;
+  // The AI rewrite with the type it proposes (the AI's type, else the note's
+  // own type as it is now) is no draft at all.
+  const aiType = review.ai_support_reference ?? live.support_reference;
+  const type = parsed.data.support_reference === undefined ? aiType : parsed.data.support_reference;
   const clear =
     note === null ||
-    (normalizeNoteBreaks(note) === normalizeNoteBreaks(review.ai_note) && sameType(type, live.support_reference));
+    (normalizeNoteBreaks(note) === normalizeNoteBreaks(review.ai_note) && sameType(type, aiType));
   const userId = currentUserId(c);
   const now = Math.floor(Date.now() / 1000);
   // The history row lands only if this request's UPDATE did (changes() is the
@@ -494,7 +520,8 @@ noteReview.post("/:book/:id/resolve", requireEditor, async (c) => {
 
   const review = await c.env.DB.prepare(
     `SELECT status, ai_note, master_note, draft_note, landed_note, replaced_note,
-            master_support_reference, landed_support_reference, replaced_support_reference
+            master_support_reference, landed_support_reference, replaced_support_reference,
+            ai_support_reference
        FROM note_review WHERE book = ?1 AND id = ?2`,
   )
     .bind(book, id)
@@ -508,6 +535,7 @@ noteReview.post("/:book/:id/resolve", requireEditor, async (c) => {
       master_support_reference: string | null;
       landed_support_reference: string | null;
       replaced_support_reference: string | null;
+      ai_support_reference: string | null;
     }>();
   if (!review) return c.json({ error: "not_found" }, 404);
   const tn = await c.env.DB.prepare(
@@ -610,7 +638,7 @@ noteReview.post("/:book/:id/resolve", requireEditor, async (c) => {
       const draft =
         landed != null &&
         (normalizeNoteBreaks(landed) !== normalizeNoteBreaks(review.ai_note) ||
-          !sameType(landedType, replacedType))
+          !sameType(landedType, review.ai_support_reference ?? replacedType))
           ? landed
           : null;
       res = await c.env.DB.prepare(
@@ -637,9 +665,17 @@ noteReview.post("/:book/:id/resolve", requireEditor, async (c) => {
     // If the AI text (or the reviewer's saved draft) already landed (an
     // approve whose resolve call was lost), "kept" would describe a row that
     // does not hold the kept note.
+    // A note the AI only tagged proposes no change, so its text being in the
+    // note says nothing.
+    const aiChanges =
+      normalizeNoteBreaks(review.ai_note) !== normalizeNoteBreaks(review.master_note) || review.ai_support_reference != null;
+    const aiLanded =
+      landedNow === normalizeNoteBreaks(review.ai_note) &&
+      (review.ai_support_reference == null || sameType(tn.support_reference, review.ai_support_reference));
     if (
-      landedNow === normalizeNoteBreaks(review.ai_note) ||
-      (review.draft_note !== null && landedNow === normalizeNoteBreaks(review.draft_note))
+      (aiChanges && aiLanded) ||
+      (review.draft_note !== null && landedNow === normalizeNoteBreaks(review.draft_note) &&
+        landedNow !== normalizeNoteBreaks(review.master_note))
     ) {
       return c.json({ error: "already_applied" }, 409);
     }
@@ -699,8 +735,8 @@ noteReview.post("/:book/:id/resolve", requireEditor, async (c) => {
     return c.json({ error: "row_moved", current: { version: tn.version, note: tn.note } }, 409);
   }
   // Text and type equal to the original changed nothing: 'kept'. Otherwise
-  // "approved" iff what landed is the AI text with the original type; any
-  // other text or type is an edit.
+  // "approved" iff what landed is the AI text with the AI's type (or, when the
+  // AI kept the type, the original type); any other text or type is an edit.
   const landed = normalizeNoteBreaks(note);
   const landedType = tn.support_reference;
   // A first approve remembers what it replaced; a re-edit keeps the original.
@@ -717,7 +753,7 @@ noteReview.post("/:book/:id/resolve", requireEditor, async (c) => {
   const recorded =
     landed === normalizeNoteBreaks(review.master_note) && typeSame
       ? "kept"
-      : landed === normalizeNoteBreaks(review.ai_note) && typeSame
+      : landed === normalizeNoteBreaks(review.ai_note) && sameType(landedType, review.ai_support_reference ?? replacedType)
         ? "approved"
         : "edited";
   const [res] = await c.env.DB.batch([

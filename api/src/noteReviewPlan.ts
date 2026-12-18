@@ -20,6 +20,8 @@ export interface EditorRow {
   version: number;
   deleted_at: number | null;
   trashed_at: number | null;
+  /** The note's type now (absent in older tests: read as unknown). */
+  support_reference?: string | null;
 }
 
 export interface ExistingReview {
@@ -38,6 +40,10 @@ export interface ReviewCandidate {
   ai_note: string;
   /** The editor row's note at import time (what Door43 master holds). */
   master_note: string;
+  /** The branch's type, only when the AI changed it; null = type kept. */
+  ai_support_reference: string | null;
+  /** The branch's Tags cell, only when the AI added or changed it; null = none. */
+  ai_tags: string | null;
 }
 
 export interface PlanCounts {
@@ -55,6 +61,10 @@ export interface PlanCounts {
   markedApplied: number;
   missingInEditor: number;
   blankOnBranch: number;
+  /** Rows the AI only tagged (Note and type unchanged): queued as "flagged, not rewritten". */
+  flagged: number;
+  /** Rewrites whose type the AI also changed. */
+  retyped: number;
   addedOnBranch: number;
   removedOnBranch: number;
 }
@@ -76,7 +86,20 @@ export function normalizeNoteBreaks(s: string): string {
   return s.replace(/\r\n/g, "\n").replace(/\\n/g, "\n");
 }
 
-const OTHER_COLUMNS = ["Reference", "SupportReference", "Quote", "Occurrence"] as const;
+// SupportReference and Tags are reviewed too (the AI type is proposed with the
+// text; tags show on the screen), so they are not "other" columns.
+// A Tags cell ("human review; needs alternate translation") as its tags, in
+// order, without blanks or repeats.
+export function splitTags(cell: string | null | undefined): string[] {
+  const out: string[] = [];
+  for (const t of (cell ?? "").split(";")) {
+    const tag = t.trim();
+    if (tag && !out.includes(tag)) out.push(tag);
+  }
+  return out;
+}
+
+const OTHER_COLUMNS = ["Reference", "Quote", "Occurrence"] as const;
 
 export function planNoteReviewImport(input: {
   branchRows: TsvRow[];
@@ -118,6 +141,8 @@ export function planNoteReviewImport(input: {
     markedApplied: 0,
     missingInEditor: 0,
     blankOnBranch: 0,
+    flagged: 0,
+    retyped: 0,
     addedOnBranch: 0,
     removedOnBranch: 0,
   };
@@ -139,18 +164,22 @@ export function planNoteReviewImport(input: {
     }
     const aiNote = b.Note ?? "";
     const baseNote = base.Note ?? "";
-    if (aiNote === baseNote) {
+    const noteChanged = aiNote !== baseNote;
+    const aiType = (b.SupportReference ?? "") !== (base.SupportReference ?? "") ? (b.SupportReference ?? "") : null;
+    const tags = (b.Tags ?? "").trim();
+    const aiTags = tags !== "" && tags !== (base.Tags ?? "").trim() ? tags : null;
+    if (!noteChanged && aiType === null && aiTags === null) {
       counts.unchanged++;
       continue;
     }
     // The apply PATCH rejects a blank note (422), so a blank rewrite is not
     // reviewable.
-    if (aiNote.replace(/\\n/g, "\n").trim() === "") {
+    if (noteChanged && aiNote.replace(/\\n/g, "\n").trim() === "") {
       counts.blankOnBranch++;
       continue;
     }
-    // Only the Note is reviewed; the other columns are flagged so an admin can
-    // see the AI touched more than it should have.
+    // Only the Note, its type and the tags are reviewed; the other columns are
+    // flagged so an admin can see the AI touched more than it should have.
     if (OTHER_COLUMNS.some((col) => (b[col] ?? "") !== (base[col] ?? ""))) {
       otherColumnsChanged.push(id);
     }
@@ -159,7 +188,11 @@ export function planNoteReviewImport(input: {
       counts.missingInEditor++;
       continue;
     }
-    if (normalizeNoteBreaks(editor.note ?? "") === normalizeNoteBreaks(aiNote)) {
+    // Only tagged: a person is asked to look at the note as it is.
+    const flaggedOnly = !noteChanged && aiType === null;
+    const typeLanded =
+      aiType === null || (editor.support_reference !== undefined && (editor.support_reference ?? "") === aiType);
+    if (!flaggedOnly && typeLanded && normalizeNoteBreaks(editor.note ?? "") === normalizeNoteBreaks(aiNote)) {
       counts.alreadyApplied++;
       applied.set(id, {
         id,
@@ -169,14 +202,14 @@ export function planNoteReviewImport(input: {
         base_note: baseNote,
         ai_note: aiNote,
         master_note: editor.note ?? "",
+        ai_support_reference: aiType,
+        ai_tags: aiTags,
         version: editor.version,
       });
       continue;
     }
-    // A person may have changed this note after the AI copied it. Still a
-    // proposal (the AI did rewrite it), but approving it would replace that
-    // person's edit: the screen flags it and bulk approve skips it. Counted
-    // below, only for rows this import inserts or refreshes.
+    if (flaggedOnly) counts.flagged++;
+    else if (aiType !== null) counts.retyped++;
     candidates.set(id, {
       id,
       chapter: editor.chapter,
@@ -185,6 +218,8 @@ export function planNoteReviewImport(input: {
       base_note: baseNote,
       ai_note: aiNote,
       master_note: editor.note ?? "",
+      ai_support_reference: aiType,
+      ai_tags: aiTags,
     });
   }
 
