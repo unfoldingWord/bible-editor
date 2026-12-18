@@ -573,6 +573,9 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
     });
   const commitQuote = () => {
     const target = quoteEdit;
+    // Another save is still running: keep the picker open rather than drop
+    // the new quote.
+    if (busyRef.current) return;
     setQuoteEdit(null);
     if (!target) return;
     const item = items.find((i) => i.id === target.id);
@@ -584,11 +587,16 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
     if (nfc(built.quote) === nfc(tn.quote ?? "") && built.occurrence === (tn.occurrence ?? 1)) return;
     const version = item.current_version;
     void guarded(async () => {
+      let patched: TnRow;
       try {
-        await api.patchRow<TnRow>("tn", item.id, version, { quote: built.quote, occurrence: built.occurrence }, { book });
+        patched = await api.patchRow<TnRow>("tn", item.id, version, { quote: built.quote, occurrence: built.occurrence }, { book });
       } catch (e) {
         return reviewErrorMessage(e, "patch");
       }
+      // The row's new version and quote take effect at once, so an approve
+      // made before the reload lands does not send the old version.
+      setItems((prev) => prev.map((i) => (i.id === patched.id ? { ...i, current_version: patched.version } : i)));
+      setChapterData((prev) => (prev ? { ...prev, tn: prev.tn.map((r) => (r.id === patched.id ? patched : r)) } : prev));
       reload();
       return null;
     });
@@ -1199,6 +1207,8 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
         onTogglePlacement={togglePlacement}
         editingId={editingId}
         onEditQuote={startQuoteEdit}
+        quoteOpen={quoteEdit != null}
+        onCloseQuote={() => setQuoteEdit(null)}
         editor={editor}
         footer={footer}
         busy={busy}

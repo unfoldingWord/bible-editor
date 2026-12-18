@@ -85,6 +85,9 @@ export interface ReviewListProps {
   renderVerseHead?: (verse: number) => ReactNode;
   /** Open the quote picker for a note, anchored at its quote cell. */
   onEditQuote: (id: string, anchor: HTMLElement) => void;
+  /** The quote picker is open: list shortcuts stay off, Escape closes it. */
+  quoteOpen?: boolean;
+  onCloseQuote?: () => void;
   /** Flips where the verse text shows (the V key). */
   onTogglePlacement: () => void;
   onStartEdit: () => void;
@@ -209,7 +212,7 @@ export function ReviewList(props: ReviewListProps) {
   const {
     rows, currentId, selectionScope, header, editingId, editor, footer, busy, actionsOff, showChecks,
     onSelect, onEdit, onApprove, onNext, onPrev, onPrevVerse, onNextVerse, onApproveCurrent,
-    onStartEdit, onStopEdit, onSaveEdit, onSaveDraft, onRestoreAi, onKeepCurrent, onUndoCurrent, onHistoryCurrent, onHistory, renderVerseHead, onTogglePlacement, onEditQuote, bulk,
+    onStartEdit, onStopEdit, onSaveEdit, onSaveDraft, onRestoreAi, onKeepCurrent, onUndoCurrent, onHistoryCurrent, onHistory, renderVerseHead, onTogglePlacement, onEditQuote, quoteOpen, onCloseQuote, bulk,
   } = props;
   const theme = useTheme();
   const dark = theme.palette.mode === "dark";
@@ -306,6 +309,13 @@ export function ReviewList(props: ReviewListProps) {
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.defaultPrevented) return;
+    if (quoteOpen) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onCloseQuote?.();
+      }
+      return;
+    }
     const target = e.target as HTMLElement;
     if (target.tagName === "TEXTAREA" && editing) {
       if (e.key === "Escape") {
