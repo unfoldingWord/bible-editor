@@ -111,8 +111,13 @@ async function loadItem(env: Env, book: string, id: string) {
 }
 
 // The AI only tagged this note: text and type unchanged on the branch.
+// The AI left the text alone (it may still have changed the type). Its text
+// is then the branch's copy, which can be older than the note now, so the
+// note as it is stands in for it.
+const aiTextUnchanged = (r: { ai_note: string; base_note: string }) =>
+  normalizeNoteBreaks(r.ai_note) === normalizeNoteBreaks(r.base_note);
 const isFlaggedOnly = (r: { ai_note: string; base_note: string; ai_support_reference: string | null }) =>
-  r.ai_support_reference == null && normalizeNoteBreaks(r.ai_note) === normalizeNoteBreaks(r.base_note);
+  r.ai_support_reference == null && aiTextUnchanged(r);
 
 // Note types compare with a missing type as "".
 const sameType = (a: string | null | undefined, b: string | null | undefined) => (a ?? "") === (b ?? "");
@@ -427,9 +432,9 @@ noteReview.post("/:book/:id/draft", requireEditor, async (c) => {
 
   // The AI rewrite with the type it proposes (the AI's type, else the note's
   // own type as it is now) is no draft at all.
-  // A note the AI only flagged proposes the note as it is now.
+  // When the AI left the text alone, it proposes the note's text as it is now.
   const aiType = review.ai_support_reference ?? live.support_reference;
-  const proposed = isFlaggedOnly(review) ? (live.note ?? "") : review.ai_note;
+  const proposed = aiTextUnchanged(review) ? (live.note ?? "") : review.ai_note;
   const type = parsed.data.support_reference === undefined ? aiType : parsed.data.support_reference;
   const clear =
     note === null ||
@@ -642,9 +647,11 @@ noteReview.post("/:book/:id/resolve", requireEditor, async (c) => {
       // with the original type needs none.
       const landed = review.landed_note;
       const landedType = review.landed_support_reference;
+      // When the AI left the text alone, its proposal is the text undo restores.
+      const aiText = aiTextUnchanged(review) ? (review.replaced_note ?? review.master_note) : review.ai_note;
       const draft =
         landed != null &&
-        (normalizeNoteBreaks(landed) !== normalizeNoteBreaks(review.ai_note) ||
+        (normalizeNoteBreaks(landed) !== normalizeNoteBreaks(aiText) ||
           !sameType(landedType, review.ai_support_reference ?? replacedType))
           ? landed
           : null;
@@ -672,14 +679,13 @@ noteReview.post("/:book/:id/resolve", requireEditor, async (c) => {
     // If the AI text (or the reviewer's saved draft) already landed (an
     // approve whose resolve call was lost), "kept" would describe a row that
     // does not hold the kept note.
-    // A note the AI only tagged proposes no change, so its text being in the
-    // note says nothing.
-    const aiChanges = !isFlaggedOnly(review);
-    const aiLanded =
-      landedNow === normalizeNoteBreaks(review.ai_note) &&
-      (review.ai_support_reference == null || sameType(tn.support_reference, review.ai_support_reference));
+    // A rewrite has landed when its text is in the note; a type-only change
+    // when its type is. A note the AI only tagged proposes no change.
+    const aiLanded = aiTextUnchanged(review)
+      ? review.ai_support_reference != null && sameType(tn.support_reference, review.ai_support_reference)
+      : landedNow === normalizeNoteBreaks(review.ai_note);
     if (
-      (aiChanges && aiLanded) ||
+      aiLanded ||
       (review.draft_note !== null && landedNow === normalizeNoteBreaks(review.draft_note) &&
         landedNow !== normalizeNoteBreaks(review.master_note))
     ) {
@@ -756,20 +762,22 @@ noteReview.post("/:book/:id/resolve", requireEditor, async (c) => {
   // The type is an edit only when it differs from the type the note had
   // before the approve (someone may have changed it in the editor since import).
   const typeSame = sameType(landedType, replacedType);
-  // A note the AI only flagged: approving it unchanged (the text it replaced,
-  // whatever that was) is keeping it.
+  // When the AI left the text alone, its proposal is the text this approve
+  // replaced (the note as it was, which may be newer than the branch's copy).
+  const textAsProposed = aiTextUnchanged(review)
+    ? replacedNote != null && landed === normalizeNoteBreaks(replacedNote)
+    : landed === normalizeNoteBreaks(review.ai_note);
+  // The AI's own type in the note is never "kept", even when it was there before.
+  const aiTypeLanded = review.ai_support_reference != null && sameType(landedType, review.ai_support_reference);
   const keptAsIs =
-    (landed === normalizeNoteBreaks(review.master_note) ||
-      (isFlaggedOnly(review) && replacedNote != null && landed === normalizeNoteBreaks(replacedNote))) &&
-    typeSame;
-  const recorded =
-    keptAsIs
-      ? "kept"
-      : !isFlaggedOnly(review) &&
-          landed === normalizeNoteBreaks(review.ai_note) &&
-          sameType(landedType, review.ai_support_reference ?? replacedType)
-        ? "approved"
-        : "edited";
+    !aiTypeLanded &&
+    typeSame &&
+    (landed === normalizeNoteBreaks(review.master_note) || (aiTextUnchanged(review) && textAsProposed));
+  const recorded = keptAsIs
+    ? "kept"
+    : !isFlaggedOnly(review) && textAsProposed && sameType(landedType, review.ai_support_reference ?? replacedType)
+      ? "approved"
+      : "edited";
   const [res] = await c.env.DB.batch([
     c.env.DB.prepare(
       `UPDATE note_review

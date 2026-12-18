@@ -164,7 +164,8 @@ export function planNoteReviewImport(input: {
     }
     const aiNote = b.Note ?? "";
     const baseNote = base.Note ?? "";
-    const noteChanged = aiNote !== baseNote;
+    // Line-break form alone (\n vs a real break) is not a change.
+    const noteChanged = normalizeNoteBreaks(aiNote) !== normalizeNoteBreaks(baseNote);
     const aiType = (b.SupportReference ?? "") !== (base.SupportReference ?? "") ? (b.SupportReference ?? "") : null;
     const tags = (b.Tags ?? "").trim();
     const aiTags = tags !== "" && tags !== (base.Tags ?? "").trim() ? tags : null;
@@ -174,7 +175,7 @@ export function planNoteReviewImport(input: {
     }
     // The apply PATCH rejects a blank note (422), so a blank rewrite is not
     // reviewable.
-    if (noteChanged && aiNote.replace(/\\n/g, "\n").trim() === "") {
+    if (aiNote.replace(/\\n/g, "\n").trim() === "") {
       counts.blankOnBranch++;
       continue;
     }
@@ -192,7 +193,9 @@ export function planNoteReviewImport(input: {
     const flaggedOnly = !noteChanged && aiType === null;
     const typeLanded =
       aiType === null || (editor.support_reference !== undefined && (editor.support_reference ?? "") === aiType);
-    if (!flaggedOnly && typeLanded && normalizeNoteBreaks(editor.note ?? "") === normalizeNoteBreaks(aiNote)) {
+    // A type-only change has landed once its type is in the note, whatever the text.
+    const textLanded = !noteChanged || normalizeNoteBreaks(editor.note ?? "") === normalizeNoteBreaks(aiNote);
+    if (!flaggedOnly && typeLanded && textLanded) {
       counts.alreadyApplied++;
       applied.set(id, {
         id,
