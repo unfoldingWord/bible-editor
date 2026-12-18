@@ -4292,7 +4292,9 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
       notLoaded={bookLocks.notLoaded}
       canManageLocks={bookLocks.canManageLocks}
       refresh={bookLocks.refresh}
-      onOpenBook={openBook}
+      // Opening the book already on screen changes no route, so nothing would
+      // re-fetch and the page would stay empty: reload instead.
+      onOpenBook={(b) => (b === book ? reloadForUpdate() : openBook(b))}
     />
   );
 
