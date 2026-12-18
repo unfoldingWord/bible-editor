@@ -173,23 +173,40 @@ noteReview.get("/:book", requireAuth, async (c) => {
     )
       .bind(book)
       .all<{ chapter: number; total: number; pending: number }>(),
-    c.env.DB.prepare(`SELECT chapter, ai_tags, status FROM note_review WHERE book = ?1 AND ai_tags IS NOT NULL`)
+    // Tagged notes. A note the AI only flagged is always tagged (the tag is
+    // why it was queued), so it is among these.
+    c.env.DB.prepare(
+      `SELECT chapter, ai_tags, status, ai_note, base_note, ai_support_reference FROM note_review
+        WHERE book = ?1 AND ai_tags IS NOT NULL`,
+    )
       .bind(book)
-      .all<{ chapter: number; ai_tags: string; status: string }>(),
+      .all<{ chapter: number; ai_tags: string | null; status: string; ai_note: string; base_note: string; ai_support_reference: string | null }>(),
   ]);
-  // Per chapter, how many notes carry each AI tag (all, and still pending):
-  // the screen's tag filter shows these on the chapter picker.
-  const tagsByChapter = new Map<number, Record<string, { total: number; pending: number }>>();
+  // Per chapter, how many notes carry each AI tag, and how many the AI only
+  // flagged (all, and still pending): the screen's filter shows these on the
+  // chapter picker.
+  type Count = { total: number; pending: number };
+  const tagsByChapter = new Map<number, Record<string, Count>>();
+  const flaggedByChapter = new Map<number, Count>();
+  const bump = (t: Count, status: string) => {
+    t.total++;
+    if (status === "pending") t.pending++;
+  };
   for (const r of tagRs.results ?? []) {
     const m = tagsByChapter.get(r.chapter) ?? {};
-    for (const tag of splitTags(r.ai_tags)) {
-      const t = (m[tag] ??= { total: 0, pending: 0 });
-      t.total++;
-      if (r.status === "pending") t.pending++;
-    }
+    for (const tag of splitTags(r.ai_tags)) bump((m[tag] ??= { total: 0, pending: 0 }), r.status);
     tagsByChapter.set(r.chapter, m);
+    if (isFlaggedOnly(r)) {
+      const f = flaggedByChapter.get(r.chapter) ?? { total: 0, pending: 0 };
+      bump(f, r.status);
+      flaggedByChapter.set(r.chapter, f);
+    }
   }
-  const chapters = (chapterRs.results ?? []).map((ch) => ({ ...ch, tags: tagsByChapter.get(ch.chapter) ?? {} }));
+  const chapters = (chapterRs.results ?? []).map((ch) => ({
+    ...ch,
+    tags: tagsByChapter.get(ch.chapter) ?? {},
+    flagged: flaggedByChapter.get(ch.chapter) ?? { total: 0, pending: 0 },
+  }));
 
   let items: ReturnType<typeof toItem>[] = [];
   if (chapter !== null) {
