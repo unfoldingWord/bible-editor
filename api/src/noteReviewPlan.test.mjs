@@ -326,6 +326,33 @@ const plan = (o) => planNoteReviewImport({ branchRows: [], baseRows: [], editorR
     "flagged note edited since base: queued, counted as changed");
   assert(p.inserts[0].master_note === "human edit later", "flagged row records the edited note as master");
 }
+// Type-only change whose type is already in an edited note: already applied.
+{
+  const p = plan({
+    branchRows: [tsv("aaaa", "orig", { SupportReference: "b" })],
+    baseRows: [tsv("aaaa", "orig", { SupportReference: "a" })],
+    editorRows: [ed("aaaa", "edited later", { support_reference: "b" })],
+  });
+  assert(p.counts.alreadyApplied === 1 && p.inserts.length === 0, "type-only change with its type in the note is applied");
+}
+// A line-break form change alone is not a rewrite.
+{
+  const p = plan({
+    branchRows: [tsv("aaaa", "one\\ntwo")],
+    baseRows: [tsv("aaaa", "one\ntwo")],
+    editorRows: [ed("aaaa", "one\ntwo")],
+  });
+  assert(p.counts.unchanged === 1 && p.inserts.length === 0, "line-break form alone is unchanged");
+}
+// A blank note is never queued, even for a type-only change.
+{
+  const p = plan({
+    branchRows: [tsv("aaaa", "", { SupportReference: "b" })],
+    baseRows: [tsv("aaaa", "", { SupportReference: "a" })],
+    editorRows: [ed("aaaa", "")],
+  });
+  assert(p.counts.blankOnBranch === 1 && p.inserts.length === 0, "blank type-only change skipped");
+}
 assert(JSON.stringify(splitTags(" human review;needs alternate translation; human review ;")) ===
   JSON.stringify(["human review", "needs alternate translation"]), "splitTags trims, drops blanks and repeats");
 
