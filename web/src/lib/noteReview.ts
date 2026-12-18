@@ -64,11 +64,20 @@ export function diffSegments(
 // only flagged proposes no text: its working copy is the note as it is now,
 // so approving it never puts back an older text someone has since edited.
 export function workingText(
-  item: Pick<ReviewItemLike, "draft_note" | "ai_note"> & Partial<Pick<ReviewItemLike, "base_note" | "ai_support_reference" | "current_note" | "master_note">>,
+  item: Pick<ReviewItemLike, "draft_note" | "ai_note"> & Partial<Pick<ReviewItemLike, "base_note" | "current_note" | "master_note">>,
 ): string {
   if (item.draft_note != null) return item.draft_note;
-  if (item.base_note !== undefined && isFlaggedOnly(item as ReviewItemLike)) return item.current_note ?? item.master_note ?? item.ai_note;
+  if (item.base_note !== undefined && aiTextUnchanged({ ai_note: item.ai_note, base_note: item.base_note })) {
+    return item.current_note ?? item.master_note ?? item.ai_note;
+  }
   return item.ai_note;
+}
+
+// The AI left the text alone (it may still have changed the type). Its text
+// is then the branch's copy, which can be older than the note now, so the
+// note as it is stands in for it (the server's aiTextUnchanged).
+export function aiTextUnchanged(item: Pick<ReviewItemLike, "ai_note" | "base_note">): boolean {
+  return display(item.ai_note) === display(item.base_note);
 }
 
 // Note types compare with a missing type as "".
@@ -94,7 +103,7 @@ export function workingType(item: ReviewItemLike): string | null {
 // The AI only tagged this note: its text and type are unchanged, and a person
 // is asked to check it as it is ("flagged, not rewritten").
 export function isFlaggedOnly(item: Pick<ReviewItemLike, "ai_note" | "base_note" | "ai_support_reference">): boolean {
-  return item.ai_support_reference == null && display(item.ai_note) === display(item.base_note);
+  return item.ai_support_reference == null && aiTextUnchanged(item);
 }
 
 // A Tags cell as its tags, in order, without blanks or repeats (the server's
@@ -240,7 +249,11 @@ export function approveDecision(item: ReviewItemLike, typed?: string, typedType?
   const text =
     typed === undefined || typed === working || typed === display(working) ? working : typed.replace(/\r?\n/g, "\\n");
   const type = typedType === undefined ? workingType(item) : typedType;
-  const sameAsAi = display(text) === display(item.ai_note) && sameType(type, item.ai_support_reference ?? baseType(item));
+  // When the AI left the text alone, its proposal is the text the approve
+  // replaces: the note now, or for an approved note what undo puts back.
+  const approvedNow = item.status === "approved" || item.status === "edited";
+  const aiText = aiTextUnchanged(item) ? (approvedNow ? undoTarget(item) : (item.current_note ?? item.master_note)) : item.ai_note;
+  const sameAsAi = !isFlaggedOnly(item) && display(text) === display(aiText) && sameType(type, item.ai_support_reference ?? baseType(item));
   return { text, type, status: sameAsAi ? "approved" : "edited" };
 }
 
@@ -304,12 +317,13 @@ export function canKeep(item: ReviewItemLike): boolean {
     const cur = display(item.current_note);
     // The server refuses the same cases. A note the AI only flagged proposes
     // no change, so its text being in the note says nothing.
-    const aiLanded =
-      !isFlaggedOnly(item) &&
-      cur === display(item.ai_note) &&
-      (item.ai_support_reference == null ||
-        item.current_support_reference === undefined ||
-        sameType(item.current_support_reference, item.ai_support_reference));
+    // A rewrite has landed when its text is in the note; a type-only change
+    // when its type is.
+    const aiLanded = aiTextUnchanged(item)
+      ? item.ai_support_reference != null &&
+        item.current_support_reference !== undefined &&
+        sameType(item.current_support_reference, item.ai_support_reference)
+      : cur === display(item.ai_note);
     const draftLanded = item.draft_note != null && cur === display(item.draft_note) && cur !== display(item.master_note);
     if (aiLanded || draftLanded) return false;
   }
@@ -546,5 +560,5 @@ export function otherColumnsChangedLine(ids: string[]): string {
   if (ids.length >= OTHER_COLUMNS_CAP) {
     return `Other columns also changed on these notes (first ${OTHER_COLUMNS_CAP} shown): ${ids.join(", ")}`;
   }
-  return `The AI also changed other columns (reference, quote or occurrence) on ${ids.length} ${ids.length === 1 ? "note" : "notes"}; only the note text is reviewed: ${ids.join(", ")}`;
+  return `The AI also changed other columns (reference, quote or occurrence) on ${ids.length} ${ids.length === 1 ? "note" : "notes"}; only the note text and type are reviewed: ${ids.join(", ")}`;
 }

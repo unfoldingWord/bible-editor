@@ -299,7 +299,7 @@ test("importErrorMessage: validation_failed and the 50-note cap line", () => {
   assert.match(importErrorMessage({ status: 400, body: { error: "validation_failed" } }), /40-character commit ID/);
   const fifty = Array.from({ length: 50 }, (_, i) => `n${i}`);
   assert.match(otherColumnsChangedLine(fifty), /^Other columns also changed on these notes \(first 50 shown\): n0, n1/);
-  assert.match(otherColumnsChangedLine(["a", "b"]), /on 2 notes; only the note text is reviewed: a, b$/);
+  assert.match(otherColumnsChangedLine(["a", "b"]), /on 2 notes; only the note text and type are reviewed: a, b$/);
   assert.match(otherColumnsChangedLine(["a"]), /on 1 note;/);
 });
 
@@ -438,9 +438,9 @@ test("a flagged-only note: not rewritten, keepable, never reads approved", () =>
   assert.ok(!isFlaggedOnly(item({ ai_note: "old text", ai_support_reference: B })));
 });
 
-test("a rewrite whose text landed without the AI type is still keepable and pending", () => {
+test("a rewrite whose text landed without the AI type: pending, but not keepable (the server refuses too)", () => {
   const it = item({ current_note: "new text", ai_support_reference: B, current_support_reference: A, master_support_reference: A });
-  assert.ok(canKeep(it));
+  assert.ok(!canKeep(it));
   assert.equal(effectiveStatus(it), "pending");
   const landed = item({ current_note: "new text", ai_support_reference: B, current_support_reference: B, master_support_reference: A });
   assert.ok(!canKeep(landed));
@@ -488,4 +488,15 @@ test("a retyped rewrite over a type changed in the editor since import is flagge
   const it = item({ ai_support_reference: B, master_support_reference: A, current_support_reference: "rc://*/ta/man/translate/figs-other" });
   assert.ok(editedSinceImport(it));
   assert.ok(!editedSinceImport(item({ ai_support_reference: B, master_support_reference: A, current_support_reference: A })));
+});
+
+test("a type-only AI change on a note edited later keeps the edited text", () => {
+  const it = item({ ai_note: "old text", base_note: "old text", current_note: "edited later", ai_support_reference: B,
+    master_support_reference: A, current_support_reference: A });
+  assert.equal(workingText(it), "edited later");
+  assert.deepEqual(approveDecision(it), { text: "edited later", type: B, status: "approved" });
+  assert.ok(canKeep(it));
+  const landed = { ...it, current_support_reference: B };
+  assert.ok(!canKeep(landed));
+  assert.equal(effectiveStatus(landed), "approved");
 });

@@ -31,7 +31,9 @@ export function reviewHistoryVersions(item: Item, entries: NoteReviewHistoryEntr
   // A note the AI only flagged has no rewrite to list. A rewrite carries the
   // AI's type when it changed it.
   if (!isFlaggedOnly(item)) {
-    out.push(base(2, "AI rewrite", item.ai_note, item.ai_support_reference ?? type0, item.imported_at, "AI rewrite branch"));
+    // A type-only change keeps the note's text (the branch's copy may be older).
+    const text = display(item.ai_note) === display(item.base_note) ? item.master_note : item.ai_note;
+    out.push(base(2, "AI rewrite", text, item.ai_support_reference ?? type0, item.imported_at, "AI rewrite branch"));
   }
   const first = out.length + 1;
   entries.forEach((e, i) =>

@@ -113,6 +113,8 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
   const [filter, setFilter] = useState<FilterMode>("pending");
   // Show only notes carrying this AI tag ("needs alternate translation"), or all.
   const [tagFilter, setTagFilter] = useState<string | null>(null);
+  // Another book has its own tags: start it unfiltered.
+  useEffect(() => setTagFilter(null), [book]);
   // Rows resolved during this visit: they stay listed under "Pending only" until
   // the chapter is reloaded or the filter changes, so the cursor does not jump.
   const [touched, setTouched] = useState<ReadonlySet<string>>(new Set());
@@ -376,7 +378,7 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
     if (patched && scopeRef.current === scope) {
       // The note is saved, whatever went wrong recording it: remember its new
       // version so a retry sends the right If-Match and the row shows what is in the note.
-      const saved = { current_note: note, current_version: version };
+      const saved = { current_note: note, current_version: version, current_support_reference: type };
       const nextItems = itemsRef.current.map((i) => (i.id === item.id ? { ...i, ...saved } : i));
       itemsRef.current = nextItems;
       setItems(nextItems);
@@ -718,9 +720,9 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
           skippedSame++;
           continue;
         }
-        // The AI only flagged this note for a person to check: approving its
-        // unchanged text in bulk would skip that check.
-        if (verb === "Approved" && isFlaggedOnly(item)) {
+        // The AI only flagged this note for a person to check: approving or
+        // keeping it in bulk would skip that check.
+        if (isFlaggedOnly(item)) {
           left.push(id);
           skippedFlagged++;
           continue;
