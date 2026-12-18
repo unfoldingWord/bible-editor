@@ -890,7 +890,10 @@ const VerseSpan = memo(function VerseSpan({
       // Tint comes from activeVerseTintSx on the column body.
       className={isActive ? (emphasize ? "be-verse-active be-verse-emph" : "be-verse-active") : undefined}
       style={{
-        display: "inline",
+        // RTL (UHB) starts every verse on its own line. The Hebrew source has
+        // no poetry line markers, so as one inline run each line began with the
+        // tail of the previous verse and nothing lined up with the English.
+        display: rtl ? "block" : "inline",
         borderRadius: 4,
         padding: "1px 2px",
         // RTL only: isolate each verse as its own bidi unit. In the continuous
