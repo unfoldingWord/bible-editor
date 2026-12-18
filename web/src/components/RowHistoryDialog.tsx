@@ -72,6 +72,13 @@ interface Props {
     fromVersion: number,
     fullSnapshot: Record<string, unknown>,
   ) => void;
+  // A version list supplied by the caller (the note review screen), used
+  // instead of fetching the row's edit history.
+  versions?: RowHistoryEntry[];
+  // The restore button's wording, e.g. "Use this version" (default "Switch to vN").
+  restoreLabel?: string;
+  // The restore button's wording while canRestore is false (default "Locked").
+  lockedLabel?: string;
 }
 
 const fmtTime = (epochSec: number) =>
@@ -107,6 +114,9 @@ export function RowHistoryDialog({
   effectiveVersion,
   onClose,
   onUseVersion,
+  versions,
+  restoreLabel,
+  lockedLabel = "Locked",
 }: Props) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -116,6 +126,13 @@ export function RowHistoryDialog({
 
   useEffect(() => {
     if (!open) return;
+    if (versions) {
+      setEntries(versions);
+      setSelectedVersion(defaultPreviousHistoryVersion(versions, effectiveVersion));
+      setError(null);
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     setError(null);
@@ -142,7 +159,7 @@ export function RowHistoryDialog({
     // NOT currentVersion: the default selection is derived from the fetched
     // list alone now, so a cache-lag bump in that prop would only refetch and
     // discard whatever version the translator had picked in the left rail.
-  }, [open, kind, rowId, book, effectiveVersion]);
+  }, [open, kind, rowId, book, effectiveVersion, versions]);
 
   // Most recent first. EVERY entry is listed, restores included (issue #539
   // item 4). This used to drop every entry with a restored_from_version, on the
@@ -279,7 +296,10 @@ export function RowHistoryDialog({
                                 sx={{ height: 18, fontSize: 10 }}
                               />
                             )}
-                            {e.action === "create" && (
+                            {e.label && (
+                              <Chip label={e.label} size="small" variant="outlined" sx={{ height: 18, fontSize: 10 }} />
+                            )}
+                            {e.action === "create" && !e.label && (
                               <Chip
                                 label="created"
                                 size="small"
@@ -399,11 +419,11 @@ export function RowHistoryDialog({
           }}
         >
           {!canRestore
-            ? "Locked"
+            ? lockedLabel
             : isCurrent
               ? "Already current"
               : selected
-                ? `Switch to v${selected.version}`
+                ? (restoreLabel ?? `Switch to v${selected.version}`)
                 : "Switch"}
         </Button>
       </DialogActions>

@@ -25,9 +25,8 @@ function loadInitialMode(): ThemeMode {
   } catch {
     /* ignore */
   }
-  if (typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches) {
-    return "dark";
-  }
+  // Light unless the person chose dark: screenshots people share should look
+  // the same for everyone, so the computer's own dark setting is not followed.
   return "light";
 }
 

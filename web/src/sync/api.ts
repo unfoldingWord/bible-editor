@@ -919,6 +919,8 @@ export interface RowHistoryEntry {
   // dialog. The snapshot is identical to v{N}'s, so the UI hides these
   // phantom entries and surfaces the restored version as current instead.
   restored_from_version: number | null;
+  // A caller-supplied name for the entry (the note review screen's "AI rewrite").
+  label?: string;
 }
 
 export interface RowHistory {
@@ -1817,6 +1819,133 @@ export interface ExportInstanceStatus {
   };
 }
 
+// ── Note review (AI note rewrites) ────────────────────────────────────────
+// Mirrors api/src/noteReview.ts (GET/POST /api/note-review/*).
+export type NoteReviewStatus = "pending" | "approved" | "edited" | "kept" | "removed";
+
+export interface NoteReviewItem {
+  id: string;
+  chapter: number;
+  verse: number;
+  ref_raw: string;
+  /** Note at the merge base: what the AI started from (verbatim TSV cell). */
+  base_note: string;
+  /** Note on the AI branch (verbatim TSV cell). */
+  ai_note: string;
+  /** The type the AI proposes (rc:// form), only when it changed it; null = type kept. */
+  ai_support_reference: string | null;
+  /** The AI's reviewer tags ("human review; needs alternate translation"), or null. */
+  ai_tags: string | null;
+  /** The note as it stood in Bible Editor at import = master (verbatim TSV cell). */
+  master_note: string;
+  /** A reviewer's saved edit that is not approved yet (verbatim TSV form), or null. */
+  draft_note: string | null;
+  /** Bumped on every draft save or restore; sent back to detect a stale save. */
+  draft_rev: number;
+  draft_at: string | null;
+  draft_by_username: string | null;
+  status: NoteReviewStatus;
+  resolved_by_username: string | null;
+  resolved_at: number | null;
+  resolved_version: number | null;
+  source_branch: string;
+  source_sha: string;
+  imported_at: number;
+  /** tn_rows.note now. */
+  current_note: string | null;
+  /** tn_rows.version now. */
+  current_version: number | null;
+  /** The text an approve put in the note; null unless approved/edited. */
+  landed_note: string | null;
+  /** What the note held before the first approve: what undo puts back (null: master_note). */
+  replaced_note: string | null;
+  /** The note type (SupportReference) at import: the original type. */
+  master_support_reference: string | null;
+  /** The saved edit's type (read only when draft_note is set). */
+  draft_support_reference: string | null;
+  landed_support_reference: string | null;
+  replaced_support_reference: string | null;
+  /** tn_rows.support_reference now. */
+  current_support_reference: string | null;
+  /** The tn row is in the trash (restorable until the nightly sync). */
+  row_trashed: boolean;
+  /** The tn row is missing or deleted, or trashed when the review is not "removed". */
+  row_gone: boolean;
+}
+
+export interface NoteReviewHistoryEntry {
+  seq: number;
+  action: "saved" | "approved";
+  note: string;
+  support_reference: string | null;
+  created_at: number;
+  user_id: number | null;
+  username: string | null;
+}
+
+export interface NoteReviewBookSummary {
+  book: string;
+  total: number;
+  pending: number;
+  approved: number;
+  edited: number;
+  kept: number;
+  removed: number;
+  source_branch: string;
+  imported_at: number;
+}
+
+export interface NoteReviewChapterSummary {
+  chapter: number;
+  total: number;
+  pending: number;
+  /** Notes carrying each AI tag (all, and still pending). Absent on older servers. */
+  tags?: Record<string, { total: number; pending: number }>;
+  /** Notes the AI only flagged, not rewritten (all, and still pending). Absent on older servers. */
+  flagged?: { total: number; pending: number };
+}
+
+export interface NoteReviewImportResult {
+  book: string;
+  branch: string;
+  branchSha: string;
+  baseSha: string;
+  counts: {
+    branchRows: number;
+    unchanged: number;
+    created: number;
+    refreshed: number;
+    removed: number;
+    alreadyResolved: number;
+    hasDraft: number;
+    alreadyApplied: number;
+    changedSinceBase: number;
+    markedApplied: number;
+    missingInEditor: number;
+    blankOnBranch: number;
+    flagged: number;
+    retyped: number;
+    addedOnBranch: number;
+    removedOnBranch: number;
+  };
+  /** First 50 ids whose Reference/Quote/Occurrence differ on the AI branch. */
+  otherColumnsChanged: string[];
+}
+
+export interface NoteReviewResolveBody {
+  status: NoteReviewStatus;
+  version?: number;
+  note?: string;
+  /** First approve only: what the note held before the PATCH (what undo puts back). */
+  replaced?: string;
+  /** The type the PATCH landed or put back. */
+  support_reference?: string | null;
+  /** First approve only: the type before the PATCH. */
+  replaced_support_reference?: string | null;
+  /** The item's draft_rev as last seen: a draft saved since then is a 409. */
+  draft_rev: number;
+}
+
 export const api = {
   getBookSummary: (book: string, signal?: AbortSignal) =>
     request<BookSummary>(`/api/chapters/${encodeURIComponent(book)}`, { signal }),
@@ -2367,5 +2496,42 @@ export const api = {
     request<ExportInstanceStatus>(
       `/api/exports/instance/${encodeURIComponent(id)}`,
       { signal },
+    ),
+
+  // Note review (AI note rewrites). Approving a rewrite is two calls from the
+  // screen: patchRow("tn", ...) writes the note, then resolveNoteReview records
+  // the decision against the version that landed.
+  getNoteReviewBooks: (signal?: AbortSignal) =>
+    request<{ books: NoteReviewBookSummary[] }>(`/api/note-review/books`, { signal }),
+
+  getNoteReview: (book: string, chapter?: number, signal?: AbortSignal) =>
+    request<{ book: string; chapters: NoteReviewChapterSummary[]; items: NoteReviewItem[] }>(
+      `/api/note-review/${encodeURIComponent(book)}${chapter != null ? `?chapter=${chapter}` : ""}`,
+      { signal },
+    ),
+
+  importNoteReview: (book: string, body: { branch: string; base?: string }) =>
+    request<NoteReviewImportResult>(`/api/note-review/${encodeURIComponent(book)}/import`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  // Save a reviewer's edit without approving (note_review only, never tn_rows).
+  // note: null restores the AI rewrite. 409 decision_conflict: someone else got there first.
+  saveNoteReviewDraft: (book: string, id: string, note: string | null, rev: number, supportReference?: string | null) =>
+    request<NoteReviewItem>(
+      `/api/note-review/${encodeURIComponent(book)}/${encodeURIComponent(id)}/draft`,
+      { method: "POST", body: JSON.stringify({ note, rev, support_reference: supportReference }) },
+    ),
+
+  getNoteReviewHistory: (book: string, id: string) =>
+    request<{ entries: NoteReviewHistoryEntry[] }>(
+      `/api/note-review/${encodeURIComponent(book)}/${encodeURIComponent(id)}/history`,
+    ),
+
+  resolveNoteReview: (book: string, id: string, body: NoteReviewResolveBody) =>
+    request<NoteReviewItem>(
+      `/api/note-review/${encodeURIComponent(book)}/${encodeURIComponent(id)}/resolve`,
+      { method: "POST", body: JSON.stringify(body) },
     ),
 };
