@@ -310,17 +310,29 @@ export function TopBar({
   }, []);
 
   // The note review link shows only once an admin has imported AI rewrites
-  // for this book, so nobody lands on an empty review screen.
+  // for this book, so nobody lands on an empty review screen. Checked again
+  // when the window regains focus, so an import another admin ran shows up
+  // without a reload (a failed recheck keeps what we had). Only the newest
+  // request's answer counts, so a slow older one cannot undo a fresh result.
   const [hasReview, setHasReview] = useState(false);
   useEffect(() => {
     let live = true;
+    let latest = 0;
     setHasReview(false);
-    api
-      .getNoteReviewBooks()
-      .then((r) => live && setHasReview(r.books.some((b) => b.book === book)))
-      .catch(() => live && setHasReview(false));
+    const check = (onFail?: () => void) => {
+      const id = ++latest;
+      const current = () => live && id === latest;
+      return api
+        .getNoteReviewBooks()
+        .then((r) => current() && setHasReview(r.books.some((b) => b.book === book)))
+        .catch(() => current() && onFail?.());
+    };
+    void check(() => setHasReview(false));
+    const onFocus = () => void check();
+    window.addEventListener("focus", onFocus);
     return () => {
       live = false;
+      window.removeEventListener("focus", onFocus);
     };
   }, [book]);
 

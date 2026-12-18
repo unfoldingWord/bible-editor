@@ -147,7 +147,8 @@ export function VersePanel({
             }),
         display: "grid",
         // The verse number first, at the far left, then the three versions.
-        gridTemplateColumns: { xs: "1fr", md: "2.25rem repeat(3, minmax(0, 1fr))" },
+        // The number's column grows to fit three digits (PSA 119:176).
+        gridTemplateColumns: { xs: "1fr", md: "minmax(2.25rem, max-content) repeat(3, minmax(0, 1fr))" },
         gap: { xs: 1, md: 2 },
       }}
     >

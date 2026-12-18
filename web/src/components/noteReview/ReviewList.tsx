@@ -319,7 +319,8 @@ export function ReviewList(props: ReviewListProps) {
     const head = el.closest("[data-review-verse-group]")?.querySelector<HTMLElement>("[data-review-verse-head]");
     if (head && el.previousElementSibling === head) head.scrollIntoView({ block: "nearest" });
     el.scrollIntoView({ block: "nearest" });
-    if (head) {
+    // Below md the verse is not pinned (it can be taller than the list), so it covers nothing.
+    if (head && getComputedStyle(head).position === "sticky") {
       // The pinned verse covers the top of the list: move a row hidden under it into view.
       const covered = box.getBoundingClientRect().top + stickyHRef.current + head.offsetHeight - el.getBoundingClientRect().top;
       if (covered > 0) box.scrollTop -= covered + 4;
@@ -788,12 +789,14 @@ export function ReviewList(props: ReviewListProps) {
             if (!renderVerseHead) return body;
             // Inline verses: the verse and its notes are one group, so the
             // verse stays pinned under the column header while its notes scroll.
+            // Only at md and up: below that the verse stacks its versions and
+            // can be taller than the list, so pinned it would hide its notes.
             return (
               <Box key={`g-${g.key}`} role="none" data-review-verse-group={g.verse}>
                 <Box
                   role="listitem"
                   data-review-verse-head={g.verse}
-                  sx={{ position: "sticky", top: `${stickyH}px`, zIndex: 2, bgcolor: "background.paper", scrollMarginTop: `${stickyH + 4}px` }}
+                  sx={{ position: { md: "sticky" }, top: { md: `${stickyH}px` }, zIndex: 2, bgcolor: "background.paper", scrollMarginTop: `${stickyH + 4}px` }}
                 >
                   {renderVerseHead(g.verse)}
                 </Box>
