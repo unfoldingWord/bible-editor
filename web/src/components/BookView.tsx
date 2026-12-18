@@ -1650,6 +1650,11 @@ const VerseCell = memo(function VerseCell({
     // without it the cell's lines stay left-to-right and the Hebrew renders
     // left-justified with the verse number on the wrong side.
     <Box dir={rtl ? "rtl" : undefined} sx={{ lineHeight: 1.6 }}>
+      {/* The verse number and its controls (align, check, bridge, undo, save)
+          sit on their own line above the verse text. Inline, they pushed the
+          text start right by a variable amount, and the hidden undo/save space
+          left a wide gap before every active verse. */}
+      <div>
       <Typography
         component="span"
         variant="caption"
@@ -1796,7 +1801,8 @@ const VerseCell = memo(function VerseCell({
             <SaveIcon sx={{ fontSize: 14 }} />
           </IconButton>
         </Tooltip>
-      )}{" "}
+      )}
+      </div>
       {isActive && !readOnly && !rtl && (
         <DriftedMarkerBand markers={driftedMarkers} inline />
       )}
