@@ -13,8 +13,8 @@ export type Rect = { top: number; bottom: number; left: number; right: number };
 export type LexPlacement = "bottom" | "top" | "left" | "right";
 
 // Height to reserve for the hover box: a gloss + grammar + definition box runs
-// ~170-270px. A taller box still opens on the chosen side (it may run off
-// that edge of the screen rather than back over the block).
+// ~170-270px, a long one up to ~600px. A box that doesn't fit the chosen side
+// flips to the block's other side, else slides onto the screen (LexTooltip).
 export const LEX_BOX_HEIGHT = 280;
 const LEX_BOX_WIDTH = 320;
 

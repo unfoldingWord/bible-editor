@@ -263,3 +263,43 @@ function ownGenerationSuperseded(own: string, rec: Pick<DraftRecord, "updatedAt"
   const startedAt = Number(own.split(":", 1)[0]);
   return Number.isFinite(startedAt) && startedAt < rec.updatedAt;
 }
+
+// The identity of a stored draft write. Records written before generations
+// existed use their write time, as clearGeneration does.
+export function draftGenerationOf(rec: Pick<DraftRecord, "generation" | "updatedAt">): string {
+  return rec.generation ?? `legacy:${rec.updatedAt}`;
+}
+
+// #1549: whether a row card with no unsaved typing may delete the stored draft
+// of its row. The store is shared by every tab and keyed per row, so a card
+// that only follows the server (another editor saved) must not delete typing
+// another tab holds there. It deletes only a draft it owns: the latest one its
+// tab wrote (`tabLatest`, after flushing that tab's queued write), or the one
+// it restored on mount (`restored`), so a draft left by a closed tab and saved
+// or undone here still goes.
+//
+// #1551: it also deletes a draft it does not own when the draft holds no
+// unsaved work: `server` (the card's pin, in the display form a row draft's
+// patch is written in) is newer than the version the draft was typed against
+// and equals every typed field. That is a copy of typing that has since been
+// saved, left by a tab that re-wrote a restored draft and closed. Equality at
+// the draft's own version proves nothing (the cache there can hold this
+// tab's optimistic or refused text), so that case, a missing field and a
+// draft without typed fields all keep it.
+export function cleanCardClearsDraft(
+  rec: Pick<DraftRecord, "generation" | "updatedAt" | "payload" | "expectedVersion"> | undefined,
+  own: { tabLatest: string | undefined; restored: string | undefined },
+  server?: { version: number; shown: Record<string, unknown> },
+): boolean {
+  if (!rec) return false;
+  const gen = draftGenerationOf(rec);
+  if (gen === own.tabLatest || gen === own.restored) return true;
+  if (!server || !(rec.expectedVersion < server.version)) return false;
+  const patch = (rec.payload as { patch?: unknown } | null | undefined)?.patch;
+  if (!patch || typeof patch !== "object") return false;
+  const fields = Object.entries(patch as Record<string, unknown>);
+  return (
+    fields.length > 0 &&
+    fields.every(([k, v]) => Object.prototype.hasOwnProperty.call(server.shown, k) && server.shown[k] === v)
+  );
+}
