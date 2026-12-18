@@ -139,7 +139,7 @@ export function BookLocksDialog({
   const byCode = new Map(books.map((b) => [b.book, b]));
   const loadedSet = new Set(byCode.keys());
 
-  const toggle = async (code: string, locked: boolean) => {
+  const toggle = async (code: string, locked: boolean, loaded = true) => {
     setPending(code);
     setError(null);
     try {
@@ -158,7 +158,8 @@ export function BookLocksDialog({
         // (see doPushNow), and closePushPrompt always resets all four
         // together — so whenever pushPrompt is null, the other three
         // already are too.
-        setPushPrompt((prev) => prev ?? code);
+        // A book that isn't loaded has nothing in D1 to push.
+        if (loaded) setPushPrompt((prev) => prev ?? code);
       }
       refresh();
       onChanged?.();
@@ -347,17 +348,31 @@ export function BookLocksDialog({
               }
               if (state.kind === "notLoaded") {
                 // Not loaded and not locked: opening it from the book picker
-                // loads it, so there is nothing to do here.
+                // loads it. Admins can still lock it here, e.g. after an
+                // Unlock and load whose load failed (#1564).
+                const lockButton = (
+                  <IconButton
+                    edge="end"
+                    size="small"
+                    disabled={!canManageLocks || pending === code}
+                    onClick={() => toggle(code, false, false)}
+                    aria-label={`lock ${name}`}
+                  >
+                    <LockOpenIcon fontSize="small" />
+                  </IconButton>
+                );
                 return (
                   <ListItem
                     key={code}
                     secondaryAction={
-                      <Tooltip title="Not loaded yet. Opening it from the book picker loads it.">
-                        <span>
-                          <IconButton edge="end" size="small" disabled aria-label={`${name} is unlocked`}>
-                            <LockOpenIcon fontSize="small" />
-                          </IconButton>
-                        </span>
+                      <Tooltip
+                        title={
+                          canManageLocks
+                            ? "Not loaded yet. Opening it from the book picker loads it."
+                            : NOT_ADMIN_MESSAGE
+                        }
+                      >
+                        <span>{lockButton}</span>
                       </Tooltip>
                     }
                   >
