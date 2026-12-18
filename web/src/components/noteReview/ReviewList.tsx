@@ -4,9 +4,12 @@
 // grid rows, the current-row cursor (3px Inspire bar), the approve circle, the
 // button-based checkboxes (shift-click range, select-all), and the bulk bar.
 
-import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import Box from "@mui/material/Box";
 import HistoryIcon from "@mui/icons-material/History";
+import EditIcon from "@mui/icons-material/EditOutlined";
+import IconButton from "@mui/material/IconButton";
+import Tooltip from "@mui/material/Tooltip";
 import Button from "@mui/material/Button";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
@@ -32,6 +35,8 @@ export interface ReviewRow {
   tags: string[];
   /** The AI only tagged this note: not rewritten. */
   flagged: boolean;
+  /** The quote can be changed with the quote picker. */
+  quoteEditable: boolean;
   /** The note already holds the text to land but the decision was never recorded. */
   recordOnly: boolean;
   /** A reviewer saved an edit that is not approved yet. */
@@ -78,6 +83,8 @@ export interface ReviewListProps {
   onHistory: (id: string) => void;
   /** "Inline" verse placement: the verse text drawn above its notes. Absent: pinned at the top. */
   renderVerseHead?: (verse: number) => ReactNode;
+  /** Open the quote picker for a note, anchored at its quote cell. */
+  onEditQuote: (id: string, anchor: HTMLElement) => void;
   /** Flips where the verse text shows (the V key). */
   onTogglePlacement: () => void;
   onStartEdit: () => void;
@@ -202,7 +209,7 @@ export function ReviewList(props: ReviewListProps) {
   const {
     rows, currentId, selectionScope, header, editingId, editor, footer, busy, actionsOff, showChecks,
     onSelect, onEdit, onApprove, onNext, onPrev, onPrevVerse, onNextVerse, onApproveCurrent,
-    onStartEdit, onStopEdit, onSaveEdit, onSaveDraft, onRestoreAi, onKeepCurrent, onUndoCurrent, onHistoryCurrent, onHistory, renderVerseHead, onTogglePlacement, bulk,
+    onStartEdit, onStopEdit, onSaveEdit, onSaveDraft, onRestoreAi, onKeepCurrent, onUndoCurrent, onHistoryCurrent, onHistory, renderVerseHead, onTogglePlacement, onEditQuote, bulk,
   } = props;
   const theme = useTheme();
   const dark = theme.palette.mode === "dark";
@@ -220,15 +227,35 @@ export function ReviewList(props: ReviewListProps) {
     return () => ro.disconnect();
   }, []);
 
-  // Keep the current row in view below the pinned header as the cursor moves.
-  // The first note of a verse brings its inline verse text into view too.
+  // Inline verses: rows grouped by verse (a run of rows with the same verse).
   const inline = renderVerseHead != null;
+  const groups = useMemo(() => {
+    if (!inline) return [{ key: "all", verse: 0, rows }];
+    const out: Array<{ key: string; verse: number; rows: ReviewRow[] }> = [];
+    for (const r of rows) {
+      const last = out[out.length - 1];
+      if (last && last.verse === r.item.verse) last.rows.push(r);
+      else out.push({ key: r.item.id, verse: r.item.verse, rows: [r] });
+    }
+    return out;
+  }, [rows, inline]);
+
+  // Keep the current row in view below the pinned header (and, inline, below
+  // its pinned verse) as the cursor moves. The first note of a verse brings
+  // its verse into view too.
   useEffect(() => {
     if (!currentId) return;
-    const el = scrollRef.current?.querySelector<HTMLElement>(`[data-review-row="${CSS.escape(currentId)}"]`);
-    const head = el?.previousElementSibling;
-    if (head instanceof HTMLElement && head.dataset.reviewVerseHead != null) head.scrollIntoView({ block: "nearest" });
-    el?.scrollIntoView({ block: "nearest" });
+    const box = scrollRef.current;
+    const el = box?.querySelector<HTMLElement>(`[data-review-row="${CSS.escape(currentId)}"]`);
+    if (!box || !el) return;
+    const head = el.closest("[data-review-verse-group]")?.querySelector<HTMLElement>("[data-review-verse-head]");
+    if (head && el.previousElementSibling === head) head.scrollIntoView({ block: "nearest" });
+    el.scrollIntoView({ block: "nearest" });
+    if (head) {
+      // The pinned verse covers the top of the list: move a row hidden under it into view.
+      const covered = box.getBoundingClientRect().top + stickyH + head.offsetHeight - el.getBoundingClientRect().top;
+      if (covered > 0) box.scrollTop -= covered + 4;
+    }
   }, [currentId, stickyH, inline]);
 
   // Keyboard focus must stay in the list for the shortcuts to work: when the
@@ -358,6 +385,11 @@ export function ReviewList(props: ReviewListProps) {
     } else if (code === "KeyV" && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
       e.preventDefault();
       if (!e.repeat) onTogglePlacement();
+    } else if (code === "KeyQ" && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault();
+      if (!e.repeat && currentId) {
+        scrollRef.current?.querySelector<HTMLElement>(`[data-review-row="${CSS.escape(currentId)}"] [data-review-quote-edit]`)?.click();
+      }
     } else if (code === "KeyH" && !e.shiftKey) {
       e.preventDefault();
       if (!e.repeat && !busy) onHistoryCurrent();
@@ -444,19 +476,9 @@ export function ReviewList(props: ReviewListProps) {
           role="list"
           sx={{ bgcolor: "background.paper", border: "1px solid", borderColor: "divider", borderRadius: "0 0 10px 10px" }}
         >
-          {rows.map((r, i) => {
+          {groups.map((g) => {
+            const body = g.rows.map((r) => {
             const id = r.item.id;
-            const verseHead =
-              renderVerseHead && (i === 0 || rows[i - 1].item.verse !== r.item.verse) ? (
-                <Box
-                  key={`v-${id}`}
-                  role="listitem"
-                  data-review-verse-head={r.item.verse}
-                  sx={{ scrollMarginTop: `${stickyH + 4}px` }}
-                >
-                  {renderVerseHead(r.item.verse)}
-                </Box>
-              ) : null;
             const approved = r.state === "approved" || r.state === "approvedEdited";
             const closed = r.state === "kept" || r.state === "removed";
             const circleLabel = approved
@@ -473,9 +495,8 @@ export function ReviewList(props: ReviewListProps) {
             const canClickCircle = (approved ? r.undoable : !closed && r.approvable) && !actionsOff && !busy && !editing;
             const ringColor = approved || r.approvable ? ok : r.state === "kept" ? "#70C9CC" : r.state === "removed" ? theme.palette.error.main : "text.disabled";
             return (
-              <Fragment key={id}>
-              {verseHead}
               <Box
+                key={id}
                 role="listitem"
                 data-review-row={id}
                 aria-current={r.isCurrent ? "true" : undefined}
@@ -647,18 +668,51 @@ export function ReviewList(props: ReviewListProps) {
                 </Button>
                 </Box>
 
-                <Typography
-                  component="p"
-                  dir="auto"
-                  data-review-quote=""
-                  sx={{ m: 0, paddingBlockStart: 0.5, fontFamily: ORIGINAL_FONT_STACK, fontSize: "1rem", lineHeight: 1.55, textAlign: "start", minWidth: 0 }}
-                >
-                  {r.quote || "—"}
-                </Typography>
+                <Box sx={{ display: "flex", alignItems: "flex-start", gap: 0.25, minWidth: 0 }}>
+                  <Typography
+                    component="p"
+                    dir="auto"
+                    data-review-quote=""
+                    sx={{ m: 0, paddingBlockStart: 0.5, fontFamily: ORIGINAL_FONT_STACK, fontSize: "1rem", lineHeight: 1.55, textAlign: "start", minWidth: 0, flex: 1 }}
+                  >
+                    {r.quote || "—"}
+                  </Typography>
+                  {r.quoteEditable && (
+                    <Tooltip title="Change the quote (Q)">
+                      <span>
+                        <IconButton
+                          size="small"
+                          data-review-quote-edit={id}
+                          aria-label={`Change the quote of note ${id}`}
+                          disabled={busy || editing}
+                          onClick={(e) => onEditQuote(id, e.currentTarget)}
+                          sx={{ mt: 0.25, color: "text.secondary" }}
+                        >
+                          <EditIcon sx={{ fontSize: 16 }} />
+                        </IconButton>
+                      </span>
+                    </Tooltip>
+                  )}
+                </Box>
 
                 <NoteCells row={r} editing={editingId === id} editor={editor} actionsOff={actionsOff} onEdit={() => onEdit(id)} />
               </Box>
-              </Fragment>
+            );
+            });
+            if (!renderVerseHead) return body;
+            // Inline verses: the verse and its notes are one group, so the
+            // verse stays pinned under the column header while its notes scroll.
+            return (
+              <Box key={`g-${g.key}`} role="none" data-review-verse-group={g.verse}>
+                <Box
+                  role="listitem"
+                  data-review-verse-head={g.verse}
+                  sx={{ position: "sticky", top: `${stickyH}px`, zIndex: 2, bgcolor: "background.paper", scrollMarginTop: `${stickyH + 4}px` }}
+                >
+                  {renderVerseHead(g.verse)}
+                </Box>
+                {body}
+              </Box>
             );
           })}
         </Box>

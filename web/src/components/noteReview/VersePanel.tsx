@@ -1,12 +1,15 @@
-// The current note's verse in three columns side by side: ULT | UST | the
-// original language (UHB for the Old Testament, UGNT for the New Testament).
-// Three equal columns, stacked below 900px.
+// The current note's verse: its number at the far left, then three columns
+// side by side: ULT | UST | the original language (UHB for the Old Testament,
+// UGNT for the New Testament). Stacked below 900px.
 
 import Box from "@mui/material/Box";
 import Typography from "@mui/material/Typography";
-import { alpha } from "@mui/material/styles";
-import type { ChapterPayload } from "../../sync/api";
+import { alpha, useTheme } from "@mui/material/styles";
+import type { ChapterPayload, VerseDto } from "../../sync/api";
 import { ORIGINAL_FONT_STACK, highlightSplit, pickVersionKey, verseTextFor } from "../../lib/noteReview";
+import { renderHighlightedHTML } from "../../lib/highlight";
+import { markHighlightSx } from "../../lib/highlightStyles";
+import { rowHighlightsFor } from "../../lib/verseRange";
 
 const KINDLE = "#E59D33";
 
@@ -15,15 +18,20 @@ function Column({
   text,
   dir,
   quote,
+  html,
   small,
 }: {
   label: string;
   text: string;
   dir?: "rtl" | "ltr";
   quote?: string | null;
+  /** The verse drawn from its word data with the note's words marked, the
+   *  way the main editor marks them. Null when nothing could be marked. */
+  html?: string | null;
   small?: boolean;
 }) {
-  const split = quote ? highlightSplit(text, quote) : null;
+  const theme = useTheme();
+  const split = !html && quote ? highlightSplit(text, quote) : null;
   return (
     <Box sx={{ minWidth: 0 }}>
       <Typography
@@ -33,13 +41,14 @@ function Column({
         {label}
       </Typography>
       <Typography
-        component="p"
+        component="div"
         dir={dir ?? "auto"}
         lang={dir === "rtl" ? "he" : undefined}
         data-review-verse={label}
-        sx={{ m: 0, fontSize: small ? "0.875rem" : "1rem", lineHeight: small ? 1.45 : 1.55, textAlign: "start", unicodeBidi: "isolate", ...(dir === "rtl" || dir === "ltr" ? { fontFamily: ORIGINAL_FONT_STACK } : {}) }}
+        sx={{ m: 0, fontSize: small ? "0.875rem" : "1rem", lineHeight: small ? 1.45 : 1.55, textAlign: "start", unicodeBidi: "isolate", ...(dir === "rtl" || dir === "ltr" ? { fontFamily: ORIGINAL_FONT_STACK } : {}), ...markHighlightSx(theme.palette.mode) }}
+        {...(html ? { dangerouslySetInnerHTML: { __html: html } } : {})}
       >
-        {text === "" ? (
+        {html ? undefined : text === "" ? (
           <Box component="em" sx={{ color: "text.secondary" }}>
             —
           </Box>
@@ -59,16 +68,44 @@ function Column({
   );
 }
 
+// The verse row holding verse `v` (a bridge row covers several verses).
+function verseRowFor(verses: Record<number, VerseDto> | undefined, v: number): VerseDto | undefined {
+  if (!verses) return undefined;
+  const rows = Object.values(verses);
+  return rows.find((r) => r.verse === v) ?? rows.find((r) => r.verse_end != null && r.verse <= v && v <= r.verse_end);
+}
+
+// The verse with the note's quote marked: in the original by the words
+// themselves, in ULT/UST by the words aligned to them. Null when the verse has
+// no word data or nothing matched, so the caller falls back to plain text.
+function markedHtml(
+  versesByVersion: ChapterPayload["verses"],
+  key: string,
+  origKey: string | null,
+  verse: number,
+  quote: string,
+  occurrence: number | null,
+): string | null {
+  const row = verseRowFor(versesByVersion[key], verse);
+  const verseObjects = (row?.content as { verseObjects?: unknown[] } | null)?.verseObjects;
+  if (!row || !Array.isArray(verseObjects)) return null;
+  const source = origKey ? versesByVersion[origKey] : undefined;
+  const marks = rowHighlightsFor(key.toUpperCase(), row, quote, occurrence, source, verse);
+  return marks.size > 0 ? renderHighlightedHTML(verseObjects, marks) : null;
+}
+
 export function VersePanel({
   versesByVersion,
   verse,
   quote,
+  occurrence = null,
   loading,
   inline,
 }: {
   versesByVersion: ChapterPayload["verses"] | null;
   verse: number | null;
   quote: string | null;
+  occurrence?: number | null;
   loading: boolean;
   /** Drawn above its verse's notes in the list, not pinned at the top. */
   inline?: boolean;
@@ -79,6 +116,8 @@ export function VersePanel({
   const orig = pickVersionKey(keys, ["UHB", "UGNT"]);
   const text = (k: string | null) =>
     k && versesByVersion && verse != null ? verseTextFor(versesByVersion[k], verse) : "";
+  const marked = (k: string | null) =>
+    k && quote && versesByVersion && verse != null ? markedHtml(versesByVersion, k, orig, verse, quote, occurrence) : null;
   return (
     <Box
       data-review-verse-panel={inline ? "inline" : "top"}
@@ -102,7 +141,8 @@ export function VersePanel({
               overflowY: "auto",
             }),
         display: "grid",
-        gridTemplateColumns: { xs: "1fr", md: "repeat(3, minmax(0, 1fr))" },
+        // The verse number first, at the far left, then the three versions.
+        gridTemplateColumns: { xs: "1fr", md: "2.25rem repeat(3, minmax(0, 1fr))" },
         gap: { xs: 1, md: 2 },
       }}
     >
@@ -112,12 +152,21 @@ export function VersePanel({
         </Typography>
       ) : (
         <>
-          <Column label={inline ? `ULT ${verse}` : "ULT"} text={text(ult)} small={inline} />
-          <Column label="UST" text={text(ust)} small={inline} />
+          <Typography
+            component="div"
+            data-review-verse-number={verse}
+            aria-label={`Verse ${verse}`}
+            sx={{ fontSize: inline ? "1.25rem" : "1.5rem", fontWeight: 700, lineHeight: 1.1, color: "text.secondary", paddingBlockStart: "2px" }}
+          >
+            {verse}
+          </Typography>
+          <Column label="ULT" text={text(ult)} html={marked(ult)} small={inline} />
+          <Column label="UST" text={text(ust)} html={marked(ust)} small={inline} />
           <Column
             small={inline}
             label={orig ? orig.toUpperCase() : "Original"}
             text={text(orig)}
+            html={marked(orig)}
             dir={orig?.toUpperCase() === "UHB" ? "rtl" : "ltr"}
             quote={quote}
           />

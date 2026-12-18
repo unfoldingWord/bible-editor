@@ -77,6 +77,14 @@ import { RowHistoryDialog } from "../RowHistoryDialog";
 import { EditorTools } from "./EditorTools";
 import { currentHistoryVersion, reviewHistoryVersions, REVIEW_HISTORY_FIELDS } from "../../lib/noteReviewHistory";
 import type { RowHistoryEntry } from "../../sync/api";
+import { QuoteBuilderPopper } from "../QuoteBuilderPopper";
+import { quoteBuildSegmentsForRow } from "../../lib/quoteBuildSegments";
+import { buildQuoteFromSegments, selectionFromSegments } from "../../lib/quoteBuilder";
+import type { HighlightKey } from "../../lib/highlight";
+import { buildVerseIndex } from "../../lib/verseRange";
+import { collectStrongs } from "../../lib/hebrewLine";
+import { nfc } from "../../lib/hebrew";
+import { useLexicon } from "../../hooks/useLexicon";
 
 interface Props {
   book: string;
@@ -255,6 +263,7 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
           originalType: shortSupportRef(item.master_support_reference ?? tn?.support_reference),
           isCurrent: item.id === currentId,
           tags: splitTags(item.ai_tags),
+          quoteEditable: !locked && !viewer && !item.row_gone && item.current_version != null && tn != null,
           flagged: isFlaggedOnly(item),
           // Saved but not recorded: the note already holds the text to land, the decision is missing.
           recordOnly: status === "approved" && item.status === "pending",
@@ -524,6 +533,65 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
       busyRef.current = false;
       setBusy(false);
     }
+  };
+
+  // ── quote ──────────────────────────────────────────────────────────────
+  // The quote is not part of the review: the main editor's quote picker
+  // edits it, and saving writes the note's quote and occurrence right away
+  // (a normal note PATCH, like the main editor), whatever the review decision.
+  const [quoteEdit, setQuoteEdit] = useState<{ id: string; anchor: HTMLElement } | null>(null);
+  const [quoteKeys, setQuoteKeys] = useState<Set<HighlightKey>>(() => new Set());
+  const verseIndex = useMemo(() => {
+    const out: Record<string, ReturnType<typeof buildVerseIndex>> = {};
+    for (const [bv, vs] of Object.entries(chapterData?.verses ?? {})) out[bv] = buildVerseIndex(vs);
+    return out;
+  }, [chapterData]);
+  const quoteRow = quoteEdit ? tnById.get(quoteEdit.id) : undefined;
+  const quoteSegments = useMemo(
+    () => (quoteRow ? quoteBuildSegmentsForRow(quoteRow, "tn", verseIndex) : []),
+    [quoteRow, verseIndex],
+  );
+  const quoteStrongs = useMemo(() => quoteSegments.flatMap((seg) => collectStrongs(seg.uhb)), [quoteSegments]);
+  const quoteLexicon = useLexicon(quoteStrongs);
+  // A new book or chapter, or the editor opening, closes the picker.
+  useEffect(() => setQuoteEdit(null), [book, chapter, editingId]);
+
+  const startQuoteEdit = (id: string, anchor: HTMLElement) => {
+    const item = items.find((i) => i.id === id);
+    const tn = tnById.get(id);
+    if (!item || !tn || editing || busy || actionsOff || item.row_gone || item.current_version == null) return;
+    setCursorId(id);
+    setQuoteKeys(selectionFromSegments(quoteBuildSegmentsForRow(tn, "tn", verseIndex), tn.quote, tn.occurrence));
+    setQuoteEdit({ id, anchor });
+  };
+  const toggleQuoteKey = (key: HighlightKey) =>
+    setQuoteKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  const commitQuote = () => {
+    const target = quoteEdit;
+    setQuoteEdit(null);
+    if (!target) return;
+    const item = items.find((i) => i.id === target.id);
+    const tn = tnById.get(target.id);
+    const built = buildQuoteFromSegments(quoteSegments, quoteKeys);
+    if (!item || !tn || !built || item.current_version == null) return;
+    // Nothing to save when the quote and occurrence are unchanged (a stored
+    // quote may be NFC while the picker builds the source's own form).
+    if (nfc(built.quote) === nfc(tn.quote ?? "") && built.occurrence === (tn.occurrence ?? 1)) return;
+    const version = item.current_version;
+    void guarded(async () => {
+      try {
+        await api.patchRow<TnRow>("tn", item.id, version, { quote: built.quote, occurrence: built.occurrence }, { book });
+      } catch (e) {
+        return reviewErrorMessage(e, "patch");
+      }
+      reload();
+      return null;
+    });
   };
 
   const approveItem = (item: NoteReviewItem) => {
@@ -1049,7 +1117,7 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
             </>
           )}
           <Typography variant="caption" color="text.secondary" sx={{ marginInlineStart: "auto !important", textAlign: "end" }}>
-            J/K move · A approve · E edit · O keep original · U undo · H history · R back to AI rewrite · X check · [ ] verse · V verse top/inline
+            J/K move · A approve · E edit · O keep original · U undo · H history · Q quote · R back to AI rewrite · X check · [ ] verse · V verse top/inline
           </Typography>
         </Stack>
       </Box>
@@ -1111,7 +1179,7 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
         selectionScope={`${book}:${chapter}`}
         header={
           placement === "top" ? (
-            <VersePanel versesByVersion={chapterData?.verses ?? null} verse={current?.verse ?? null} quote={origQuote} loading={false} />
+            <VersePanel versesByVersion={chapterData?.verses ?? null} verse={current?.verse ?? null} quote={origQuote} occurrence={tnCurrent?.occurrence ?? null} loading={false} />
           ) : null
         }
         renderVerseHead={
@@ -1122,6 +1190,7 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
                   versesByVersion={chapterData?.verses ?? null}
                   verse={v}
                   quote={current?.verse === v ? origQuote : null}
+                  occurrence={current?.verse === v ? (tnCurrent?.occurrence ?? null) : null}
                   loading={false}
                 />
               )
@@ -1129,6 +1198,7 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
         }
         onTogglePlacement={togglePlacement}
         editingId={editingId}
+        onEditQuote={startQuoteEdit}
         editor={editor}
         footer={footer}
         busy={busy}
@@ -1189,6 +1259,22 @@ export function NoteReviewScreen({ book, chapter, onNavigate, onExit }: Props) {
         </Alert>
       )}
       {body}
+      {quoteEdit && quoteRow && (
+        <QuoteBuilderPopper
+          open
+          anchorEl={quoteEdit.anchor}
+          placement="bottom-start"
+          book={book}
+          chapter={chapter}
+          segments={quoteSegments}
+          lexiconMap={quoteLexicon}
+          selectedKeys={quoteKeys}
+          onToggleKey={toggleQuoteKey}
+          onSelectKeys={(keys) => setQuoteKeys((prev) => new Set([...prev, ...keys]))}
+          onCancel={() => setQuoteEdit(null)}
+          onCommit={commitQuote}
+        />
+      )}
       {historyItem && historyVersions && (
         <RowHistoryDialog
           open
