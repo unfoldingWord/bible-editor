@@ -1,15 +1,16 @@
-// Non-destructive prod-D1 UHB refresh generator (DRY RUN ONLY).
+// Non-destructive prod-D1 source-text (UHB and UGNT) refresh generator (DRY RUN ONLY).
 //
 // Upstream unfoldingWord/hbo_uhb got ketiv-qere corrections. D1's `verses`
-// rows for bible_version='UHB' were seeded once (bookImport.ts, at whatever
-// time each book was first loaded) and are never touched by the nightly
-// reimport (bookReimport.ts only refreshes ULT/UST; UHB/UGNT are read-only
-// reference rows it treats as the *source* for alignment reconciliation, not
-// something it writes). So a hand-run refresh is the only way to pull in an
-// upstream UHB fix.
+// rows for bible_version='UHB' ('UGNT', from el-x-koine_ugnt, for an NT book)
+// were seeded once (bookImport.ts, at whatever time each book was first
+// loaded) and are never touched by the nightly reimport (bookReimport.ts only
+// refreshes ULT/UST; UHB/UGNT are read-only reference rows it treats as the
+// *source* for alignment reconciliation, not something it writes). So a hand-run refresh is the only way to pull in an
+// upstream source-text fix. The script and its output files keep their
+// UHB-only names.
 //
 // This script is READ-ONLY against prod: it queries prod D1 (remote) for the
-// current UHB rows, fetches current hbo_uhb master USFM live, reparses it with
+// current source rows, fetches the current master USFM live, reparses it with
 // the exact same canonical pipeline production import uses
 // (extractVersesForRange in api/src/importParsers.ts — the function
 // bookImport.ts's insertVerses() and bookReimport.ts's chapter-reimport both
@@ -25,16 +26,18 @@
 // Requires: prod D1 read access (the same wrangler login used elsewhere in
 // this repo) and network access to git.door43.org.
 
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 // Same canonical parse pipeline production import/reimport uses. Node 24
 // strips the .ts types on import (see scripts/import-book.mjs for the same
 // pattern).
 import { extractVersesForRange } from "../api/src/importParsers.ts";
-import { BOOK_NUMBERS } from "../api/src/dcsSources.ts";
+import { BOOK_NUMBERS, NT_BOOKS } from "../api/src/dcsSources.ts";
+import { BOOKS_SQL, REPO, masterBlobs, sourceFileText } from "./watchdog/sourceTextCheck.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..");
@@ -44,16 +47,17 @@ const wranglerBin = resolve(repoRoot, "node_modules/wrangler/bin/wrangler.js");
 const GENERATED_UPDATED_AT = Math.floor(Date.now() / 1000); // epoch seconds, stamped at generation time
 const CHURN_THRESHOLD = 0.6; // flag if changed/total exceeds this for a book
 const MIN_USFM_BYTES = 500; // below this, treat as a suspiciously short fetch
+const CONCURRENCY = 4; // books read at once
 
 // ---------- D1 (remote, prod) query helper ----------
 // Invokes wrangler's own JS entry point directly via `node <bin.js> ...`
-// rather than through npx/npx.cmd + a shell — on Windows, execFileSync with
+// rather than through npx/npx.cmd + a shell — on Windows, execFile with
 // shell:true mangles quoting of a multi-word --command string (cmd.exe just
 // concatenates args without re-escaping), and `--file` mode uses D1's bulk
 // "import" API which returns an execution summary instead of SELECT rows.
 // Calling the underlying wrangler.js with process.execPath avoids both.
-function d1Query(sql) {
-  const out = execFileSync(
+async function d1Query(sql) {
+  const { stdout: out } = await promisify(execFile)(
     process.execPath,
     [
       wranglerBin,
@@ -99,59 +103,22 @@ function canonicalJSON(v) {
   return JSON.stringify(canonicalize(v));
 }
 
-// ---------- DCS raw fetch, with a short-read guard ----------
-async function fetchUhbUsfm(book) {
-  const num = BOOK_NUMBERS[book];
-  if (!num) return { ok: false, reason: `unknown book code: ${book}` };
-  const url = `https://git.door43.org/unfoldingWord/hbo_uhb/raw/branch/master/${num}-${book}.usfm`;
-  let res;
+// ---------- Door43 fetch, verified against the file's git blob sha ----------
+// Fail closed: a file we cannot verify byte-for-byte is not authoritative. A
+// partial body must never become the source of UPDATEs applied to prod. Door43
+// gzips these files and then sends no Content-Length, so the check is the sha
+// Door43 lists for the file (#1578). `blobs` caches each repo's file list.
+async function fetchSourceUsfm(book, bibleVersion, blobs) {
   try {
-    res = await fetch(url);
+    const num = Object.hasOwn(BOOK_NUMBERS, book) ? BOOK_NUMBERS[book] : null;
+    if (!num) throw new Error(`unknown book code: ${book}`);
+    const repo = REPO[bibleVersion];
+    const text = await sourceFileText(repo, `${num}-${book}.usfm`, await (blobs[repo] ??= masterBlobs(repo)));
+    if (text.length < MIN_USFM_BYTES) throw new Error(`suspiciously short body (${text.length} chars)`);
+    return { ok: true, text };
   } catch (e) {
-    return { ok: false, reason: `network error: ${e?.message ?? e}`, url };
+    return { ok: false, reason: `${e?.message ?? e}${e?.cause ? ` (${e.cause.message ?? e.cause})` : ""}` };
   }
-  if (!res.ok) return { ok: false, reason: `HTTP ${res.status}`, url };
-  const buf = await res.arrayBuffer();
-  const cl = res.headers.get("content-length");
-  // Fail closed: a response we cannot verify byte-for-byte is not
-  // authoritative. This is the exact truncated-fetch failure class that has
-  // bitten this repo before (TWL PSA clobber, shrink guard) — a partial body
-  // must never be treated as the source of truth for UPDATEs applied to prod.
-  if (cl == null) {
-    return {
-      ok: false,
-      reason: `no Content-Length header — cannot verify fetch completeness (fail-closed)`,
-      url,
-      completenessFailure: true,
-    };
-  }
-  const expected = Number(cl);
-  if (!Number.isFinite(expected)) {
-    return {
-      ok: false,
-      reason: `unparseable Content-Length header: ${JSON.stringify(cl)} (fail-closed)`,
-      url,
-      completenessFailure: true,
-    };
-  }
-  // >= , not === : fetch() exposes the DECODED body, but Content-Length can
-  // describe the compressed wire bytes, so a valid content-encoded response
-  // can legitimately have buf.byteLength > expected. Mirror fetchText()'s
-  // comparison (api/src/dcsSources.ts) — only a SHORTER-than-declared body is
-  // truncation; a longer one is not evidence of anything wrong.
-  if (buf.byteLength < expected) {
-    return {
-      ok: false,
-      reason: `short read (got ${buf.byteLength}B, expected ${expected}B) — truncated fetch (fail-closed)`,
-      url,
-      completenessFailure: true,
-    };
-  }
-  const text = new TextDecoder("utf-8").decode(buf);
-  if (text.length < MIN_USFM_BYTES) {
-    return { ok: false, reason: `suspiciously short body (${text.length} chars)`, url };
-  }
-  return { ok: true, text, url };
 }
 
 function snippet(s, n = 80) {
@@ -161,12 +128,33 @@ function snippet(s, n = 80) {
 
 // Returns whether any book was rejected. query and outDir are injectable for tests.
 export async function main({ query = d1Query, outDir = resolve(repoRoot, "scripts/out") } = {}) {
-  console.log("Refreshing UHB from unfoldingWord/hbo_uhb master against prod D1 (DRY RUN — no writes).\n");
+  console.log("Refreshing UHB/UGNT from unfoldingWord/hbo_uhb and el-x-koine_ugnt master against prod D1 (DRY RUN — no writes).\n");
 
-  const books = (
-    await query(`SELECT DISTINCT book FROM verses WHERE bible_version='UHB' ORDER BY book`)
-  ).map((r) => r.book);
-  console.log(`Found ${books.length} UHB books in prod D1: ${books.join(", ")}\n`);
+  // Every loaded book, so one with no source rows at all is rejected below
+  // rather than left out.
+  const books = (await query(BOOKS_SQL)).map((r) => r.book);
+  console.log(`Found ${books.length} books in prod D1: ${books.join(", ")}\n`);
+
+  // Read both sides of every book first, a few at a time; the loop below then
+  // reports in book order.
+  const blobs = {};
+  const loaded = new Map();
+  const queue = [...books];
+  await Promise.all(
+    Array.from({ length: CONCURRENCY }, async () => {
+      while (queue.length > 0) {
+        const book = queue.shift();
+        const bibleVersion = NT_BOOKS.has(book) ? "UGNT" : "UHB";
+        const fetched = await fetchSourceUsfm(book, bibleVersion, blobs);
+        const d1Rows = fetched.ok
+          ? await query(
+              `SELECT chapter, verse, verse_end, content_json, plain_text, version FROM verses WHERE book=${q(book)} AND bible_version=${q(bibleVersion)} ORDER BY chapter, verse`,
+            )
+          : [];
+        loaded.set(book, { bibleVersion, fetched, d1Rows });
+      }
+    }),
+  );
 
   const sqlLines = [];
   sqlLines.push("-- Auto-generated by scripts/refresh-uhb.mjs. DRY RUN OUTPUT — review before applying.");
@@ -188,14 +176,10 @@ export async function main({ query = d1Query, outDir = resolve(repoRoot, "script
       continue;
     }
 
-    const fetched = await fetchUhbUsfm(book);
+    const { bibleVersion, fetched, d1Rows } = loaded.get(book);
     if (!fetched.ok) {
-      if (fetched.completenessFailure) {
-        console.error(`  !! ${book}: REJECTED (fail-closed) — ${fetched.reason}`);
-        hadRejection = true;
-      } else {
-        console.warn(`  ! ${book}: SKIPPED — ${fetched.reason}`);
-      }
+      console.error(`  !! ${book}: REJECTED (fail-closed) — ${fetched.reason}`);
+      hadRejection = true;
       skippedBooks.push({ book, reason: fetched.reason });
       continue;
     }
@@ -214,15 +198,12 @@ export async function main({ query = d1Query, outDir = resolve(repoRoot, "script
       continue;
     }
 
-    const d1Rows = await query(
-      `SELECT chapter, verse, verse_end, content_json, plain_text, version FROM verses WHERE book=${q(book)} AND bible_version='UHB' ORDER BY chapter, verse`,
-    );
     const d1ByKey = new Map(d1Rows.map((r) => [`${r.chapter}:${r.verse}`, r]));
     const freshKeys = new Set(fresh.map((v) => `${v.chapter}:${v.verse}`));
 
     // Computed before we touch a single verse: if the fresh fetch is missing
     // verses D1 already has, that's the same truncated-fetch failure class as
-    // the Content-Length gate above — a fetch/parse that appears to have lost
+    // the blob-sha gate above — a fetch/parse that appears to have lost
     // verses must not be treated as authoritative for the verses it DID find.
     const droppedFromD1 = [...d1ByKey.keys()].filter((k) => !freshKeys.has(k)).length;
 
@@ -292,7 +273,7 @@ export async function main({ query = d1Query, outDir = resolve(repoRoot, "script
       changedCount++;
       changedRefs.push(key);
 
-      const rowKey = `${book}/${v.chapter}/${v.verse}/UHB`;
+      const rowKey = `${book}/${v.chapter}/${v.verse}/${bibleVersion}`;
       const prevVersion = d1Row.version;
       const newVersion = d1Row.version + 1;
       const payloadJson = JSON.stringify({ plain_text: v.plainText, content: v.contentJson });
@@ -302,7 +283,7 @@ export async function main({ query = d1Query, outDir = resolve(repoRoot, "script
       // and apply no-ops instead of getting silently overwritten. See the
       // expected-count comment block appended to the end of the file.
       bookSqlLines.push(
-        `UPDATE verses SET content_json=${q(v.contentJson)}, plain_text=${q(v.plainText)}, verse_end=${q(v.verseEnd)}, version=version+1, updated_at=${GENERATED_UPDATED_AT} WHERE book=${q(book)} AND chapter=${q(v.chapter)} AND verse=${q(v.verse)} AND bible_version='UHB' AND version=${q(prevVersion)};`,
+        `UPDATE verses SET content_json=${q(v.contentJson)}, plain_text=${q(v.plainText)}, verse_end=${q(v.verseEnd)}, version=version+1, updated_at=${GENERATED_UPDATED_AT} WHERE book=${q(book)} AND chapter=${q(v.chapter)} AND verse=${q(v.verse)} AND bible_version=${q(bibleVersion)} AND version=${q(prevVersion)};`,
       );
       // Same interleaved UPDATE + edit_log-INSERT-gated-on-changes()>0 shape
       // bookReimport.ts's reimportVersesForChapter uses (logEditStmt call
@@ -310,7 +291,7 @@ export async function main({ query = d1Query, outDir = resolve(repoRoot, "script
       // audit row conditional on the immediately-preceding UPDATE actually
       // landing, instead of logging a phantom restorable version.
       bookSqlLines.push(
-        `INSERT INTO edit_log (kind, row_key, book, user_id, prev_version, new_version, action, payload_json, source) SELECT 'verse', ${q(rowKey)}, ${q(book)}, NULL, ${q(prevVersion)}, ${q(newVersion)}, 'update', ${q(payloadJson)}, 'uhb_refresh' WHERE changes() > 0;`,
+        `INSERT INTO edit_log (kind, row_key, book, user_id, prev_version, new_version, action, payload_json, source) SELECT 'verse', ${q(rowKey)}, ${q(book)}, NULL, ${q(prevVersion)}, ${q(newVersion)}, 'update', ${q(payloadJson)}, ${q(`${bibleVersion.toLowerCase()}_refresh`)} WHERE changes() > 0;`,
       );
       bookManifest.push({
         book,
@@ -374,7 +355,7 @@ export async function main({ query = d1Query, outDir = resolve(repoRoot, "script
 
   console.log("\n==== Summary ====");
   console.log(`Books processed: ${books.length - skippedBooks.length} / ${books.length}`);
-  console.log(`Total UHB verses examined: ${grandTotal}`);
+  console.log(`Total verses examined:     ${grandTotal}`);
   console.log(`Total verses changed:      ${grandChanged}`);
   if (skippedBooks.length > 0) {
     console.log(`\nSkipped books (no SQL emitted for these):`);

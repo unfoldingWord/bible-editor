@@ -23,7 +23,7 @@ import { extractVersesForRange } from "../../api/src/importParsers.ts";
 import { collectSourceWords } from "../../web/src/lib/highlight.ts";
 
 const DOOR43 = "https://git.door43.org";
-const REPO = { UHB: "hbo_uhb", UGNT: "el-x-koine_ugnt" };
+export const REPO = { UHB: "hbo_uhb", UGNT: "el-x-koine_ugnt" };
 
 // Every loaded book, with how many source rows we hold (0 = none).
 export const BOOKS_SQL = `SELECT book, sum(bible_version = 'UHB') uhb, sum(bible_version = 'UGNT') ugnt
@@ -95,11 +95,18 @@ async function httpGet(url, signal) {
 }
 
 // path -> blob sha for every file on the repo's master.
-async function masterBlobs(repo, get, signal) {
+export async function masterBlobs(repo, get = httpGet, signal) {
   const url = `${DOOR43}/api/v1/repos/unfoldingWord/${repo}/git/trees/master?per_page=1000`;
   const tree = JSON.parse((await get(url, signal)).toString("utf8"))?.tree;
   if (!Array.isArray(tree)) throw new Error(`Door43 file list for ${repo} has no tree`);
   return new Map(tree.map((t) => [t.path, t.sha]));
+}
+
+// One file's verified text; `blobs` is masterBlobs() of the same repo.
+export async function sourceFileText(repo, path, blobs, get = httpGet, signal) {
+  const sha = blobs.get(path);
+  if (!sha) throw new Error(`${path} is not in Door43's ${repo} file list`);
+  return verifiedText(await get(`${DOOR43}/unfoldingWord/${repo}/raw/blob/${sha}`, signal), sha);
 }
 
 // query(sql, signal) -> rows; get(url, signal) -> Buffer (injectable for tests).
@@ -124,10 +131,8 @@ export async function checkSourceText({ query, get = httpGet, concurrency = 4, b
       const num = Object.hasOwn(BOOK_NUMBERS, book) ? BOOK_NUMBERS[book] : null;
       if (!num) throw new Error("unknown book code");
       if (!count) throw new Error(`we hold no ${version} rows for it`);
-      const path = `${num}-${book}.usfm`;
-      const sha = (await blobsFor(REPO[version])).get(path);
-      if (!sha) throw new Error(`${path} is not in Door43's ${REPO[version]} file list`);
-      const text = verifiedText(await get(`${DOOR43}/unfoldingWord/${REPO[version]}/raw/blob/${sha}`, signal), sha);
+      const repo = REPO[version];
+      const text = await sourceFileText(repo, `${num}-${book}.usfm`, await blobsFor(repo), get, signal);
       const rows = await query(rowsSql(book, version), signal);
       if (rows.length !== count) throw new Error(`read ${rows.length} of our ${count} ${version} rows`);
       const verses = compareSourceBook(rows, text);
@@ -170,7 +175,7 @@ export function sourceTextLines(result) {
       `- Source text (UHB/UGNT) against Door43: **OUT OF DATE in ${differing.length} of ${checked} books checked**` +
         `${notChecked.length ? ` (plus ${notChecked.length} NOT CHECKED)` : ""}. Until our copy is refreshed, the nightly sync can ` +
         `decline Door43's matching ULT/UST corrections without a flag. A refresh is a production write and needs approval: ` +
-        `\`scripts/refresh-uhb.mjs\` is the script for UHB (it writes nothing for a book it rejects, so read its output); UGNT has no refresh script`,
+        `\`scripts/refresh-uhb.mjs\` generates the SQL for both (it writes nothing for a book it rejects, so read its output)`,
     );
     for (const d of differing) {
       const shown = d.verses.slice(0, SHOWN_VERSES).map((v) => (v.how === "words" ? v.ref : `${v.ref} ${v.how}`));

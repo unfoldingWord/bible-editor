@@ -46,7 +46,8 @@ function database(ours) {
 }
 
 // Door43 as it answers Node: no Content-Length, because the body is gzipped.
-// `served` overrides the bytes sent for a book; its listed sha stays.
+// `served` overrides the bytes sent for a book (null: the download fails); its
+// listed sha stays.
 function door43(files, served = {}) {
   return async (url) => {
     url = String(url);
@@ -56,7 +57,9 @@ function door43(files, served = {}) {
       return new Response(JSON.stringify({ tree: books.map((b) => ({ path: FILES[b][1], sha: blobSha(files[b]) })) }));
     }
     const book = books.find((b) => url.endsWith(blobSha(files[b])) || url.endsWith(`/raw/branch/master/${FILES[b][1]}`));
-    return book ? new Response(served[book] ?? files[book]) : new Response("not found", { status: 404 });
+    if (!book) return new Response("not found", { status: 404 });
+    if (served[book] === null) return new Response("", { status: 502 });
+    return new Response(served[book] ?? files[book]);
   };
 }
 
@@ -94,6 +97,13 @@ test("a file cut short inside its last verse is rejected, with no SQL", async ()
   assert.equal(r.rejected, true);
   assert.match(r.manifest.skippedBooks[0].reason, /incomplete/);
   assert.deepEqual(statements(r.sql), []);
+});
+
+test("a failed download is rejected, and the other books still go through", async () => {
+  const r = await run({ db: database({ OBA, "3JN": JN3 }), files: { "3JN": JN3.replace("G00270", "G00271"), OBA }, served: { OBA: null } });
+  assert.deepEqual([r.rejected, r.manifest.totalChanged], [true, 1]);
+  assert.deepEqual(r.manifest.skippedBooks.map((s) => s.book), ["OBA"]);
+  assert.match(r.manifest.skippedBooks[0].reason, /HTTP 502/);
 });
 
 for (const [book, version, full, from, to] of [
