@@ -733,11 +733,19 @@ export class ExportWorkflow extends WorkflowEntrypoint<Env, ExportParams> {
           const msg = e instanceof Error ? e.message : String(e);
           console.error("export pre-reimport failed", { book, error: msg });
           try {
-            await step.do(`reimport-fail-alert-${book}`, async () =>
-              this.recordSyncFailureAlert(book, msg),
+            // Short retries (10 seconds a book at most): the engine default
+            // backs off for minutes, and one bad night can fail many books.
+            await step.do(
+              `reimport-fail-alert-${book}`,
+              { retries: { limit: 2, delay: "5 seconds", backoff: "constant" } },
+              async () => this.recordSyncFailureAlert(book, msg),
             );
-          } catch {
-            /* alert is best-effort; never let it abort the export run */
+          } catch (alertErr) {
+            // Alert is best-effort; never let it abort the export run.
+            console.error("export sync-failure alert lost", {
+              book,
+              error: alertErr instanceof Error ? alertErr.message : String(alertErr),
+            });
           }
         }
       }
@@ -4694,13 +4702,14 @@ export class ExportWorkflow extends WorkflowEntrypoint<Env, ExportParams> {
 
   // Banner alert when the pre-export sync for a book failed outright (e.g. the
   // Cloudflare subrequest cap). The export will skip any book left stale, so
-  // this is the heads-up that a manual re-sync is needed.
+  // this is the heads-up that a manual re-sync is needed. Throws when the write
+  // fails, so its step.do retries (#1571).
   private async recordSyncFailureAlert(book: string, detail: string): Promise<void> {
     const source = `export_sync_fail:${book}`;
     const message =
       `Benjamin — nightly pre-export sync failed for ${book}: ${detail.slice(0, 160)}. ` +
       `Any book left behind master is skipped by the freshness gate (not reverted); re-sync ${book} and re-export.`;
-    await this.writeAlert(source, message, `${this.env.DCS_BASE_URL}/unfoldingWord`);
+    await this.writeAlertOrThrow(source, message, `${this.env.DCS_BASE_URL}/unfoldingWord`);
   }
 
   // Non-blocking published-release drift detector. Fetches the latest STABLE
@@ -4843,8 +4852,18 @@ export class ExportWorkflow extends WorkflowEntrypoint<Env, ExportParams> {
     }
   }
 
-  // Replace-undismissed alert writer shared by the export-side alerts. Best
-  // effort: an alert-write failure must never fail or retry the export.
+  // Best-effort alert write: an alert-write failure must never fail or retry
+  // the export. The one exception, recordSyncFailureAlert, calls
+  // writeAlertOrThrow directly (#1571).
+  private async writeAlert(...args: Parameters<ExportWorkflow["writeAlertOrThrow"]>): Promise<void> {
+    try {
+      await this.writeAlertOrThrow(...args);
+    } catch (e) {
+      console.error("export alert write failed", { source: args[0], error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+
+  // Replace-undismissed alert writer shared by the export-side alerts.
   //
   // `kind` (issue #535) routes the row: 'review' (default) is a decision a
   // human still needs to make and stays in the personal banner
@@ -4857,7 +4876,7 @@ export class ExportWorkflow extends WorkflowEntrypoint<Env, ExportParams> {
   // is genuinely actionable, so 'review' stays the default; only callers
   // that explicitly say "this does not block the export" (the revert-report
   // records, the lock-override bypass record) pass 'record'.
-  private async writeAlert(
+  private async writeAlertOrThrow(
     source: string,
     message: string,
     linkUrl: string,
@@ -4866,67 +4885,65 @@ export class ExportWorkflow extends WorkflowEntrypoint<Env, ExportParams> {
     eventKey?: string,
     exportGeneration?: { book: string; resource: Resource; generation: string; observedAt: number },
   ): Promise<void> {
-    try {
-      if (kind === "record") {
-        if (exportGeneration) {
-          await this.env.DB.prepare(INSERT_EXPORT_RECORD_FOR_GENERATION_SQL)
-            .bind(
-              EXPORT_ALERT_USERNAME,
-              severity,
-              source,
-              message,
-              linkUrl,
-              eventKey ?? null,
-              exportGeneration.book,
-              exportGeneration.resource,
-              exportGeneration.generation,
-              exportGeneration.observedAt,
-            )
-            .run();
-        } else {
-          await appendSystemRecord(this.env, {
-            username: EXPORT_ALERT_USERNAME,
+    if (kind === "record") {
+      if (exportGeneration) {
+        await this.env.DB.prepare(INSERT_EXPORT_RECORD_FOR_GENERATION_SQL)
+          .bind(
+            EXPORT_ALERT_USERNAME,
+            severity,
             source,
             message,
             linkUrl,
-            severity,
-            eventKey,
-          });
-        }
-        return;
+            eventKey ?? null,
+            exportGeneration.book,
+            exportGeneration.resource,
+            exportGeneration.generation,
+            exportGeneration.observedAt,
+          )
+          .run();
+      } else {
+        await appendSystemRecord(this.env, {
+          username: EXPORT_ALERT_USERNAME,
+          source,
+          message,
+          linkUrl,
+          severity,
+          eventKey,
+        });
       }
-      // Respect a prior dismissal of the *same* condition. Each nightly export
-      // re-runs this for still-failing books; if we blindly re-inserted, an
-      // alert the user already dismissed would reappear every morning and read
-      // as "can't be hidden" (issue #458). So: if the most recent alert for
-      // this source was dismissed and carries an identical message, leave it
-      // dismissed and skip the insert. A genuinely new condition changes the
-      // message (row counts / sample refs / watermarks all vary), which falls
-      // through and re-alerts as expected.
-      const latest = await this.env.DB.prepare(
-        `SELECT message, dismissed_at FROM system_alerts
-          WHERE username = ?1 AND source = ?2
-          ORDER BY created_at DESC LIMIT 1`,
-      )
-        .bind(EXPORT_ALERT_USERNAME, source)
-        .first<{ message: string; dismissed_at: number | null }>();
-      await this.env.DB.prepare(
-        `DELETE FROM system_alerts WHERE username = ?1 AND source = ?2 AND dismissed_at IS NULL`,
-      )
-        .bind(EXPORT_ALERT_USERNAME, source)
-        .run();
-      if (latest && latest.dismissed_at !== null && latest.message === message) {
-        return;
-      }
-      await this.env.DB.prepare(
+      return;
+    }
+    // Respect a prior dismissal of the *same* condition. Each nightly export
+    // re-runs this for still-failing books; if we blindly re-inserted, an
+    // alert the user already dismissed would reappear every morning and read
+    // as "can't be hidden" (issue #458). So: if the most recent alert for
+    // this source was dismissed and carries an identical message, leave it
+    // dismissed and skip the insert. A genuinely new condition changes the
+    // message (row counts / sample refs / watermarks all vary), which falls
+    // through and re-alerts as expected.
+    const latest = await this.env.DB.prepare(
+      `SELECT message, dismissed_at FROM system_alerts
+        WHERE username = ?1 AND source = ?2
+        ORDER BY created_at DESC LIMIT 1`,
+    )
+      .bind(EXPORT_ALERT_USERNAME, source)
+      .first<{ message: string; dismissed_at: number | null }>();
+    const deleteUndismissed = this.env.DB.prepare(
+      `DELETE FROM system_alerts WHERE username = ?1 AND source = ?2 AND dismissed_at IS NULL`,
+    ).bind(EXPORT_ALERT_USERNAME, source);
+    if (latest && latest.dismissed_at !== null && latest.message === message) {
+      await deleteUndismissed.run();
+      return;
+    }
+    // One transaction (#1571): if the delete landed and the insert failed, a
+    // retry could read an older dismissed row as `latest` and never re-insert.
+    await this.env.DB.batch([
+      deleteUndismissed,
+      this.env.DB.prepare(
         `INSERT INTO system_alerts (username, severity, source, message, link_url, kind)
          VALUES (?1, ?5, ?2, ?3, ?4, ?6)`,
-      )
-        .bind(EXPORT_ALERT_USERNAME, source, message, linkUrl, severity, kind)
-        .run();
-    } catch (e) {
-      console.error("export alert write failed", { source, error: e instanceof Error ? e.message : String(e) });
-    }
+      ).bind(EXPORT_ALERT_USERNAME, source, message, linkUrl, severity, kind),
+    ]);
   }
 
   // Surface a PR-ensure failure as a banner alert (the SPA polls
