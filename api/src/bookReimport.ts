@@ -6621,7 +6621,7 @@ function reconcileEditedVerseSourceAttrs(
 // own edit_log batch. This collapses the old 2–5 D1 round-trips PER VERSE
 // (insert-probe + select + update + version re-select + edit_log) down to a
 // couple of subrequests per WRITE_BATCH-sized chunk — the fix for the nightly
-// sync blowing the 10k-per-invocation subrequest budget on large books (PSA's
+// sync blowing the subrequest budget on large books (PSA's
 // ~5k ULT+UST verses alone exceeded it, starving every later book). Chunking
 // (rather than one unchunked batch() for the whole chapter) matters on its own:
 // D1 caps a single batch at 100 statements, same as every other write site in
