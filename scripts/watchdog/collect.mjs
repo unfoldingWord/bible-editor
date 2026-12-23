@@ -16,10 +16,11 @@
 // rows whose flagged version has no visible difference from D1 now (the
 // 2026-09-24 ZEC 1:17 false-alarm class, 181 rows) — is emitted as
 // <outDir>/proposed-resolve.sql for a human to approve, never executed here.
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 import { classifyVisibleAdoptionChange } from "../../api/src/visibleAdoptionChange.ts";
 import { collectUndeployedFixes, undeployedLines } from "./undeployedFixes.mjs";
@@ -35,12 +36,22 @@ fs.mkdirSync(OUT, { recursive: true });
 const day = process.argv[3] ?? new Date().toISOString().slice(0, 10);
 const since = `unixepoch('${day} 05:30:00')`;
 
+const d1Args = (sql) => ["d1", "execute", "bible_editor", "--remote", "--env", "production", "--json", "--command", sql];
+const d1Opts = { cwd: path.join(REPO, "api"), encoding: "utf8", maxBuffer: 512 * 1024 * 1024 };
 function q(sql) {
-  const raw = execFileSync(
-    "npx",
-    ["wrangler", "d1", "execute", "bible_editor", "--remote", "--env", "production", "--json", "--command", sql],
-    { cwd: path.join(REPO, "api"), encoding: "utf8", maxBuffer: 512 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] },
-  );
+  return d1Rows(execFileSync("npx", ["wrangler", ...d1Args(sql)], { ...d1Opts, stdio: ["ignore", "pipe", "pipe"] }));
+}
+// q() for several queries at once, stopped when `signal` aborts. Runs wrangler
+// directly: killing npx would leave the wrangler it started running.
+async function qAsync(sql, signal) {
+  const wrangler = path.join(REPO, "node_modules/wrangler/bin/wrangler.js");
+  try {
+    return d1Rows((await promisify(execFile)(process.execPath, [wrangler, ...d1Args(sql)], { ...d1Opts, signal })).stdout);
+  } catch (e) {
+    throw new Error(errorDetail(e));
+  }
+}
+function d1Rows(raw) {
   // wrangler may print log lines (e.g. "[WARNING] …") before the JSON array.
   const start = raw.search(/^\[\s*$|^\[\s*\{/m);
   if (start < 0) throw new Error(`no JSON in wrangler output: ${raw.slice(0, 300)}`);
@@ -50,16 +61,19 @@ function q(sql) {
 }
 
 const bundle = { day, collectedAt: new Date().toISOString(), errors: [] };
+function errorDetail(e) {
+  // With --json, wrangler writes its failure (e.g. "not authenticated") to
+  // stdout, not stderr, so stdout goes first. e.message already repeats
+  // stderr, so only its first line ("Command failed: …") is kept.
+  const detail = [e?.stdout, e?.stderr].map((s) => String(s ?? "").trim()).filter(Boolean).join("\n");
+  const cmd = String(e?.message ?? "").split("\n")[0];
+  return (detail ? `${detail}\n${cmd}` : String(e?.message || e)).slice(0, 2000);
+}
 function step(name, fn) {
   try {
     return fn();
   } catch (e) {
-    // With --json, wrangler writes its failure (e.g. "not authenticated") to
-    // stdout, not stderr, so stdout goes first. e.message already repeats
-    // stderr, so only its first line ("Command failed: …") is kept.
-    const detail = [e?.stdout, e?.stderr].map((s) => String(s ?? "").trim()).filter(Boolean).join("\n");
-    const cmd = String(e?.message ?? "").split("\n")[0];
-    bundle.errors.push({ step: name, error: (detail ? `${detail}\n${cmd}` : String(e?.message || e)).slice(0, 2000) });
+    bundle.errors.push({ step: name, error: errorDetail(e) });
     return null;
   }
 }
@@ -301,6 +315,19 @@ for (const g of erc && revertMeta ? erc.groupRevertAlerts(revertMeta) : []) {
   else for (const a of [g.exportRevert, g.probablyOurs]) if (a) revertFailed.add(a.group);
 }
 
+// #1576: books whose UHB/UGNT copy in D1 no longer matches Door43 master. Last,
+// because it is the slowest step (~55 MB of rows, capped at 60 s), and loaded
+// here for the same reason as exportRevertCheck.mjs above.
+const stc = await import("./sourceTextCheck.mjs").catch((e) => {
+  bundle.errors.push({ step: "load sourceTextCheck.mjs", error: errorDetail(e) });
+  return null;
+});
+bundle.sourceText =
+  (await stc?.checkSourceText({ query: qAsync }).catch((e) => {
+    bundle.errors.push({ step: "source text check", error: errorDetail(e) });
+    return null;
+  })) ?? null;
+
 fs.writeFileSync(path.join(OUT, "bundle.json"), JSON.stringify(bundle, null, 1));
 
 const byStatus = bundle.syncRun?.byStatus ?? null;
@@ -364,6 +391,7 @@ const summary = [
     ? `- Open review rows: ${active.length} (proven false: ${proven.length}, real: ${real.length}, other: ${other.length})`
     : `- Open review rows: unknown (query failed)`,
   tsvReviewFlagsLine(bundle.openReviews.tsv, { failed: tsvFailed }),
+  ...(stc?.sourceTextLines(bundle.sourceText) ?? [`- Source text (UHB/UGNT) against Door43: unknown (check failed to load)`]),
   `- Proposed resolve: ${proven.length} row(s), ${qualifying.length} editor alert(s)${proven.length ? " — see proposed-resolve.sql" : ""}`,
   ``,
   `## Undeployed data-loss fixes`,
