@@ -935,6 +935,24 @@ const zalnMs = (attrs, targetText) => ({
   const greek = [{ text: "λόγος", strong: "G30560", lemma: "λόγος", morph: "" }];
   r = run([zalnMs({ strong: "G30560", content: "λόγος" }, "word")], [zalnMs({ strong: "G30560", content: "λογος" }, "word")], greek);
   assert(r.n === 0 && r.node.content === "λόγος", `#946: Greek stripped of accents is not adopted`);
+
+  // Door43 often holds NFC mark order where the UHB has its legacy order. Same
+  // word, other bytes. formA is NUM 21:1's Canaanite; formB has another accent.
+  const formA = cp(0x05d4, 0x05b7, 0x2060, 0x05db, 0x05bc, 0x05b0, 0x05e0, 0x05b7, 0x05e2, 0x05b2, 0x05e0, 0x05b4, 0x05a4, 0x05d9);
+  const formB = formA.replace(cp(0x05a4), cp(0x0596));
+  const nfcA = formA.normalize("NFC");
+  const strippedA = cp(0x05d4, 0x05b7, 0x05db, 0x05b0, 0x05bc, 0x05e0, 0x05b7, 0x05e2, 0x05b2, 0x05e0, 0x05b4, 0x05d9);
+  assert(nfcA !== formA, `#946: setup: the UHB's mark order is not NFC`);
+  const ab = [formA, formB].map((text) => ({ text, strong: "d:H3669a", lemma: "", morph: "" }));
+  const ca = (content) => [zalnMs({ strong: "d:H3669a", content }, "Canaanite")];
+  r = run(ca(formB), ca(nfcA), ab);
+  assert(r.n === 1 && r.node.content === nfcA, `#946: a correction to another source form lands though written in NFC`);
+  r = run(ca(nfcA), ca(strippedA), ab);
+  assert(r.n === 0 && r.node.content === nfcA, `#946: a complete value in NFC order is not replaced by a stripped one`);
+  r = run(ca(formA), ca(nfcA), ab);
+  assert(r.n === 0 && r.node.content === formA, `#946: an NFC re-spelling does not replace the UHB's bytes`);
+  r = run(ca(nfcA), ca(formA), ab);
+  assert(r.n === 1 && r.node.content === formA, `#946: the UHB's bytes replace an NFC spelling`);
 }
 
 // --- normalizeNoteWhitespace: collapse bp-assistant double spaces ------------

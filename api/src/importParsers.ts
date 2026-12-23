@@ -718,13 +718,18 @@ function contentSpansGlueJoiner(s: string): boolean {
   return false;
 }
 
-// Issue #946: true when the target already holds a same-Strong's source word's
-// exact bytes and master's value matches none, so adopting it can only do harm.
-// Door43's bot output stripped NUM 21:1 this way and the reconcile kept putting
-// it back over an editor's clean copy. Compared by Strong's only: source words
-// carry no occurrence. Covers a qere on master too (NUM 21:32): the UHB main
-// text is the ketiv, and an x-content the UHB lacks never highlights (#956).
-// No source words loaded: always false, so master is adopted as before.
+// Issue #946: true when the target's value is a same-Strong's source word and
+// master's is not, so the target is kept. Door43's bot output stripped NUM 21:1
+// this way and the reconcile kept putting it back over an editor's clean copy.
+//   - "Is a source word" is judged under NFC: Door43 often holds NFC mark order
+//     where the UHB has its legacy order, so a byte compare would drop a real
+//     correction written in NFC and let a stripped value beat a complete one.
+//   - The same word in two byte orders: the target is kept only when it holds
+//     the source's exact bytes, so an NFC re-spelling never replaces them.
+//   - Compared by Strong's only: source words carry no occurrence.
+//   - Covers a qere on master too (NUM 21:32): the UHB main text is the ketiv,
+//     and an x-content the UHB lacks never highlights (#956).
+//   - No source words loaded: always false, so master is adopted as before.
 function onlyTargetMatchesSource(
   attr: (typeof SOURCE_OWNED_MILESTONE_ATTRS)[number],
   strong: unknown,
@@ -734,7 +739,11 @@ function onlyTargetMatchesSource(
 ): boolean {
   if (cur === "") return false;
   const known = sourceWords.filter((w) => w.strong === strong).map((w) => w[ATTR_TO_SOURCE_FIELD[attr]]);
-  return known.includes(cur) && !known.includes(incoming);
+  const knownNfc = known.map((k) => k.normalize("NFC"));
+  const curNfc = cur.normalize("NFC");
+  const incomingNfc = incoming.normalize("NFC");
+  if (!knownNfc.includes(curNfc)) return false;
+  return incomingNfc === curNfc ? known.includes(cur) : !knownNfc.includes(incomingNfc);
 }
 
 export interface SourceAttrReconcileReport {
