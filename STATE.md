@@ -301,7 +301,8 @@ Highlights that bite repeatedly:
   Gated in PR for #641. Triage rule: per-chapter-diff the Door43 commits since our last export first — the bot's
   `UST/ULT: BOOK N` pushes touch only chapter N (measured on EZK 30, EZK 46, JER 47).
 
-- **"Matches the UHB" on the server means D1's UHB copy, which only a hand-run `scripts/refresh-uhb.mjs` updates.**
+- **"Matches the UHB" on the server means D1's UHB (NT: UGNT) copy, which only SQL from a hand-run
+  `scripts/refresh-uhb.mjs`, applied with approval, updates.**
   The edited-verse source-attr reconcile (#946) keeps D1's `\zaln-s` value when it equals that copy and Door43's
   does not, so a Door43 fix to match a NEWER UHB is declined, unflagged, until the UHB is refreshed. Measured
   2026-12-23: prod NUM and EZK UHB words all equal hbo_uhb master.
