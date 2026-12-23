@@ -18,11 +18,13 @@ export const REIMPORT_CHAPTER_CHUNK = 8;
 // Chapter 0 rides along ADDITIVELY on chunk 1 rather than shifting every
 // chunk's boundary down by one chapter — that would change the total chunk
 // count for a normal book (e.g. maxChapter=8 would go from 1 chunk to 2), and
-// REIMPORT_CHAPTER_CHUNK's sizing exists specifically to bound each step's
-// subrequests under Cloudflare's ~1000-subrequest cap, so chunks 2+ must keep
-// exactly the same chapter count they always had. A book's front:intro rows
-// are a handful of rows, not a full chapter's worth, so chunk 1 carrying one
-// extra chapter is negligible against that budget.
+// REIMPORT_CHAPTER_CHUNK's sizing exists specifically to bound how much one
+// step does (and redoes on a retry), so chunks 2+ must keep exactly the same
+// chapter count they always had. It does not give a step its own subrequest
+// budget: every step spends from the one the whole Workflow run shares (#1500;
+// STATE.md nightly-sync-subrequest-cap). A book's front:intro rows are a
+// handful of rows, not a full chapter's worth, so chunk 1 carrying one extra
+// chapter is negligible.
 //
 // Without this, chapter 0 could never enter this loop at all: it flowed one
 // way only (D1 → master, via the nightly export, which has no chapter

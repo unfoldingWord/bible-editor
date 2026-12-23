@@ -1601,8 +1601,10 @@ async function runReimport(
   // edit_log read (reconstructTsvBases) per applyTsvRows call; calling it once per
   // chapter meant one such read per chapter with edited candidates, and this
   // (unchunked) full-book path — the user "Pull from Door43" route AND the
-  // post-export reimport (postExport.ts submits every chapter) — was already near
-  // the ~1000-subrequest cap on the largest books (PSA ~151 ch). applyTsvRows is
+  // post-export reimport (postExport.ts submits every chapter; it runs inside
+  // ExportWorkflow, so it would spend from that run's shared budget, but it is
+  // dormant while VALIDATORS is empty) — was already near the ~1000-subrequest
+  // cap on the largest books (PSA ~151 ch). applyTsvRows is
   // chapter-independent (makeVerseSortOrder is a per-verse ordinal; tnContentKey
   // includes chapter/verse so book-scope dedup is identical to per-chapter), so
   // one call over all non-locked chapters' rows yields the same result at a fixed
@@ -1882,11 +1884,11 @@ export function masterOrderRows(rawTsv: string, kind: "tn" | "tq"): IncomingOrde
 }
 
 
-// Upsert already-parsed TSV rows (any chapters). Batched to stay under the
-// per-invocation subrequest cap: ONE chunked read of the current rows, an
-// in-memory diff, then env.DB.batch() of the pristine UPDATEs (+ their edit_log
-// rows). New rows are rare in a reimport, so inserts stay a per-row path. The
-// old per-row UPDATE loop issued ~5 D1 calls per row and blew the 10k cap on
+// Upsert already-parsed TSV rows (any chapters). Batched to save subrequests,
+// which every step of a nightly run shares (#1500): ONE chunked read of the
+// current rows, an in-memory diff, then env.DB.batch() of the pristine UPDATEs
+// (+ their edit_log rows). New rows are rare in a reimport, so inserts stay a per-row path. The
+// old per-row UPDATE loop issued ~5 D1 calls per row and blew the cap on
 // large books — DO NOT revert it (PR #180 batched this; a later refactor
 // reverted it; PR #195 re-batched). See the nightly-sync-subrequest-cap entry
 // in STATE.md (Lessons learned).
@@ -3886,9 +3888,10 @@ function sweptHistoryCut(
 // every step's reads count against the one budget the whole Workflow run shares
 // (#1500; STATE.md nightly-sync-subrequest-cap). The
 // UNCHUNKED full-book paths — user-triggered runReimport and the post-export
-// reimport (postExport.ts submits every chapter to reimportBookFromDcs) — were
-// already near the ~1000-subrequest cap for the largest books (PSA ~151 ch)
-// before this change; the conditional read here adds to that worst case. Left as
+// reimport (postExport.ts submits every chapter to reimportBookFromDcs; it runs
+// inside ExportWorkflow, so it would spend from that run's shared budget, but it
+// is dormant while VALIDATORS is empty) — were already near the
+// ~1000-subrequest cap for the largest books (PSA ~151 ch) before this change; the conditional read here adds to that worst case. Left as
 // a follow-up: hoist ancestor reconstruction to the book level (collect all
 // edited-candidate ids across chapters, one batched read) so the full-book paths
 // pay a fixed, not per-chapter, cost. The sync-write overlay (#1090, #1536)
