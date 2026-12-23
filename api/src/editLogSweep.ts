@@ -157,8 +157,20 @@
 //     with "no such index" if the index is missing, so migration 0073 must
 //     be applied before this code runs (`npm run deploy` migrates first);
 //     editLogSweepPlan.test.mjs pins the plan and proves the hint changes no
-//     result. What remains is the per-row brs LIKE join (a SCAN of
-//     book_resource_syncs for each aged verse row).
+//     result.
+//   - The `brs.book IN (<row_key's book>, upper(<row_key's book>))` term in
+//     each verse join (issue #1017) is there for speed: it lets SQLite look
+//     book_resource_syncs up by its primary key. With the LIKE alone it scanned
+//     all 185 rows for every aged verse row, and the hourly sweep read 4.2M
+//     rows on prod to delete nothing (2.2 s, against 0.6 s with the lookup).
+//     The LIKE still decides the match, so the term can only drop one. LIKE
+//     ignores case and IN does not, which is why the prefix is tried both as
+//     written (what the merge compares, so every row it can read stays
+//     protected) and upper-cased (so a lower-case row_key stays protected by
+//     its upper-case book). The one pairing it drops is a book_resource_syncs
+//     code holding a lower-case letter against a row_key spelled differently;
+//     the merge would not pair those either, and prod has none (2026-12-23).
+//     A row_key with no '/' has an empty prefix, and the LIKE never matched it.
 //   - The outer candidate walk (issue #1057) reads migration 0077's partial
 //     index edit_log_sweep_candidates (created_at) WHERE kind <> 'tn', so it
 //     never visits the ever-growing set of aged tn rows. Through
@@ -230,7 +242,9 @@ export const EDIT_LOG_SWEEP_SQL = `
          SELECT MAX(el.id) AS keep_id
            FROM edit_log el INDEXED BY edit_log_kind_action_created
            JOIN book_resource_syncs brs
-             ON el.row_key LIKE brs.book || '/%/' || upper(brs.resource)
+             ON brs.book IN (substr(el.row_key, 1, instr(el.row_key, '/') - 1),
+                            upper(substr(el.row_key, 1, instr(el.row_key, '/') - 1)))
+            AND el.row_key LIKE brs.book || '/%/' || upper(brs.resource)
             AND (el.book = brs.book OR el.book IS NULL)
             AND brs.resource IN ('ult', 'ust')
           WHERE el.kind = 'verse'
@@ -255,7 +269,9 @@ export const EDIT_LOG_SWEEP_SQL = `
                   ) AS rn
              FROM edit_log el INDEXED BY edit_log_kind_action_created
              JOIN book_resource_syncs brs
-               ON el.row_key LIKE brs.book || '/%/' || upper(brs.resource)
+               ON brs.book IN (substr(el.row_key, 1, instr(el.row_key, '/') - 1),
+                              upper(substr(el.row_key, 1, instr(el.row_key, '/') - 1)))
+              AND el.row_key LIKE brs.book || '/%/' || upper(brs.resource)
               AND (el.book = brs.book OR el.book IS NULL)
               AND brs.resource IN ('ult', 'ust')
             WHERE el.kind = 'verse'
@@ -275,7 +291,9 @@ export const EDIT_LOG_SWEEP_SQL = `
          SELECT MAX(el.id) AS keep_id
            FROM edit_log el INDEXED BY edit_log_kind_action_created
            JOIN book_resource_syncs brs
-             ON el.row_key LIKE brs.book || '/%/' || upper(brs.resource)
+             ON brs.book IN (substr(el.row_key, 1, instr(el.row_key, '/') - 1),
+                            upper(substr(el.row_key, 1, instr(el.row_key, '/') - 1)))
+            AND el.row_key LIKE brs.book || '/%/' || upper(brs.resource)
             AND (el.book = brs.book OR el.book IS NULL)
             AND brs.resource IN ('ult', 'ust')
           WHERE el.kind = 'verse'
@@ -292,7 +310,9 @@ export const EDIT_LOG_SWEEP_SQL = `
          SELECT MAX(el.id) AS keep_id
            FROM edit_log el INDEXED BY edit_log_kind_action_created
            JOIN book_resource_syncs brs
-             ON el.row_key LIKE brs.book || '/%/' || upper(brs.resource)
+             ON brs.book IN (substr(el.row_key, 1, instr(el.row_key, '/') - 1),
+                            upper(substr(el.row_key, 1, instr(el.row_key, '/') - 1)))
+            AND el.row_key LIKE brs.book || '/%/' || upper(brs.resource)
             AND (el.book = brs.book OR el.book IS NULL)
             AND brs.resource IN ('ult', 'ust')
           WHERE el.kind = 'verse'
@@ -320,7 +340,9 @@ export const EDIT_LOG_SWEEP_SQL = `
                   ) AS rn
              FROM edit_log el INDEXED BY edit_log_kind_action_created
              JOIN book_resource_syncs brs
-               ON el.row_key LIKE brs.book || '/%/' || upper(brs.resource)
+               ON brs.book IN (substr(el.row_key, 1, instr(el.row_key, '/') - 1),
+                              upper(substr(el.row_key, 1, instr(el.row_key, '/') - 1)))
+              AND el.row_key LIKE brs.book || '/%/' || upper(brs.resource)
               AND (el.book = brs.book OR el.book IS NULL)
               AND brs.resource IN ('ult', 'ust')
             WHERE el.kind = 'verse'
@@ -376,7 +398,9 @@ export const EDIT_LOG_SWEEP_SQL = `
          SELECT MAX(el.id) AS keep_id
            FROM edit_log el INDEXED BY edit_log_kind_action_created
            JOIN book_resource_syncs brs
-             ON el.row_key LIKE brs.book || '/%/' || upper(brs.resource)
+             ON brs.book IN (substr(el.row_key, 1, instr(el.row_key, '/') - 1),
+                            upper(substr(el.row_key, 1, instr(el.row_key, '/') - 1)))
+            AND el.row_key LIKE brs.book || '/%/' || upper(brs.resource)
             AND (el.book = brs.book OR el.book IS NULL)
             AND brs.resource IN ('ult', 'ust')
           WHERE el.kind = 'verse'
