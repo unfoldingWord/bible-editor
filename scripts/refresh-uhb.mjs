@@ -159,11 +159,12 @@ function snippet(s, n = 80) {
   return s.length > n ? s.slice(0, n) + "…" : s;
 }
 
-async function main() {
+// Returns whether any book was rejected. query and outDir are injectable for tests.
+export async function main({ query = d1Query, outDir = resolve(repoRoot, "scripts/out") } = {}) {
   console.log("Refreshing UHB from unfoldingWord/hbo_uhb master against prod D1 (DRY RUN — no writes).\n");
 
-  const books = d1Query(
-    `SELECT DISTINCT book FROM verses WHERE bible_version='UHB' ORDER BY book`,
+  const books = (
+    await query(`SELECT DISTINCT book FROM verses WHERE bible_version='UHB' ORDER BY book`)
   ).map((r) => r.book);
   console.log(`Found ${books.length} UHB books in prod D1: ${books.join(", ")}\n`);
 
@@ -213,7 +214,7 @@ async function main() {
       continue;
     }
 
-    const d1Rows = d1Query(
+    const d1Rows = await query(
       `SELECT chapter, verse, verse_end, content_json, plain_text, version FROM verses WHERE book=${q(book)} AND bible_version='UHB' ORDER BY chapter, verse`,
     );
     const d1ByKey = new Map(d1Rows.map((r) => [`${r.chapter}:${r.verse}`, r]));
@@ -386,7 +387,6 @@ async function main() {
     }
   }
 
-  const outDir = resolve(repoRoot, "scripts/out");
   mkdirSync(outDir, { recursive: true });
   const sqlPath = resolve(outDir, "refresh-uhb.sql");
   const manifestPath = resolve(outDir, "refresh-uhb-manifest.json");
@@ -462,11 +462,18 @@ async function main() {
     console.error(
       "\nFAIL-CLOSED: one or more books were rejected (incomplete fetch, or D1 rows the fetch was missing) — see REJECTED lines above. Exiting nonzero.",
     );
-    process.exitCode = 1;
   }
+  return hadRejection;
 }
 
-main().catch((e) => {
-  console.error(e);
-  process.exit(1);
-});
+if (import.meta.main) {
+  main().then(
+    (hadRejection) => {
+      if (hadRejection) process.exitCode = 1;
+    },
+    (e) => {
+      console.error(e);
+      process.exit(1);
+    },
+  );
+}
