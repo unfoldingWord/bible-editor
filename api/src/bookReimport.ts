@@ -6591,10 +6591,12 @@ async function healIncomingReplacementChars(
 // adopted from master) plus a count of source divergences that couldn't be
 // uniquely reconciled. `changed` is false (json === d1Json) when nothing applied.
 // Unparseable input is treated as a no-op (changed:false) so a malformed row can
-// never throw out of the verse diff loop. See reconcileSourceAttrsFromMaster.
+// never throw out of the verse diff loop. `sourceWords` (UHB/UGNT) keeps D1
+// values that match the source when master's do not (#946). See reconcileSourceAttrsFromMaster.
 function reconcileEditedVerseSourceAttrs(
   d1Json: string,
   masterJson: string,
+  sourceWords: SourceWord[] = [],
 ): { changed: boolean; json: string; divergent: number } {
   let d1Parsed: { verseObjects?: unknown[] };
   let masterParsed: { verseObjects?: unknown[] };
@@ -6604,7 +6606,7 @@ function reconcileEditedVerseSourceAttrs(
   } catch {
     return { changed: false, json: d1Json, divergent: 0 };
   }
-  const report = reconcileSourceAttrsFromMaster(d1Parsed.verseObjects ?? [], masterParsed.verseObjects ?? []);
+  const report = reconcileSourceAttrsFromMaster(d1Parsed.verseObjects ?? [], masterParsed.verseObjects ?? [], sourceWords);
   const changed = report.reconciled.length > 0;
   return { changed, json: changed ? JSON.stringify(d1Parsed) : d1Json, divergent: report.divergent.length };
 }
@@ -6635,7 +6637,8 @@ function reconcileEditedVerseSourceAttrs(
 // An EDITED verse (updated_by != null) is NOT overwritten, but its source-owned
 // `\zaln-s` attributes (x-content/x-lemma/x-morph) are reconciled from master in
 // a separate version-CAS batch (see reconcileEditedVerseSourceAttrs) so a curated
-// original-language fix isn't reverted by re-exporting stale source bytes.
+// original-language fix isn't reverted by re-exporting stale source bytes. A D1
+// value that already matches the UHB/UGNT is kept over one that does not (#946).
 // DO NOT revert this to a per-row loop: that regression silently reintroduced
 // the subrequest cap once (PR #180 batched it → a refactor un-batched it → PR
 // #195 re-batched). See the nightly-sync-subrequest-cap entry in STATE.md
@@ -7277,7 +7280,11 @@ async function applyVerseRows(
   }> = [];
   // Edited verses whose source-owned alignment attrs were reconciled from master
   // (target text + grouping unchanged). Written in a separate version-CAS batch.
-  const sourceReconciles: Array<{ v: VerseExtract; mergedJson: string; oldVersion: number; plainText: string | null }> = [];
+  // `d1Json` / `d1VerseEnd` are D1's side as read, for step 4a's second look.
+  let sourceReconciles: Array<{
+    v: VerseExtract; mergedJson: string; oldVersion: number; plainText: string | null;
+    d1Json: string; d1VerseEnd: number | null;
+  }> = [];
   // AI-only verses (updated_by set but written by the AI pipeline, never
   // human-edited) to re-seed fully from master + reclaim to master-owned. Written
   // in a version-CAS batch below (the main batch's UPDATE guards on
@@ -7950,7 +7957,10 @@ async function applyVerseRows(
         });
       }
       if (rec.changed) {
-        sourceReconciles.push({ v, mergedJson: rec.json, oldVersion: ex.version, plainText: ex.plain_text });
+        sourceReconciles.push({
+          v, mergedJson: rec.json, oldVersion: ex.version, plainText: ex.plain_text,
+          d1Json: ex.content_json, d1VerseEnd: ex.verse_end ?? null,
+        });
       } else {
         counts.skipped_edited++;
       }
@@ -8117,6 +8127,40 @@ async function applyVerseRows(
       });
       addCounts(counts, await applyVerseRowsPerRow(env, book, bibleVersion, slice.map((w) => w.v), userId));
     }
+  }
+
+  // 4a. Issue #946: redo each staged reconcile against the UHB/UGNT, so a D1
+  //     value that already matches the source is not replaced by one from
+  //     master that does not. A verse with nothing left to change is a plain edited skip:
+  //     no write, no version bump, no edit_log row. One read, and only when
+  //     something is staged. A verse with no source words loaded keeps the
+  //     reconcile as staged. applyVerseRowsPerRow needs no twin: it never
+  //     reconciles source attrs.
+  if (sourceReconciles.length > 0) {
+    const recChapters = [...new Set(sourceReconciles.map((u) => u.v.chapter))];
+    const srcPh = recChapters.map((_c, i) => `?${i + 3}`).join(", ");
+    const srcRs = await env.DB.prepare(
+      `SELECT chapter, verse, content_json FROM verses
+        WHERE book = ?1 AND bible_version = ?2 AND chapter IN (${srcPh})`,
+    )
+      .bind(book, NT_BOOKS.has(book) ? "UGNT" : "UHB", ...recChapters)
+      .all<{ chapter: number; verse: number; content_json: string }>();
+    const srcByKey = new Map<string, SourceWord[]>();
+    for (const r of srcRs.results ?? []) {
+      try {
+        const vo = (JSON.parse(r.content_json) as { verseObjects?: unknown[] }).verseObjects ?? [];
+        srcByKey.set(`${r.chapter}:${r.verse}`, collectSourceWords(vo));
+      } catch {
+        /* unparseable source row — reconcile this verse as staged */
+      }
+    }
+    sourceReconciles = sourceReconciles.filter((u) => {
+      const words = sourceWordsForVerseRange(srcByKey, u.v.chapter, u.v.verse, u.d1VerseEnd);
+      const rec = reconcileEditedVerseSourceAttrs(u.d1Json, u.v.contentJson, words);
+      u.mergedJson = rec.json;
+      if (!rec.changed) counts.skipped_edited++;
+      return rec.changed;
+    });
   }
 
   // 4. Reconcile source-owned alignment attrs on edited verses. Separate batch:

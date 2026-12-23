@@ -892,6 +892,51 @@ const zalnMs = (attrs, targetText) => ({
   assert(d1[2].content === "הַזֶּה", `the pre-existing "הַזֶּה" is unchanged`);
 }
 
+{
+  // #946: with the UHB words given, a value that already equals the source is
+  // kept when master's matches no source word.
+  const good = cp(0x05e2, 0x05b2, 0x05e8, 0x05b8, 0x05d3, 0x0599); // NUM 21:1 Arad
+  const bare = cp(0x05e2, 0x05b2, 0x05e8, 0x05b8, 0x05d3);
+  const src = [{ text: good, strong: "H6166a", lemma: bare, morph: "He,Np" }];
+  const ms = (attrs) => [zalnMs({ strong: "H6166a", content: good, lemma: bare, morph: "He,Np", ...attrs }, "Arad")];
+  const run = (d1, master, words) => {
+    const report = reconcileSourceAttrsFromMaster(d1, master, words);
+    return { node: d1[0], n: report.reconciled.length, d: report.divergent.length };
+  };
+  let r = run(ms(), ms({ content: bare }), src);
+  assert(r.n === 0 && r.node.content === good, `#946: stripped master x-content is not adopted`);
+  r = run(ms(), ms({ lemma: cp(0x05e2, 0x05e8, 0x05d3) }), src);
+  assert(r.n === 0 && r.node.lemma === bare, `#946: stripped master x-lemma is not adopted`);
+  r = run(ms({ content: bare }), ms(), src);
+  assert(r.n === 1 && r.node.content === good, `#946: a master fix toward the source still lands`);
+  r = run(ms(), ms({ content: bare }), []);
+  assert(r.n === 1 && r.node.content === bare, `#946: no source words: master adopted as before`);
+  r = run(ms({ content: "x" }), ms({ content: bare }), src);
+  assert(r.n === 1 && r.node.content === bare, `#946: a D1 value not in the source: master adopted as before`);
+  r = run(ms(), ms({ morph: "He,Ncmsa" }), src);
+  assert(r.n === 0 && r.node.morph === "He,Np", `#946: x-morph the source lacks is not adopted`);
+  // NUM 21:32: Door43 held the qere; the UHB main text (and D1) hold the ketiv.
+  const ketiv = cp(0x05d5, 0x2060, 0x05d9, 0x05d9, 0x05e8, 0x05e9);
+  const qere = cp(0x05d5, 0x05b7, 0x05d9, 0x05bc, 0x05d5, 0x05b9, 0x05e8, 0x05b6, 0x05e9, 0x05c1);
+  const kq = (content) => [zalnMs({ strong: "c:H3423", content }, "and he drove out")];
+  const kqSrc = [{ text: ketiv, strong: "c:H3423", lemma: "", morph: "" }];
+  r = run(kq(ketiv), kq(qere), kqSrc);
+  assert(r.n === 0 && r.node.content === ketiv, `#946: a qere does not replace the UHB's ketiv`);
+  r = run(kq(qere), kq(ketiv), kqSrc);
+  assert(r.n === 1 && r.node.content === ketiv, `#946: …and a ketiv fix from master still lands`);
+  // Two real words under one Strong's: master's value is a source word too.
+  const other = cp(0x05e2, 0x05b2, 0x05e8, 0x05b8, 0x05d3, 0x0596);
+  r = run(ms(), ms({ content: other }), [...src, { ...src[0], text: other }]);
+  assert(r.n === 1 && r.node.content === other, `#946: another real source form still lands`);
+  // Ambiguous key: flagged as before, source words or not.
+  r = run(ms(), [...ms({ content: bare }), ...ms({ content: "y" })], src);
+  assert(r.n === 0 && r.d === 1 && r.node.content === good, `#946: an ambiguous master key is still flagged`);
+  // Greek (UGNT): accents lost.
+  const greek = [{ text: "λόγος", strong: "G30560", lemma: "λόγος", morph: "" }];
+  r = run([zalnMs({ strong: "G30560", content: "λόγος" }, "word")], [zalnMs({ strong: "G30560", content: "λογος" }, "word")], greek);
+  assert(r.n === 0 && r.node.content === "λόγος", `#946: Greek stripped of accents is not adopted`);
+}
+
 // --- normalizeNoteWhitespace: collapse bp-assistant double spaces ------------
 // The two real artifacts from the ISA cleanup are the canonical cases.
 {
