@@ -686,6 +686,8 @@ export function curlifyVerseObjects(verseObjects: unknown[]): boolean {
 //   - Target words + grouping + every other node are untouched, so nothing can
 //     unalign. Mutates `targetVerseObjects` in place (only existing string attrs
 //     on existing milestone nodes are reassigned), mirroring healReplacementChars.
+//   - With `sourceWords` (the verse's UHB/UGNT words), keep a target value that
+//     equals the source when master's does not (onlyTargetMatchesSource, #946).
 // No-op (identity, empty report) on a verse whose source attrs already match
 // master — the steady-state case.
 
@@ -716,6 +718,34 @@ function contentSpansGlueJoiner(s: string): boolean {
   return false;
 }
 
+// Issue #946: true when the target's value is a same-Strong's source word and
+// master's is not, so the target is kept. Door43's bot output stripped NUM 21:1
+// this way and the reconcile kept putting it back over an editor's clean copy.
+//   - "Is a source word" is judged under NFC: Door43 often holds NFC mark order
+//     where the UHB has its legacy order, so a byte compare would drop a real
+//     correction written in NFC and let a stripped value beat a complete one.
+//   - The same word in two byte orders: the target is kept only when it holds
+//     the source's exact bytes, so an NFC re-spelling never replaces them.
+//   - Compared by Strong's only: source words carry no occurrence.
+//   - Covers a qere on master too (NUM 21:32): the UHB main text is the ketiv,
+//     and an x-content the UHB lacks never highlights (#956).
+//   - No source words loaded: always false, so master is adopted as before.
+function onlyTargetMatchesSource(
+  attr: (typeof SOURCE_OWNED_MILESTONE_ATTRS)[number],
+  strong: unknown,
+  cur: string,
+  incoming: string,
+  sourceWords: SourceWord[],
+): boolean {
+  if (cur === "") return false;
+  const known = sourceWords.filter((w) => w.strong === strong).map((w) => w[ATTR_TO_SOURCE_FIELD[attr]]);
+  const knownNfc = known.map((k) => k.normalize("NFC"));
+  const curNfc = cur.normalize("NFC");
+  const incomingNfc = incoming.normalize("NFC");
+  if (!knownNfc.includes(curNfc)) return false;
+  return incomingNfc === curNfc ? known.includes(cur) : !knownNfc.includes(incomingNfc);
+}
+
 export interface SourceAttrReconcileReport {
   // (key, attr) pairs whose target value was updated to match master.
   reconciled: Array<{ key: string; attr: string; from: string; to: string }>;
@@ -728,6 +758,7 @@ export interface SourceAttrReconcileReport {
 export function reconcileSourceAttrsFromMaster(
   targetVerseObjects: unknown[],
   masterVerseObjects: unknown[],
+  sourceWords: SourceWord[] = [],
 ): SourceAttrReconcileReport {
   const report: SourceAttrReconcileReport = { reconciled: [], divergent: [] };
   if (!Array.isArray(targetVerseObjects) || !Array.isArray(masterVerseObjects)) return report;
@@ -804,7 +835,7 @@ export function reconcileSourceAttrsFromMaster(
               continue;
             }
             const only = [...set][0];
-            if (only !== cur) {
+            if (only !== cur && !onlyTargetMatchesSource(a, o["strong"], cur, only, sourceWords)) {
               report.reconciled.push({ key, attr: a, from: cur, to: only });
               o[a] = only;
             }

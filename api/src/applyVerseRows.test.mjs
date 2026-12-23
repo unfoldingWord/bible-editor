@@ -3656,6 +3656,116 @@ console.log("\n[issue #1472: a data-repair restore_master_verse row is the locke
   }
 }
 
+// ── Issue #946: a damaged Door43 copy must not replace UHB-exact source attrs ──
+//
+// THE SHAPE. Door43's NUM 21:1 ULT carried `x-content` without the word joiner
+// and cantillation marks (bot output, en_ult 5f9016a14d). An editor's clean copy,
+// byte-equal to the UHB, was re-stripped by the edited-verse source-attr
+// reconcile on two nights (edit_log 236930 -> 236931, 288520 -> 289565). The
+// forms are escaped code point by code point: the word joiner is invisible and
+// the mark order is the point of the test.
+console.log("\n[#946: the source-attr reconcile keeps D1 bytes that match the UHB over a damaged Door43 copy]");
+{
+  const CANAANITE = {
+    strong: "d:H3669a", morph: "He,Td:Ngmsa",
+    uhb: "\u05d4\u05b7\u2060\u05db\u05bc\u05b0\u05e0\u05b7\u05e2\u05b2\u05e0\u05b4\u05a4\u05d9",
+    bad: "\u05d4\u05b7\u05db\u05b0\u05bc\u05e0\u05b7\u05e2\u05b2\u05e0\u05b4\u05d9",
+    uhbLemma: "\u05db\u05bc\u05b0\u05e0\u05b7\u05e2\u05b7\u05e0\u05b4\u05d9",
+    badLemma: "\u05db\u05b0\u05bc\u05e0\u05b7\u05e2\u05b7\u05e0\u05b4\u05d9",
+  };
+  const ARAD = {
+    strong: "H6166a", morph: "He,Np",
+    uhb: "\u05e2\u05b2\u05e8\u05b8\u05d3\u0599", bad: "\u05e2\u05b2\u05e8\u05b8\u05d3",
+    uhbLemma: "\u05e2\u05b2\u05e8\u05b8\u05d3", badLemma: "\u05e2\u05b2\u05e8\u05b8\u05d3",
+  };
+  const zaln = (w, form, target) => ({
+    tag: "zaln", type: "milestone", strong: w.strong,
+    lemma: form === "uhb" ? w.uhbLemma : w.badLemma, morph: w.morph,
+    occurrence: "1", occurrences: "1", content: w[form],
+    children: [{ tag: "w", type: "word", text: target, occurrence: "1", occurrences: "1" }],
+    endTag: "zaln-e\\*",
+  });
+  const tree = (canaanite, arad, target = "Canaanite") => JSON.stringify({
+    verseObjects: [zaln(CANAANITE, canaanite, target), { type: "text", text: " " }, zaln(ARAD, arad, "Arad")],
+  });
+  const uhbVerse = (...words) => JSON.stringify({
+    verseObjects: words.map((w) => ({
+      tag: "w", type: "word", text: w.uhb, strong: w.strong, lemma: w.uhbLemma, morph: w.morph,
+    })),
+  });
+  const KEY = `${BOOK}/21/1/ULT`;
+  const setup = ({ ours, uhb = [[1, uhbVerse(CANAANITE, ARAD)]], verseEnd = null }) => {
+    const { env, sqlite } = freshEnv();
+    sqlite.prepare(`INSERT INTO users (id, dcs_user_id, dcs_username) VALUES (9, 909, 'translator')`).run();
+    sqlite.prepare(
+      `INSERT INTO verses (book, chapter, verse, verse_end, bible_version, content_json, plain_text, version, updated_by)
+       VALUES (?, 21, 1, ?, 'ULT', ?, 'Canaanite Arad', 4, 9)`,
+    ).run(BOOK, verseEnd, ours);
+    for (const [v, json] of uhb) {
+      sqlite.prepare(
+        `INSERT INTO verses (book, chapter, verse, verse_end, bible_version, content_json, plain_text, version)
+         VALUES (?, 21, ?, NULL, 'UHB', ?, '', 1)`,
+      ).run(BOOK, v, json);
+    }
+    return { env, sqlite };
+  };
+  const sync = (env, master, verseEnd = null) => applyVerseRowsForTest(
+    env, BOOK, "ULT",
+    [{ chapter: 21, verse: 1, verseEnd, contentJson: master, plainText: "Canaanite Arad" }],
+    null, null, false,
+  );
+  const read = (sqlite) => sqlite
+    .prepare("SELECT content_json, version, updated_by FROM verses WHERE book = ? AND chapter = 21 AND verse = 1 AND bible_version = 'ULT'")
+    .all(BOOK)[0];
+  const logs = (sqlite) => sqlite.prepare("SELECT COUNT(*) AS n FROM edit_log WHERE row_key = ?").all(KEY)[0].n;
+
+  {
+    const { env, sqlite } = setup({ ours: tree("uhb", "uhb") });
+    for (const run of ["first run", "second run"]) {
+      const counts = await sync(env, tree("bad", "bad"));
+      eq(read(sqlite).content_json, tree("uhb", "uhb"), `${run}: the editor's UHB bytes survive a stripped Door43 copy`);
+      eq(read(sqlite).version, 4, `${run}: the version does not move`);
+      eq(logs(sqlite), 0, `${run}: no history entry`);
+      eq([counts.source_attr_reconciled, counts.skipped_edited], [0, 1], `${run}: counted as a plain edited skip`);
+    }
+  }
+  {
+    const { env, sqlite } = setup({ ours: tree("bad", "bad") });
+    const counts = await sync(env, tree("uhb", "uhb"));
+    eq(read(sqlite).content_json, tree("uhb", "uhb"), "a Door43 fix that matches the UHB still lands");
+    eq([read(sqlite).version, logs(sqlite), counts.source_attr_reconciled], [5, 1, 1], "…as one logged version");
+  }
+  {
+    // One word damaged on Door43, the other fixed there: judged one by one.
+    const { env, sqlite } = setup({ ours: tree("uhb", "bad") });
+    const counts = await sync(env, tree("bad", "uhb"));
+    eq(read(sqlite).content_json, tree("uhb", "uhb"), "mixed verse: the fix lands and the damage does not");
+    eq(counts.source_attr_reconciled, 1, "…counted once as reconciled");
+  }
+  {
+    const { env, sqlite } = setup({ ours: tree("uhb", "uhb"), uhb: [] });
+    const counts = await sync(env, tree("bad", "bad"));
+    eq(read(sqlite).content_json, tree("bad", "bad"), "no UHB loaded: Door43's source attrs are adopted, as before");
+    eq([read(sqlite).version, counts.source_attr_reconciled], [5, 1], "…with a version bump, as before");
+  }
+  {
+    // Bridge 21:1-2 with Arad in verse 2: only the union over the range finds it.
+    const { env, sqlite } = setup({
+      ours: tree("uhb", "uhb"), verseEnd: 2, uhb: [[1, uhbVerse(CANAANITE)], [2, uhbVerse(ARAD)]],
+    });
+    const counts = await sync(env, tree("bad", "bad"), 2);
+    eq(read(sqlite).content_json, tree("uhb", "uhb"), "bridged verse: words of both source verses are protected");
+    eq([read(sqlite).version, logs(sqlite), counts.skipped_edited], [4, 0, 1], "…with no write");
+  }
+  {
+    // The translator's own wording is untouched either way.
+    const { env, sqlite } = setup({ ours: tree("bad", "uhb", "Canaanites") });
+    await sync(env, tree("uhb", "bad"));
+    eq(read(sqlite).content_json, tree("uhb", "uhb", "Canaanites"), "the edited English survives a partial reconcile");
+    eq(read(sqlite).updated_by, 9, "…and the verse stays the translator's");
+  }
+}
+
 if (failed > 0) {
   console.error(`\n${failed} assertion(s) failed`);
   process.exit(1);

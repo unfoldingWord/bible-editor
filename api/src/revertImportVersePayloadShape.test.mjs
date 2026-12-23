@@ -149,7 +149,8 @@ const seed = extractVersesForRange(DOOR43_OBA, 0, 999);
 const seedOf = (v) => seed.find((x) => x.chapter === 1 && x.verse === v);
 
 // Master after a person's commits: verses 1-6 each move one word; verse 4 also
-// takes a source-attribute fix (x-lemma) the reconcile can carry.
+// takes a source-attribute fix (x-lemma) the reconcile can carry: the UHB row
+// seeded below holds the fixed lemma, or #946 would keep D1's.
 let master = DOOR43_OBA;
 for (const v of [1, 2, 3, 4, 5, 6]) master = editMasterWord(master, v, wordOf(master, v), `${wordOf(master, v)}Q`);
 const lemma4 = DOOR43_OBA.slice(DOOR43_OBA.search(/\\v 4(?=\s)/)).match(/x-lemma="([^"]+)"/)[1];
@@ -172,7 +173,7 @@ for (const v of seed) {
   if (v.chapter === 1 && v.verse === 6) continue; // verse 6 is new in master: the reimport creates it
   const edited = v.chapter === 1 && v.verse >= 2 && v.verse <= 5;
   insertVerse.run(BOOK, v.chapter, v.verse, v.verseEnd, "ULT", v.contentJson, v.plainText, edited ? 3 : 1, edited ? 1 : null);
-  insertVerse.run(BOOK, v.chapter, v.verse, v.verseEnd, "UHB", uhbRowFor(v.contentJson), "", 1, null);
+  insertVerse.run(BOOK, v.chapter, v.verse, v.verseEnd, "UHB", uhbRowFor(v.chapter === 1 && v.verse === 4 ? masterOf(4).contentJson : v.contentJson), "", 1, null);
 }
 const logRow = sqlite.prepare(
   `INSERT INTO edit_log (kind, row_key, book, user_id, prev_version, new_version, action, payload_json, source, created_at)
