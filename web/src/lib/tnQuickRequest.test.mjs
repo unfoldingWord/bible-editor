@@ -428,6 +428,25 @@ console.log("\n[Case] single verse unchanged (#968)");
     ult: "truth", ust: "the true message about Jesus", guess: "ἀληθείᾳ",
   });
 
+  console.log("\n[Case] punctuation in a Greek quote doesn't lose words from the selections (#1584)");
+  // en_tn quotes carry the verse's commas and stops; the UGNT keeps them
+  // outside its words. hebrewGuess keeps them, so the saved quote does too.
+  check("comma inside the quote", buildTnQuickRequest(gnote("ἀληθείᾳ, καθὼς σὺ"), data), {
+    ult: "to truth just as you",
+    ust: "truthful way of living They said that you",
+    guess: "ἀληθείᾳ, καθὼς σὺ",
+  });
+  check("full stop at the end", buildTnQuickRequest(gnote("ἐν ἀληθείᾳ περιπατεῖς."), data), {
+    ult: "are walking in truth",
+    ust: "live according to the true message about Jesus",
+    guess: "ἐν ἀληθείᾳ περιπατεῖς.",
+  });
+  check("a '...' gap is still a gap", buildTnQuickRequest(gnote("τῇ ἀληθείᾳ, ... ἀληθείᾳ"), data), {
+    ult: "to truth truth",
+    ust: "truthful way of living the true message about Jesus",
+    guess: "τῇ ἀληθείᾳ, ἀληθείᾳ",
+  });
+
   console.log("\n[Case] English input on an NT verse still derives the Greek (#1584)");
   check("English quote", buildTnQuickRequest(gnote("in truth"), data), {
     ult: "in truth", ust: "according to the true message about Jesus", guess: "ἐν ἀληθείᾳ",
