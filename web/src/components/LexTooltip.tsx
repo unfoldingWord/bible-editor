@@ -5,9 +5,15 @@
 
 import { useState } from "react";
 import { Tooltip, type TooltipProps } from "@mui/material";
-import { chooseLexPlacement, lexAnchorRect, type LexPlacement } from "../lib/lexPlacement";
+import { fitLexBox, type Rect } from "../lib/lexPlacement";
 
-const OPPOSITE: Record<LexPlacement, LexPlacement> = { bottom: "top", top: "bottom", left: "right", right: "left" };
+// Space between the box and the block, and between the box and the screen edge.
+const GAP = 8;
+
+// The part of Popper's modifier arguments lexFit uses.
+type LexFitArgs = {
+  state: { elements: { popper: HTMLElement }; modifiersData: { popperOffsets?: { x: number; y: number } } };
+};
 
 function regionOf(word: HTMLElement): HTMLElement {
   return (
@@ -22,26 +28,26 @@ function regionOf(word: HTMLElement): HTMLElement {
 // new anchorEl or popperOptions object makes the Popper rebuild, which shows
 // as a flicker.
 export function lexPopperPlacement(word: HTMLElement) {
-  const placement: LexPlacement = chooseLexPlacement(
-    regionOf(word).getBoundingClientRect(),
-    window.innerWidth,
-    window.innerHeight,
-  );
-  let last: DOMRect | null = null;
+  let last: { region: Rect; word: DOMRect } | null = null;
+  // Read live so a scroll while open keeps the box beside the block. A word
+  // that re-mounted while open measures as zeros; keep the last rects.
+  const rects = () => {
+    if (last && !word.isConnected) return last;
+    last = { region: regionOf(word).getBoundingClientRect(), word: word.getBoundingClientRect() };
+    return last;
+  };
   return {
-    placement,
-    // Read live so a scroll while open keeps the box beside the block. A
-    // word that re-mounted while open measures as zeros; keep the last rect.
-    anchorEl: {
-      getBoundingClientRect: () => {
-        if (!word.isConnected && last) return last;
-        const r = lexAnchorRect(
-          placement,
-          regionOf(word).getBoundingClientRect(),
-          word.getBoundingClientRect(),
-        );
-        last = { ...r, x: r.left, y: r.top, width: r.right - r.left, height: r.bottom - r.top, toJSON: () => r } as DOMRect;
-        return last;
+    placement: "bottom" as const,
+    anchorEl: { getBoundingClientRect: () => rects().word },
+    sx: {
+      pointerEvents: "none",
+      "& .MuiTooltip-tooltip": {
+        // The same gap on every side, since lexFit picks the side, not Popper.
+        // !important beats MUI's per-placement margins.
+        margin: `${GAP}px !important`,
+        maxHeight: "var(--lex-max-h, none)",
+        boxSizing: "border-box",
+        overflow: "hidden",
       },
     },
     popperOptions: {
@@ -50,13 +56,31 @@ export function lexPopperPlacement(word: HTMLElement) {
       // the word slid from under the cursor, and the box flashed (#1561).
       strategy: "fixed" as const,
       modifiers: [
-        // The 280px guess above is often short (long entries run ~600px). If
-        // the measured box doesn't fit, try the block's other side only: the
-        // anchor is the block's edge, so that is still outside the block.
-        { name: "flip", options: { fallbackPlacements: [OPPOSITE[placement]], padding: 8 } },
-        // Neither side fits: slide the box onto the screen, even if it then
-        // covers part of the block. On screen beats off the edge.
-        { name: "preventOverflow", options: { altAxis: true, tether: false, padding: 8 } },
+        // lexFit replaces both: sliding a long box onto the screen put it over
+        // the hovered word.
+        { name: "flip", enabled: false },
+        { name: "preventOverflow", enabled: false },
+        // x/y from lexFit are top-left corners.
+        { name: "computeStyles", options: { adaptive: false } },
+        {
+          name: "lexFit",
+          enabled: true,
+          phase: "main" as const,
+          requires: ["popperOffsets"],
+          fn: ({ state }: LexFitArgs) => {
+            const el = state.elements.popper;
+            el.style.removeProperty("--lex-max-h");
+            const box = { width: el.offsetWidth, height: el.offsetHeight };
+            const { region, word: wordRect } = rects();
+            // clientWidth: a page scrollbar is not room for the box.
+            const { clientWidth: width, clientHeight: height } = document.documentElement;
+            const fit = fitLexBox(region, wordRect, box, { width, height });
+            if (fit.maxHeight != null) {
+              el.style.setProperty("--lex-max-h", `${Math.max(0, fit.maxHeight - 2 * GAP)}px`);
+            }
+            state.modifiersData.popperOffsets = { x: fit.x, y: fit.y };
+          },
+        },
       ],
     },
   };

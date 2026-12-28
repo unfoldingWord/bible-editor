@@ -23,7 +23,8 @@ interface Props {
 
 // Fades in after a dwell so it doesn't compete with the lexical content the
 // instant the tooltip opens. Remounts (and resets its timer) on each new hover
-// because the Tooltip rebuilds its title content per word.
+// because the Tooltip rebuilds its title content per word. Its room is reserved
+// from the start: the box is placed by its measured size, so it must not grow.
 function PinHint() {
   const [show, setShow] = useState(false);
   useEffect(() => {
@@ -31,7 +32,7 @@ function PinHint() {
     return () => clearTimeout(t);
   }, []);
   return (
-    <Fade in={show} timeout={400} unmountOnExit>
+    <Fade in={show} timeout={400}>
       <Box
         sx={{
           mt: 0.75,
