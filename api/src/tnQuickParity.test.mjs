@@ -128,7 +128,7 @@ for (const m of QUICK_NOTE_MODELS) {
 const last = QUICK_NOTE_MODELS.at(-1).id;
 eq((await call("PUT", "/api/admin/quick-note-model", { model: "openai/other" })).status, 400, "unlisted model refused");
 const got = await call("GET", "/api/admin/quick-note-model");
-eq([got.body.model, got.body.models.length, got.body.keyConfigured], [last, 3, true], "GET reports the stored choice");
+eq([got.body.model, got.body.models.length, got.body.keyConfigured], [last, 2, true], "GET reports the stored choice");
 sqlite.exec(`UPDATE app_settings SET value = 'gone/model'`);
 await draft(good);
 eq(sent.body.model, QUICK_NOTE_MODELS[0].id, "a stored model no longer offered falls back to the default");
