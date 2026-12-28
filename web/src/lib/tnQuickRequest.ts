@@ -22,6 +22,9 @@
 // "Hebrew" in the names below means the source text, Hebrew or Greek; the
 // request field is `hebrewGuess` for both.
 //
+// A note on several verses ("10:43-44") sends every verse's text and looks its
+// quote up across all of them (buildMultiVerseRequest, #1590).
+//
 // Context: prev/next 5 verses within the current chapter; we don't
 // fetch neighboring chapters here (spec allows shorter arrays at
 // chapter edges).
@@ -29,16 +32,33 @@
 import type { ChapterPayload, TnRow, TnQuickRequest, VerseDto } from "../sync/api";
 import { canonizeQuote, type SourceWord } from "./canonizeQuote.ts";
 import {
+  collectBareWords,
   extractTargetSelectionText,
   findSourceForTargetText,
+  findTargetHighlights,
+  matchNorm,
+  matchSourceTokens,
   nodeIsWord,
+  surfaceTotalsFromTokens,
+  targetTextOf,
+  type HighlightKey,
 } from "./highlight.ts";
-import { sourceQuoteForTargetText } from "./quoteBuilder.ts";
+import {
+  buildQuoteFromSelection,
+  sourceQuoteForBridgedTarget,
+  sourceQuoteForTargetText,
+  tokenKey,
+} from "./quoteBuilder.ts";
 import { shortSupport } from "./supportReference.ts";
 import { extractPlainText } from "./usfm.ts";
-import { bridgeNoteAnchor, buildVerseIndex, isRangeRow, noteCoveredVerses } from "./verseRange.ts";
+import { bridgeNoteAnchor, buildVerseIndex, isRangeRow, noteCoveredVerses, verseSpan } from "./verseRange.ts";
 
 const CONTEXT_WINDOW = 5;
+// The route's limits (api/src/tnQuick.ts). Real notes reach 5 verses and 7 KB,
+// so a note past one of these just gets the one-verse request.
+const MAX_VERSES = 20;
+const MAX_TEXT = 3000;
+const MAX_BODY_BYTES = 32 * 1024;
 const HEBREW_GAP = /[&…]+|\.{3}/g;
 // Hebrew block; Greek and Greek Extended blocks. Presence of even one char
 // flips us into "regenerate from the existing source quote" mode.
@@ -91,6 +111,7 @@ function sourceWordsOf(nodes: unknown[]): SourceWord[] {
 function gatherContext(
   byVerse: Record<number, VerseDto> | undefined,
   verse: number,
+  lastVerse = verse,
 ): { prev5: string[]; next5: string[] } {
   if (!byVerse) return { prev5: [], next5: [] };
   const prev5: string[] = [];
@@ -99,7 +120,7 @@ function gatherContext(
     if (text) prev5.push(text);
   }
   const next5: string[] = [];
-  for (let v = verse + 1; v <= verse + CONTEXT_WINDOW; v++) {
+  for (let v = lastVerse + 1; v <= lastVerse + CONTEXT_WINDOW; v++) {
     if (!byVerse[v]) break;
     const text = plainOf(byVerse[v]);
     if (text) next5.push(text);
@@ -140,6 +161,165 @@ export type BuildTnQuickRequestResult =
   | { ok: true; request: TnQuickRequest }
   | { ok: false; error: BuildTnQuickRequestError };
 
+// One verse a multi-verse note covers, with its source words' node tree.
+interface CoveredVerse {
+  verse: number;
+  ref: string; // "chapter:verse", as tCore spells a milestone's x-ref
+  source: unknown[];
+}
+
+// `quote`'s words, resolved across the covered verses joined in order, as one
+// sub-quote per verse with its occurrence counted in that verse. The alignment
+// numbers a word's copies per verse, so the joined quote can't be looked up in
+// the ULT directly: verse 44's ὃς 1/1 would read as verse 43's.
+function quoteByVerse(
+  covered: CoveredVerse[],
+  quote: string,
+  occurrence: number,
+): { verse: number; ref: string; source: unknown[]; quote: string; occurrence: number }[] {
+  const totals = covered.map((c) => surfaceTotalsFromTokens(collectBareWords(c.source)));
+  const keys = covered.map(() => new Set<HighlightKey>());
+  for (const t of matchSourceTokens(covered.flatMap((c) => c.source), quote, occurrence)) {
+    let nth = t.surfaceOccurrence ?? t.occurrence;
+    for (let i = 0; i < covered.length; i++) {
+      const here = totals[i].get(matchNorm(t.text)) ?? 0;
+      if (nth <= here) {
+        keys[i].add(tokenKey(t.text, nth));
+        break;
+      }
+      nth -= here;
+    }
+  }
+  return covered.flatMap((c, i) => {
+    const built = buildQuoteFromSelection(c.source, keys[i]);
+    return built ? [{ ...c, quote: built.quote, occurrence: built.occurrence ?? 1 }] : [];
+  });
+}
+
+// The request for a note on several verses, or null when it can't be sent
+// whole (a verse isn't loaded or is empty, the quote doesn't resolve across the verses, or
+// a route limit is passed); the caller then sends the one-verse request.
+function buildMultiVerseRequest(
+  row: TnRow,
+  supportReference: string,
+  rawQuote: string,
+  data: ChapterPayload,
+): TnQuickRequest | null {
+  const verses = noteCoveredVerses(row);
+  if (verses.length < 2 || verses.length > MAX_VERSES || verses[0] !== row.verse) return null;
+  const last = verses[verses.length - 1];
+  const sourceByVerse = data.verses.UHB ?? data.verses.UGNT;
+  const sourceIndex = buildVerseIndex(sourceByVerse);
+
+  const covered: CoveredVerse[] = [];
+  for (const verse of verses) {
+    const source = verseObjectsOf(sourceIndex[verse]);
+    if (!source) return null;
+    covered.push({ verse, ref: `${row.chapter}:${verse}`, source });
+  }
+
+  // The ULT or UST rows from the first covered verse through the last, each
+  // bridged row once. A gap ("10:3,5") keeps its middle verse in the text, but
+  // no quoted word is looked up there.
+  const targetSide = (byVerse: Record<number, VerseDto> | undefined) => {
+    const index = buildVerseIndex(byVerse);
+    if (verses.some((v) => !plainOf(index[v]))) return null;
+    const rows = new Set<VerseDto>();
+    for (let v = row.verse; v <= last; v++) if (index[v]) rows.add(index[v]);
+    const text = [...rows].map(plainOf).filter(Boolean).join(" ");
+    const selection = (quote: string, occurrence: number, from = verses): string => {
+      const parts = quoteByVerse(covered.filter((c) => from.includes(c.verse)), quote, occurrence);
+      return [...rows]
+        .map((target) => {
+          const vo = verseObjectsOf(target) ?? [];
+          const lit = new Set<HighlightKey>();
+          for (const p of parts) {
+            if (index[p.verse] !== target) continue;
+            // Same bridge rules as the one-verse lookup below.
+            const anchor = bridgeNoteAnchor(sourceByVerse, target, p.verse, p.quote, p.occurrence);
+            const found = anchor
+              ? findTargetHighlights(vo, p.quote, anchor.occurrence, verseObjectsOf(anchor.source) ?? undefined)
+              : findTargetHighlights(vo, p.quote, p.occurrence, p.source, false, isRangeRow(target) ? p.ref : undefined);
+            for (const key of found) lit.add(key);
+          }
+          return targetTextOf(vo, lit);
+        })
+        .filter(Boolean)
+        .join(" ");
+    };
+    return { rows: [...rows], text, selection, context: gatherContext(byVerse, row.verse, last) };
+  };
+  const ult = targetSide(data.verses.ULT);
+  const ust = targetSide(data.verses.UST);
+  if (!ult || !ust) return null;
+
+  let guess: string;
+  let ultSelection: string;
+  let ustSelection: string;
+  if (hasSourceScript(rawQuote)) {
+    const lookup = quoteForLookup(rawQuote);
+    const occurrence = row.occurrence ?? 1;
+    guess = cleanHebrew(rawQuote);
+    ultSelection = ult.selection(lookup, occurrence);
+    ustSelection = ust.selection(lookup, occurrence);
+  } else {
+    // Give each milestone the x-ref tCore writes inside a bridge, so the
+    // bridge lookup places every English word in its own verse.
+    const joined = ult.rows.flatMap((r) => {
+      const vo = verseObjectsOf(r) ?? [];
+      return isRangeRow(r) ? vo : withRef(vo, `${r.chapter}:${r.verse}`);
+    });
+    const span: { verse: number; ref: string; uhb: unknown[] | null }[] = [];
+    const [first] = verseSpan(ult.rows[0]);
+    const [, end] = verseSpan(ult.rows[ult.rows.length - 1]);
+    for (let v = first; v <= end; v++) {
+      span.push({ verse: v, ref: `${row.chapter}:${v}`, uhb: verseObjectsOf(sourceIndex[v]) });
+    }
+    const lookup = (allowed: number[]) => sourceQuoteForBridgedTarget(joined, rawQuote, span, allowed);
+    const built = lookup(verses);
+    if (!built?.quote) return null;
+    // Narrow to the verses the English came from: the built occurrence counts
+    // from the first of them, and a gapped quote could otherwise start on an
+    // earlier verse's copy of its first word.
+    const same = (allowed: number[]) => {
+      const b = lookup(allowed);
+      return b?.quote === built.quote && b.occurrence === built.occurrence;
+    };
+    let from = verses;
+    while (from.length > 1 && same(from.slice(0, -1))) from = from.slice(0, -1);
+    while (from.length > 1 && same(from.slice(1))) from = from.slice(1);
+    guess = built.quote;
+    ultSelection = rawQuote;
+    ustSelection = ust.selection(guess, built.occurrence ?? 1, from);
+  }
+  if (!ultSelection) return null;
+
+  const request: TnQuickRequest = {
+    ref: { book: row.book, chapter: row.chapter, verse: row.verse, verses },
+    issueType: shortSupport(supportReference),
+    ult: { selection: ultSelection.slice(0, 500), verse: ult.text, context: ult.context },
+    ust: { selection: (ustSelection || ust.text).slice(0, 500), verse: ust.text, context: ust.context },
+    // Strict, as for a one-verse request on such a note: a consonant-only
+    // match could turn one verse's word into another's look-alike.
+    hebrewGuess: canonizeQuote(guess, covered.flatMap((c) => sourceWordsOf(c.source)), { strict: true }).slice(0, 500),
+  };
+  const texts = [request.ult, request.ust].flatMap((s) => [s.verse, ...s.context.prev5, ...s.context.next5]);
+  if (texts.some((t) => t.length > MAX_TEXT)) return null;
+  if (new TextEncoder().encode(JSON.stringify(request)).length > MAX_BODY_BYTES) return null;
+  return request;
+}
+
+// A copy of a target tree with every alignment milestone naming `ref`.
+function withRef(nodes: unknown[], ref: string): unknown[] {
+  return nodes.map((n) => {
+    const o = n as Record<string, unknown> | null;
+    if (!o || !Array.isArray(o["children"])) return n;
+    const copy: Record<string, unknown> = { ...o, children: withRef(o["children"] as unknown[], ref) };
+    if (o["type"] === "milestone" && o["tag"] === "zaln") copy["ref"] = ref;
+    return copy;
+  });
+}
+
 export function buildTnQuickRequest(
   row: TnRow,
   data: ChapterPayload,
@@ -151,6 +331,8 @@ export function buildTnQuickRequest(
   if (!rawQuote) {
     return { ok: false, error: { reason: "missing_quote" } };
   }
+  const multiVerse = buildMultiVerseRequest(row, row.support_reference, rawQuote, data);
+  if (multiVerse) return { ok: true, request: multiVerse };
 
   const ultByVerse = data.verses.ULT;
   const ustByVerse = data.verses.UST;

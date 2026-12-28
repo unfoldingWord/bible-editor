@@ -103,15 +103,19 @@ const BOOK_NAMES: Record<string, string> = {
   JUD: 'Jude', REV: 'Revelation',
 };
 
-function formatContextLines(label: string, side: TextSide, refVerse: number): string {
+function verseLabel(first: number, last: number): string {
+  return last > first ? `${first}-${last}` : String(first);
+}
+
+function formatContextLines(label: string, side: TextSide, refVerse: number, lastVerse: number): string {
   const { prev5, next5 } = side.context;
   const lines: string[] = [];
   prev5.forEach((text, i) => {
     const v = refVerse - (prev5.length - i);
     if (v >= 1) lines.push(`${label} ${v}: ${text}`);
   });
-  lines.push(`${label} ${refVerse} [TARGET VERSE]: ${side.verse}`);
-  next5.forEach((text, i) => lines.push(`${label} ${refVerse + i + 1}: ${text}`));
+  lines.push(`${label} ${verseLabel(refVerse, lastVerse)} [TARGET VERSE${lastVerse > refVerse ? "S" : ""}]: ${side.verse}`);
+  next5.forEach((text, i) => lines.push(`${label} ${lastVerse + i + 1}: ${text}`));
   return lines.join("\n");
 }
 
@@ -119,13 +123,14 @@ export function buildUserMessage(
   body: QuickNoteBody,
   templates: NoteTemplate[],
   sourceQuote: string,
+  lastVerse: number, // the last verse the note covers; ref.verse for a one-verse note
 ): string {
   const { ref, issueType, ult, ust } = body;
   const book = ref.book.toUpperCase();
   const bookName = BOOK_NAMES[book];
   const promptTemplates = templates.map((t) => ({ type: t.type || "generic", template: t.body }));
   return [
-    `Reference: ${book} ${ref.chapter}:${ref.verse}${bookName ? ` (${bookName})` : ""}`,
+    `Reference: ${book} ${ref.chapter}:${verseLabel(ref.verse, lastVerse)}${bookName ? ` (${bookName})` : ""}`,
     `Issue type: ${issueType}`,
     "",
     `ULT support phrase: "${ult.selection}"`,
@@ -136,10 +141,10 @@ export function buildUserMessage(
     JSON.stringify(promptTemplates, null, 2),
     "",
     "ULT context (±5 verses):",
-    formatContextLines("ULT v.", ult, ref.verse),
+    formatContextLines("ULT v.", ult, ref.verse, lastVerse),
     "",
     "UST context (±5 verses):",
-    formatContextLines("UST v.", ust, ref.verse),
+    formatContextLines("UST v.", ust, ref.verse, lastVerse),
     "",
     "Draft ONE translation note for the ULT support phrase above. Output ONLY the note text.",
   ].join("\n");

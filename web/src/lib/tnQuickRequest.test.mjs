@@ -631,6 +631,14 @@ console.log("\n[Case] single verse unchanged (#968)");
     const r = buildTnQuickRequest(znote("1:2-3", `${YHWH} ${YHWH}`), data);
     eq(picked(r), { verses: [2, 3], ult: "Ltwo Lthree", ust: "Stwo Sthree" }, `${style}: verse 1's English stays out`);
     eq(r.ok && r.request.ust.verse, "Sone Stwo Sthree", `${style}: the whole bridge is sent as text`);
+    // The same bridge running past the end of the note instead: \v 2-3, note 1:1-2.
+    const shifted = { ...bridgeRow("UST", bridge.replace('"1:2"', '"1:3"').replace('"1:1"', '"1:2"'), null), verse: 2, verse_end: 3 };
+    const past = { verses: { ...three.verses, UST: { 1: mk(1, null, vo(`\\id ZEC\n\\c 1\n\\v 1 ${Z(1, 1, "Szero")}\n`)["1"], "UST", null), 2: shifted } } };
+    eq(
+      picked(buildTnQuickRequest(znote("1:1-2", `${YHWH} ${YHWH}`), past)),
+      { verses: [1, 2], ult: "Lone Ltwo", ust: "Szero Sone" },
+      `${style}: a bridge past the note's end keeps verse 3's English out`,
+    );
   }
 
   console.log("\n[Case] a span that can't be sent whole falls back to the one-verse request (#1590)");
@@ -646,6 +654,8 @@ console.log("\n[Case] single verse unchanged (#968)");
       return { verses: { ...three.verses, [bv]: rows } };
     };
     for (const bv of ["ULT", "UST", "UHB"]) same(znote("1:1-2", YHWH), without(bv, 2), `${bv} lacks verse 2`);
+    const empty = { ...three.verses.UST, 2: mk(2, null, [], "UST", null) };
+    same(znote("1:1-2", YHWH), { verses: { ...three.verses, UST: empty } }, "verse 2 has no UST text yet");
     same(znote("1:1-400", YHWH), three, "a reference past the end of the chapter");
     const long = { ...three.verses.UST, 2: { ...three.verses.UST[2], plain_text: "x".repeat(2999) } };
     same(znote("1:1-2", YHWH), { verses: { ...three.verses, UST: long } }, "joined text over the route's limit");

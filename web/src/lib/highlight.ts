@@ -800,8 +800,17 @@ export function extractTargetSelectionText(
   options?: { gapMarker?: string; sourceRef?: string },
 ): string {
   const highlights = findTargetHighlights(verseObjects, quote, occurrence, sourceVerseObjects, false, options?.sourceRef);
+  return targetTextOf(verseObjects, highlights, options?.gapMarker);
+}
+
+// The highlighted words of a target verse in document order, joined with
+// spaces. `gapMarker`: see extractTargetSelectionText.
+export function targetTextOf(
+  verseObjects: unknown[],
+  highlights: Set<HighlightKey>,
+  gapMarker?: string,
+): string {
   if (highlights.size === 0) return "";
-  const gapMarker = options?.gapMarker;
   const seen = new Set<HighlightKey>();
   const words: string[] = [];
   let wordIndex = 0;        // position of every \w walked, selected or not
