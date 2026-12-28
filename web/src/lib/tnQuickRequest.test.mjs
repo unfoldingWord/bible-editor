@@ -490,6 +490,168 @@ console.log("\n[Case] single verse unchanged (#968)");
   }
 }
 
+// --- A note on several verses (#1590) ---------------------------------------
+// Real Door43 notes and text. ULT and UST rows number their alignment per
+// verse, so MRK 10:44's "ὃς 1/1" must not be read as 10:43's. The 3JN UST is
+// one bridged row (\v 6-7) whose English runs in neither verse's order.
+{
+  const fixtures = JSON.parse(readFileSync(new URL("./tnQuickMultiVerse.fixtures.json", import.meta.url), "utf8"));
+  const fixture = (id) => fixtures.find((f) => f.id === id);
+  const byStart = (f, raw, bv) => {
+    const verses = usfm.toJSON(`\\id ${f.book}\n\\c ${f.chapter}\n${raw}`).chapters[f.chapter];
+    const out = {};
+    for (const [key, v] of Object.entries(verses)) {
+      const [start, end] = key.split("-").map(Number);
+      out[start] = { ...mk(start, end ?? null, v.verseObjects, bv, null), book: f.book, chapter: f.chapter };
+    }
+    return out;
+  };
+  const dataOf = (f) => ({
+    verses: {
+      ULT: byStart(f, f.ULT, "ULT"),
+      UST: byStart(f, f.UST, "UST"),
+      ...(f.book === "2CH" ? { UHB: byStart(f, f.source, "UHB") } : { UGNT: byStart(f, f.source, "UGNT") }),
+    },
+  });
+  const noteOf = (f, over = {}) => ({
+    id: f.id, book: f.book, chapter: f.chapter, verse: parseInt(f.ref.split(":")[1], 10), ref_raw: f.ref,
+    support_reference: f.supportReference, quote: f.quote, occurrence: f.occurrence, ...over,
+  });
+  const eq = (got, want, label) =>
+    assert(JSON.stringify(got) === JSON.stringify(want), `${label}\n      got ${JSON.stringify(got)}`);
+  const picked = (r) => (r.ok
+    ? { verses: r.request.ref.verses, ult: r.request.ult.selection, ust: r.request.ust.selection }
+    : r.error.reason);
+
+  console.log("\n[Case] a two-verse note sends the quote's English from both verses (#1590)");
+  for (const [id, verses, ult, ust] of [
+    [
+      "rt9h", [43, 44],
+      "whoever desires to become great among you will be your servant and whoever desires to be first among you will be a slave of all",
+      "when one of you wants to be important that person must serve the others Likewise when one of you wants to be most important that person must work for all the others",
+    ],
+    [
+      "jfun", [6, 7],
+      "whom you will do well to send on worthily of God for they went out for the sake of the name receiving nothing from the Gentiles",
+      "Such people are traveling in order to be obedient to Jesus and they have decided to allow only fellow believers to help them as they travel Therefore it is good that you give such people what they need for traveling in a generous way that honors God",
+    ],
+    [
+      "j2l7", [16, 17],
+      "The priests were sprinkling the blood from the hand of the Levites for many were in the assembly who had not consecrated themselves",
+      "The Levites handed them bowls containing the blood from lambs they had killed and the priests sprinkled that blood on the altar The Levites had killed those lambs because many people in the crowd had not become ritually clean",
+    ],
+  ]) {
+    const f = fixture(id);
+    const r = buildTnQuickRequest(noteOf(f), dataOf(f));
+    eq(picked(r), { verses, ult, ust }, `${f.book} ${f.ref}`);
+    assert(r.ok && nfc(r.request.hebrewGuess) === nfc(f.quote), `${f.book} ${f.ref}: the quote goes out as written`);
+  }
+
+  const mrk = fixture("rt9h");
+  console.log("\n[Case] the verse text is every covered verse, and context starts after the last one (#1590)");
+  {
+    const data = dataOf(mrk);
+    data.verses.ULT[42] = mk(42, null, [], "ULT", "before");
+    data.verses.ULT[45] = mk(45, null, [], "ULT", "after");
+    const r = buildTnQuickRequest(noteOf(mrk), data);
+    eq(r.ok && r.request.ult.verse, "But it is not this way among you. Instead, whoever desires to become great among you will be your servant, and whoever desires to be first among you will be a slave of all.", "both verses' ULT");
+    eq(r.ok && r.request.ult.context, { prev5: ["before"], next5: ["after"] }, "ULT context");
+  }
+  {
+    const f = fixture("jfun");
+    const r = buildTnQuickRequest(noteOf(f), dataOf(f));
+    assert(r.ok && r.request.ust.verse.split("Some of them").length === 2, "a bridged row covering both verses is sent once");
+  }
+
+  console.log("\n[Case] a note on one verse sends no verse list (#1590)");
+  {
+    const r = buildTnQuickRequest(noteOf(mrk, { ref_raw: "10:44", verse: 44, quote: "ὃς ἂν θέλῃ ἐν ὑμῖν" }), dataOf(mrk));
+    eq(r.ok && r.request.ref, { book: "MRK", chapter: 10, verse: 44 }, "ref");
+    eq(r.ok && r.request.ult.selection, "whoever desires among you", "selection");
+  }
+
+  console.log("\n[Case] a repeated word is counted from the first covered verse (#1590)");
+  for (const [quote, occurrence, ult] of [
+    ["ἐν ὑμῖν", 1, "among you"],
+    ["ἐν ὑμῖν, ἔσται", 1, "among you will be"], // 10:43's second copy
+    ["ὃς ἂν θέλῃ", 2, "whoever desires"], // 10:44's
+    ["διάκονος; καὶ ὃς & ἔσται", 1, "servant and whoever will be"], // 10:44's ἔσται, not 10:43's
+    ["ἔσται", -1, "will be will be"], // every copy
+  ]) {
+    const r = buildTnQuickRequest(noteOf(mrk, { quote, occurrence }), dataOf(mrk));
+    eq(picked(r).ult, ult, `${quote} (${occurrence})`);
+    assert(r.ok && r.request.ref.verses?.length === 2, "both verses listed");
+  }
+
+  console.log("\n[Case] English typed from both verses finds both verses' source (#1590)");
+  {
+    const r = buildTnQuickRequest(noteOf(mrk, { quote: "will be your servant, and whoever desires to be first" }), dataOf(mrk));
+    eq(
+      r.ok && [r.request.hebrewGuess, r.request.ust.selection],
+      [
+        "ἔσται ὑμῶν διάκονος & καὶ ὃς ἂν θέλῃ & εἶναι πρῶτος",
+        "that person must serve the others Likewise when one wants to be most important",
+      ],
+      "guess and UST",
+    );
+    const later = buildTnQuickRequest(noteOf(mrk, { quote: "among you will be a slave" }), dataOf(mrk));
+    eq(
+      later.ok && [later.request.hebrewGuess, later.request.ust.selection],
+      ["ἐν ὑμῖν & ἔσται & δοῦλος", "of you that person must work for"],
+      "English of the second verse only: the UST is that verse's too",
+    );
+  }
+
+  // Three one-word verses, each with its own English for the same Hebrew word.
+  const three = {
+    verses: {
+      ULT: {}, UST: {},
+      UHB: { 1: uhb[1], 2: mk(2, null, src["1"], "UHB", null), 3: mk(3, null, src["1"], "UHB", null) },
+    },
+  };
+  ["one", "two", "three"].forEach((g, i) => {
+    three.verses.ULT[i + 1] = mk(i + 1, null, vo(`\\id ZEC\n\\c 1\n\\v 1 ${Z(1, 1, `L${g}`)}\n`)["1"], "ULT", null);
+    three.verses.UST[i + 1] = mk(i + 1, null, vo(`\\id ZEC\n\\c 1\n\\v 1 ${Z(1, 1, `S${g}`)}\n`)["1"], "UST", null);
+  });
+  const znote = (ref, quote, occurrence = 1) => ({ ...note(parseInt(ref.split(":")[1], 10), occurrence), ref_raw: ref, quote });
+
+  console.log("\n[Case] a note on verses with a gap leaves the middle verse's words out (#1590)");
+  {
+    const r = buildTnQuickRequest(znote("1:1,3", `${YHWH} & ${YHWH}`), three);
+    eq(picked(r), { verses: [1, 3], ult: "Lone Lthree", ust: "Sone Sthree" }, "ref 1:1,3");
+    eq(r.ok && r.request.ult.verse, "Lone Ltwo Lthree", "the text runs straight through");
+  }
+
+  console.log("\n[Case] a UST bridge that only partly overlaps the note (#1590)");
+  for (const [style, bridge] of [
+    ["numbered across the bridge", `${Z(1, 2, "Sone")} ${Z(2, 2, "Stwo")}`],
+    ["x-ref per verse", `${Z(1, 1, "Sone")} ${Z(1, 1, "Stwo")}`.replace("x-content", 'x-ref="1:1" x-content').replace(/x-content(?!.*x-content)/, 'x-ref="1:2" x-content')],
+  ]) {
+    const data = { verses: { ...three.verses, UST: { 1: bridgeRow("UST", bridge, null), 3: three.verses.UST[3] } } };
+    const r = buildTnQuickRequest(znote("1:2-3", `${YHWH} ${YHWH}`), data);
+    eq(picked(r), { verses: [2, 3], ult: "Ltwo Lthree", ust: "Stwo Sthree" }, `${style}: verse 1's English stays out`);
+    eq(r.ok && r.request.ust.verse, "Sone Stwo Sthree", `${style}: the whole bridge is sent as text`);
+  }
+
+  console.log("\n[Case] a span that can't be sent whole falls back to the one-verse request (#1590)");
+  {
+    const oneVerse = (n, data) => JSON.stringify(buildTnQuickRequest({ ...n, ref_raw: `1:${n.verse}` }, data));
+    const same = (n, data, label) => {
+      const got = buildTnQuickRequest(n, data);
+      assert(got.ok && JSON.stringify(got) === oneVerse(n, data), `${label} (got ${JSON.stringify(got).slice(0, 120)})`);
+    };
+    const without = (bv, v) => {
+      const rows = { ...three.verses[bv] };
+      delete rows[v];
+      return { verses: { ...three.verses, [bv]: rows } };
+    };
+    for (const bv of ["ULT", "UST", "UHB"]) same(znote("1:1-2", YHWH), without(bv, 2), `${bv} lacks verse 2`);
+    same(znote("1:1-400", YHWH), three, "a reference past the end of the chapter");
+    const long = { ...three.verses.UST, 2: { ...three.verses.UST[2], plain_text: "x".repeat(2999) } };
+    same(znote("1:1-2", YHWH), { verses: { ...three.verses, UST: long } }, "joined text over the route's limit");
+  }
+}
+
 if (failed) {
   console.error(`\n${failed} failure(s)`);
   process.exit(1);

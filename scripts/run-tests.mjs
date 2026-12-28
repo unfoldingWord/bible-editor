@@ -89,6 +89,7 @@ const EXTRA_IMPORTS = new Map([
   ["src/lockedMirrorJourney.test.mjs", "./src/tsResolveHook.mjs"],
   ["src/orderOnlyChapterJourney.test.mjs", "./src/tsResolveHook.mjs"],
   ["src/tnQuickParity.test.mjs", "./src/tsResolveHook.mjs"],
+  ["src/tnQuickMultiVerse.test.mjs", "./src/tsResolveHook.mjs"],
   // verseMergeConflicts.test.mjs now imports retireVerseKeptAiMasterFlags
   // directly from verseMergeConflicts.ts (issue #760 fail-closed regression
   // test), which in turn imports "./auth" and "./index" without extensions.
