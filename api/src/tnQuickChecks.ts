@@ -3,7 +3,9 @@
 // tnQuickParity.test.mjs holds these to the bot's recorded output.
 
 const HEBREW_RTL_RE = /[\u0590-\u05FF\u0600-\u06FF\uFB1D-\uFDFF\uFE70-\uFEFF]/;
-const HEBREW_CANT_RE = /[\u0591-\u05AF\u2060\u05BE]/g;
+// \u05C3 ends a verse; a quote running into the next verse carries it, the UHB
+// keeps it outside its words.
+const HEBREW_CANT_RE = /[\u0591-\u05AF\u2060\u05BE\u05C3]/g;
 const HEBREW_MAQAF = '\u05BE';
 const GREEK_RE = /[\u0370-\u03FF\u1F00-\u1FFF]/;
 const COMBINING_RE = /[\u0300-\u036F]/g;
@@ -15,7 +17,7 @@ function hasSourceScript(s: string): boolean {
   return HEBREW_RTL_RE.test(s) || GREEK_RE.test(s);
 }
 
-/** Comparison key: Hebrew minus cantillation, Greek minus accents, case and edge punctuation. */
+/** Comparison key: Hebrew minus cantillation and verse-end mark, Greek minus accents, case and edge punctuation. */
 function foldSourceToken(tok: string): string {
   const nfc = tok.normalize('NFC');
   if (GREEK_RE.test(nfc)) {

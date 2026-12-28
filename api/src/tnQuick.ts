@@ -21,6 +21,10 @@ export const tnQuick = new Hono<{ Bindings: Env; Variables: { userId?: number } 
 
 const MAX_BODY_BYTES = 32 * 1024;
 
+// Real notes cover at most a handful of verses. Matches MAX_VERSES in
+// web/src/lib/tnQuickRequest.ts.
+const MAX_VERSES = 20;
+
 const Context = z.array(z.string().max(3000)).max(5).default([]);
 const TextSide = z.object({
   selection: z.string().min(1).max(500),
@@ -32,6 +36,10 @@ const Body = z.object({
     book: z.string().regex(/^[A-Za-z0-9]{3}$/),
     chapter: z.number().int().min(1).max(150),
     verse: z.number().int().min(1).max(200),
+    // Every verse the note covers, ascending, starting at `verse`. Absent for a
+    // one-verse note and from tabs opened before #1590; an unusable list is
+    // ignored rather than refused.
+    verses: z.array(z.number().int().min(1).max(200)).optional().catch(undefined),
   }),
   issueType: z.string().trim().min(2).max(80),
   ult: TextSide,
@@ -66,6 +74,13 @@ function wordsOf(nodes: unknown[]): string[] {
     else if (Array.isArray(n.children)) out.push(...wordsOf(n.children));
   }
   return out;
+}
+
+// The verses the quote is checked against: the note's whole list when it is
+// usable, else its one verse.
+function coveredVerses({ verse, verses }: { verse: number; verses?: number[] }): number[] {
+  const usable = verses?.[0] === verse && verses.every((v, i) => i === 0 || v > verses[i - 1]);
+  return usable ? verses.slice(0, MAX_VERSES) : [verse];
 }
 
 // The verse's own Hebrew (OT) or Greek (NT) words, in order.
@@ -104,11 +119,13 @@ tnQuick.post("/", requireEditor, async (c) => {
   const book = body.ref.book.toUpperCase();
   if (!BOOK_NUMBERS[book]) return c.json({ error: "unknown_book" }, 400);
 
-  const [allTemplates, words, model] = await Promise.all([
+  const verses = coveredVerses(body.ref);
+  const [allTemplates, verseWords, model] = await Promise.all([
     loadNoteTemplates(),
-    sourceWords(c.env, book, body.ref.chapter, body.ref.verse),
+    Promise.all(verses.map((v) => sourceWords(c.env, book, body.ref.chapter, v))),
     getQuickNoteModel(c.env),
   ]);
+  const words = verseWords.flat();
   if (!allTemplates) return c.json({ error: "cache_unavailable" }, 503);
   const templates = templatesFor(allTemplates, body.issueType);
   if (!templates) return c.json({ error: "unknown_issue_type" }, 400);
@@ -126,7 +143,7 @@ tnQuick.post("/", requireEditor, async (c) => {
       baseUrl: c.env.OPENROUTER_BASE_URL,
       model,
       system: TN_QUICK_STYLE,
-      user: buildUserMessage(body, templates, source.quote),
+      user: buildUserMessage(body, templates, source.quote, verses[verses.length - 1]),
     });
     const note = stripNoteBraces(text);
     const warnings = [

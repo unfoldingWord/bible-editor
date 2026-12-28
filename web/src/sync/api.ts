@@ -1188,6 +1188,9 @@ export interface TnQuickRequest {
     book: string;
     chapter: number;
     verse: number;
+    // Every verse the note covers, ascending from `verse`. Only on a note
+    // covering several; `verse` text then runs through the last of them.
+    verses?: number[];
   };
   issueType: string;
   ult: {

@@ -37,6 +37,8 @@ unchanged("ZEC 1:15 a real gap in Hebrew", "אֲנִ֣י קֹצֵ֔ף & אֲנִ
 unchanged("an ' & ' between neighbouring words stays", "ἐν & ἀληθείᾳ", JN3_1_3);
 check("decomposed Greek is only recomposed", "σὺ ἐν ἀληθείᾳ περιπατεῖς".normalize("NFD"), JN3_1_3, "σὺ ἐν ἀληθείᾳ περιπατεῖς");
 
+unchanged("a verse-end mark (׃) still matches its word", "דְּבָרִ֖ים נִחֻמִֽים׃", ZEC_1_13);
+
 // ── Greek punctuation: ignored to match, kept in the quote ──────────────────
 unchanged("3JN 1:11 comma inside", "μὴ μιμοῦ τὸ κακὸν, ἀλλὰ τὸ ἀγαθόν", JN3_1_11);
 unchanged("3JN 1:11 stop between sentences", "τὸ ἀγαθόν. ὁ ἀγαθοποιῶν", JN3_1_11);

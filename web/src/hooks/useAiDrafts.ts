@@ -76,9 +76,9 @@ function mapAiError(err: unknown): string {
       case "unknown_book":
         return "Unknown book code.";
       case "no_rtl":
-        return "Quote has no Hebrew characters.";
+        return "Quote has no Hebrew/Greek characters.";
       case "hebrew_words_not_in_verse":
-        return "Couldn't validate Hebrew against the verse.";
+        return "Couldn't validate Hebrew/Greek against the verse.";
       case "body_too_large":
         return "Verse context too large.";
       case "rate_limited":
