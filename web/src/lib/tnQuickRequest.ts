@@ -107,8 +107,14 @@ function gatherContext(
   return { prev5, next5 };
 }
 
+// Every gap marker becomes " & ". The gap must reach the Worker: the quote it
+// returns is saved over the note's (#1588).
 function cleanHebrew(quote: string): string {
-  return quote.replace(HEBREW_GAP, " ").replace(/\s+/g, " ").trim();
+  return quote
+    .split(HEBREW_GAP)
+    .map((part) => part.replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .join(" & ");
 }
 
 // en_tn quotes keep the Greek verse's punctuation ("ἀληθείᾳ, καθὼς"), but the
