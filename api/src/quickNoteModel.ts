@@ -6,15 +6,14 @@ import type { Env } from "./index";
 export interface QuickNoteModel {
   id: string; // OpenRouter model id
   label: string;
-  // Reasoning effort sent with the request. All three spend output tokens on
-  // reasoning before the note; DeepSeek offers no "medium".
-  effort: "low" | "medium";
+  // Reasoning effort sent with the request. Both spend output tokens on
+  // reasoning before the note.
+  effort: "medium" | "high";
 }
 
 export const QUICK_NOTE_MODELS: readonly QuickNoteModel[] = [
   { id: "anthropic/claude-sonnet-5.6", label: "Claude Sonnet 5.6", effort: "medium" },
   { id: "openai/gpt-6.2-sol", label: "GPT-6.2 Sol", effort: "medium" },
-  { id: "deepseek/deepseek-v4-pro-0813", label: "DeepSeek V4 Pro", effort: "low" },
 ];
 
 const DEFAULT_MODEL = QUICK_NOTE_MODELS[0];
