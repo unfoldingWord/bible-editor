@@ -281,6 +281,17 @@ console.log("\n[Case] single verse unchanged (#968)");
     );
   }
 
+  console.log("\n[Case] a Hebrew quote keeps its ' & ' in hebrewGuess (#1588)");
+  {
+    // The server returns the quote it was sent and the app saves it.
+    const quote = "אֲנִ֣י קֹצֵ֔ף & אֲנִי֙ קָצַ֣פְתִּי";
+    const r = buildTnQuickRequest(znote(1, 15, quote), zdata(1, 15));
+    assert(
+      r.ok && nfc(r.request.hebrewGuess) === nfc(quote),
+      `hebrewGuess is the quote as written (got ${show(r, (q) => q.hebrewGuess)})`,
+    );
+  }
+
   console.log("\n[Case] no UHB verse → falls back to the old lookup (#1476)");
   {
     const r = buildTnQuickRequest(znote(1, 2, "Yahweh was angry"), zdata(1, 2, false));
@@ -419,7 +430,7 @@ console.log("\n[Case] single verse unchanged (#968)");
   check("' & ' gap", buildTnQuickRequest(gnote("τῇ ἀληθείᾳ & ἀληθείᾳ"), data), {
     ult: "to truth truth",
     ust: "truthful way of living the true message about Jesus",
-    guess: "τῇ ἀληθείᾳ ἀληθείᾳ",
+    guess: "τῇ ἀληθείᾳ & ἀληθείᾳ",
   });
   check("occurrence 1", buildTnQuickRequest(gnote("ἀληθείᾳ", 1), data), {
     ult: "to truth", ust: "truthful way of living", guess: "ἀληθείᾳ",
@@ -444,7 +455,12 @@ console.log("\n[Case] single verse unchanged (#968)");
   check("a '...' gap is still a gap", buildTnQuickRequest(gnote("τῇ ἀληθείᾳ, ... ἀληθείᾳ"), data), {
     ult: "to truth truth",
     ust: "truthful way of living the true message about Jesus",
-    guess: "τῇ ἀληθείᾳ, ἀληθείᾳ",
+    guess: "τῇ ἀληθείᾳ, & ἀληθείᾳ",
+  });
+  check("so is '…', and one at the end is dropped", buildTnQuickRequest(gnote("τῇ ἀληθείᾳ…ἀληθείᾳ …"), data), {
+    ult: "to truth truth",
+    ust: "truthful way of living the true message about Jesus",
+    guess: "τῇ ἀληθείᾳ & ἀληθείᾳ",
   });
 
   console.log("\n[Case] English input on an NT verse still derives the Greek (#1584)");
