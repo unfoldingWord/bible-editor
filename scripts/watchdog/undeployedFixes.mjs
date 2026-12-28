@@ -174,10 +174,11 @@ export const GITHUB_FILE_CAP = 3000;
 
 // Does a change to this file reach production only through a deploy? Test files
 // are excluded because the tests for scripts/ live in api/src. The package and
-// vite files are included because a dependency bump touches nothing else.
+// build config files are included because a dependency or build change may touch
+// nothing else.
 export function pathNeedsDeploy(file) {
   if (/\.(test|spec)\.[cm]?[jt]sx?$|\/fixtures\//.test(file)) return false;
-  return /^(api\/(src|migrations)\/|api\/(wrangler\.toml|package\.json)$|web\/(src|public)\/|web\/(index\.html|package\.json|vite\.config\.ts)$|package-lock\.json$)/.test(file);
+  return /^(api\/(src|migrations)\/|api\/(wrangler\.toml|(package|tsconfig)\.json)$|web\/(src|public)\/|web\/(index\.html|(package|tsconfig)\.json|vite\.config\.ts)$|package-lock\.json$)/.test(file);
 }
 
 // commits: [{ sha, subject, date (ISO) }], total: how many GitHub says there are.

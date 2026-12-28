@@ -211,7 +211,7 @@ for (const [p, ships] of [
   ["api/src/index.ts", true], ["web/src/App.tsx", true], ["web/index.html", true], ["web/public/_headers", true],
   ["api/migrations/0001.sql", true], ["api/wrangler.toml", true],
   // What the build bundles or how: a dependency bump touches only these.
-  ["package-lock.json", true], ["api/package.json", true], ["web/package.json", true], ["web/vite.config.ts", true],
+  ["package-lock.json", true], ["api/package.json", true], ["web/package.json", true], ["web/vite.config.ts", true], ["web/tsconfig.json", true], ["api/tsconfig.json", true],
   ["api/src/a.test.mjs", false], ["web/src/lib/a.test.ts", false], ["web/src/a.spec.tsx", false], ["api/src/fixtures/a.tsv", false],
   ["package.json", false], ["scripts/a.mjs", false], ["docs/a.md", false], ["tests/concurrency/a.ts", false],
 ]) assert(watchdog.pathNeedsDeploy(p) === ships, `${p} ${ships ? "needs" : "does not need"} a deploy`);
