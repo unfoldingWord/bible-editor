@@ -13,7 +13,7 @@ export interface QuickNoteModel {
 
 export const QUICK_NOTE_MODELS: readonly QuickNoteModel[] = [
   { id: "anthropic/claude-sonnet-5.6", label: "Claude Sonnet 5.6", effort: "medium" },
-  { id: "openai/gpt-6.2-sol", label: "GPT-6.2 Sol", effort: "high" },
+  { id: "openai/gpt-6.2-sol", label: "GPT-6.2 Sol", effort: "medium" },
 ];
 
 const DEFAULT_MODEL = QUICK_NOTE_MODELS[0];
