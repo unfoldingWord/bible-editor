@@ -165,7 +165,9 @@ export function normalizeHebrewQuote(rawQuote: string, words: string[]): Normali
   }
 
   const { positions, cost } = placeTokens(tokens, candidates, words.length);
-  const matchesVerse = cost < ADDED_GAP;
+  // A quote with words this verse lacks (a note on several verses is checked
+  // against its first verse only) can't be measured, so it keeps its own gaps.
+  const keepGaps = cost < ADDED_GAP || matchCount < tokens.length;
 
   const parts: string[] = [tokens[0].text];
   for (let i = 1; i < tokens.length; i++) {
@@ -180,7 +182,7 @@ export function normalizeHebrewQuote(rawQuote: string, words: string[]): Normali
     const step = positions[i] >= 0 && positions[i - 1] >= 0 ? positions[i] - positions[i - 1] : 0;
     // The caller's own " & " goes only from a quote that needs fixing anyway,
     // where the verse has nothing between the two words.
-    const gap = step > 1 || (tok.gapBefore && (matchesVerse || step !== 1));
+    const gap = keepGaps ? tok.gapBefore : step > 1 || (tok.gapBefore && step !== 1);
     parts.push(gap ? ' & ' : ' ', tok.text);
   }
 
