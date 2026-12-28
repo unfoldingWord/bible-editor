@@ -23,7 +23,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { classifyVisibleAdoptionChange } from "../../api/src/visibleAdoptionChange.ts";
-import { collectUndeployedFixes, undeployedLines } from "./undeployedFixes.mjs";
+import { collectUndeployedFixes, collectUndeployedPrs, undeployedHeadline, undeployedLines, undeployedPrLines } from "./undeployedFixes.mjs";
 import { TSV_KINDS, classifyTsvReviewFlags, sinceEpoch, tsvReviewFlagsLine, tsvReviewFlagsSql } from "./tsvReviewFlags.mjs";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -86,6 +86,9 @@ bundle.deployed = step("deployed version", () =>
 // #1405: merged `data-loss` PRs the deployed commit does not contain. Read-only
 // (curl + gh GETs). A fix merged but not deployed stays live until someone ships.
 bundle.undeployedFixes = step("undeployed data-loss fixes", () => collectUndeployedFixes({ deployed: bundle.deployed }));
+// #1580: every merged PR the deploy lacks, labelled or not. Its own step, so
+// neither check's failure hides the other's result.
+bundle.undeployedPrs = step("all undeployed PRs", () => collectUndeployedPrs({ deployed: bundle.deployed }));
 
 bundle.syncRun = step("sync_run_log", () => ({
   byStatus: q(`SELECT event_type, status, count(*) n FROM sync_run_log
@@ -381,7 +384,7 @@ const summary = [
       ].filter(Boolean).join("; "),
   ``,
   `- Deployed: ${bundle.deployed?.commit ?? "unknown"}`,
-  `- Merged data-loss fixes not yet deployed: ${bundle.undeployedFixes == null ? "unknown (check failed)" : `${bundle.undeployedFixes.undeployed.length}${bundle.undeployedFixes.unchecked.length ? ` (plus ${bundle.undeployedFixes.unchecked.length} UNCHECKED, so not a clean result)` : ""}`} (see section below)`,
+  undeployedHeadline(bundle.undeployedFixes, bundle.undeployedPrs),
   `- Nightly run rows (nightly-${day}): ${byStatus == null ? "unknown" : byStatus.map((r) => `${r.event_type}/${r.status}=${r.n}`).join(", ") || "none"}`,
   `- Item rows not success/skip: ${n(bundle.syncRun?.notable?.length)}`,
   runCompletedLine(bundle.syncRun?.completed),
@@ -397,6 +400,10 @@ const summary = [
   `## Undeployed data-loss fixes`,
   ``,
   ...undeployedLines(bundle.undeployedFixes, { deployedCommit: bundle.undeployedFixes?.deployed?.commit ?? bundle.deployed?.commit }),
+  ``,
+  `## All merged PRs not yet deployed`,
+  ``,
+  ...undeployedPrLines(bundle.undeployedPrs),
   ``,
   `## export_revert alerts`,
   ``,
