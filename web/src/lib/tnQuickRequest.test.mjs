@@ -281,6 +281,17 @@ console.log("\n[Case] single verse unchanged (#968)");
     );
   }
 
+  console.log("\n[Case] a Hebrew quote keeps its ' & ' in hebrewGuess (#1588)");
+  {
+    // The server returns the quote it was sent and the app saves it.
+    const quote = "אֲנִ֣י קֹצֵ֔ף & אֲנִי֙ קָצַ֣פְתִּי";
+    const r = buildTnQuickRequest(znote(1, 15, quote), zdata(1, 15));
+    assert(
+      r.ok && nfc(r.request.hebrewGuess) === nfc(quote),
+      `hebrewGuess is the quote as written (got ${show(r, (q) => q.hebrewGuess)})`,
+    );
+  }
+
   console.log("\n[Case] no UHB verse → falls back to the old lookup (#1476)");
   {
     const r = buildTnQuickRequest(znote(1, 2, "Yahweh was angry"), zdata(1, 2, false));
@@ -288,6 +299,194 @@ console.log("\n[Case] single verse unchanged (#968)");
       r.ok && nfc(r.request.hebrewGuess) === nfc("יְהוָ֛ה קָצַ֧ף"),
       `fallback keeps the English-order lookup (got ${show(r, (q) => q.hebrewGuess)})`,
     );
+  }
+}
+
+// --- Greek quote on a New Testament note (#1584) ----------------------------
+// Real Door43 text of 3JN 1:3 (en_ult, en_ust, el-x-koine_ugnt). An NT chapter
+// carries UGNT and no UHB key. Every selection is checked exactly: a failed
+// lookup falls back to the whole verse and still returns ok:true. ἀληθείᾳ
+// stands in the verse twice, with different English for each copy.
+{
+  const ULT_3JN = String.raw`\id 3JN
+\c 1
+\v 3 \zaln-s |x-strong="G10630" x-lemma="γάρ" x-morph="Gr,CC,,,,,,,," x-occurrence="1" x-occurrences="1" x-content="γὰρ"\*\w For|x-occurrence="1" x-occurrences="1"\w*\zaln-e\*
+\zaln-s |x-strong="G54630" x-lemma="χαίρω" x-morph="Gr,V,IAP1,,S," x-occurrence="1" x-occurrences="1" x-content="ἐχάρην"\*\w I|x-occurrence="1" x-occurrences="1"\w*
+\w rejoiced|x-occurrence="1" x-occurrences="1"\w*\zaln-e\*
+\zaln-s |x-strong="G30290" x-lemma="λείαν" x-morph="Gr,D,,,,,,,,," x-occurrence="1" x-occurrences="1" x-content="λείαν"\*\w greatly|x-occurrence="1" x-occurrences="1"\w*\zaln-e\*
+\zaln-s |x-strong="G20640" x-lemma="ἔρχομαι" x-morph="Gr,V,PPM,GMP," x-occurrence="1" x-occurrences="1" x-content="ἐρχομένων"\*\w when|x-occurrence="1" x-occurrences="1"\w*\zaln-e\*
+\zaln-s |x-strong="G00800" x-lemma="ἀδελφός" x-morph="Gr,N,,,,,GMP," x-occurrence="1" x-occurrences="1" x-content="ἀδελφῶν"\*\w brothers|x-occurrence="1" x-occurrences="1"\w*\zaln-e\*
+\zaln-s |x-strong="G20640" x-lemma="ἔρχομαι" x-morph="Gr,V,PPM,GMP," x-occurrence="1" x-occurrences="1" x-content="ἐρχομένων"\*\w came|x-occurrence="1" x-occurrences="1"\w*\zaln-e\*
+\zaln-s |x-strong="G25320" x-lemma="καί" x-morph="Gr,CC,,,,,,,," x-occurrence="1" x-occurrences="1" x-content="καὶ"\*\w and|x-occurrence="1" x-occurrences="1"\w*\zaln-e\*
+\zaln-s |x-strong="G31400" x-lemma="μαρτυρέω" x-morph="Gr,V,PPA,GMP," x-occurrence="1" x-occurrences="1" x-content="μαρτυρούντων"\*\w attested|x-occurrence="1" x-occurrences="1"\w*\zaln-e\*
+\zaln-s |x-strong="G35880" x-lemma="ὁ" x-morph="Gr,EA,,,,DFS," x-occurrence="1" x-occurrences="1" x-content="τῇ"\*\zaln-s |x-strong="G02250" x-lemma="ἀλήθεια" x-morph="Gr,N,,,,,DFS," x-occurrence="1" x-occurrences="2" x-content="ἀληθείᾳ"\*\w to|x-occurrence="1" x-occurrences="1"\w*\zaln-e\*\zaln-e\*
+\zaln-s |x-strong="G47710" x-lemma="σύ" x-morph="Gr,RP,,,2G,S," x-occurrence="1" x-occurrences="1" x-content="σου"\*\w your|x-occurrence="1" x-occurrences="1"\w*\zaln-e\*
+\zaln-s |x-strong="G35880" x-lemma="ὁ" x-morph="Gr,EA,,,,DFS," x-occurrence="1" x-occurrences="1" x-content="τῇ"\*\zaln-s |x-strong="G02250" x-lemma="ἀλήθεια" x-morph="Gr,N,,,,,DFS," x-occurrence="1" x-occurrences="2" x-content="ἀληθείᾳ"\*\w truth|x-occurrence="1" x-occurrences="2"\w*\zaln-e\*\zaln-e\*,
+\zaln-s |x-strong="G25310" x-lemma="καθώς" x-morph="Gr,D,,,,,,,,," x-occurrence="1" x-occurrences="1" x-content="καθὼς"\*\w just|x-occurrence="1" x-occurrences="1"\w*
+\w as|x-occurrence="1" x-occurrences="1"\w*\zaln-e\*
+\zaln-s |x-strong="G47710" x-lemma="σύ" x-morph="Gr,RP,,,2N,S," x-occurrence="1" x-occurrences="1" x-content="σὺ"\*\w you|x-occurrence="1" x-occurrences="1"\w*\zaln-e\*
+\zaln-s |x-strong="G40430" x-lemma="περιπατέω" x-morph="Gr,V,IPA2,,S," x-occurrence="1" x-occurrences="1" x-content="περιπατεῖς"\*\w are|x-occurrence="1" x-occurrences="1"\w*
+\w walking|x-occurrence="1" x-occurrences="1"\w*\zaln-e\*
+\zaln-s |x-strong="G17220" x-lemma="ἐν" x-morph="Gr,P,,,,,D,,," x-occurrence="1" x-occurrences="1" x-content="ἐν"\*\w in|x-occurrence="1" x-occurrences="1"\w*\zaln-e\*
+\zaln-s |x-strong="G02250" x-lemma="ἀλήθεια" x-morph="Gr,N,,,,,DFS," x-occurrence="2" x-occurrences="2" x-content="ἀληθείᾳ"\*\w truth|x-occurrence="2" x-occurrences="2"\w*\zaln-e\*.
+`;
+  const UST_3JN = String.raw`\id 3JN
+\c 1
+\v 3 \zaln-s |x-strong="G10630" x-lemma="γάρ" x-morph="Gr,CC,,,,,,,," x-occurrence="1" x-occurrences="1" x-content="γὰρ"\*\w I|x-occurrence="1" x-occurrences="1"\w*
+\w know|x-occurrence="1" x-occurrences="1"\w*
+\w that|x-occurrence="1" x-occurrences="2"\w*
+\w you|x-occurrence="1" x-occurrences="2"\w*
+\w are|x-occurrence="1" x-occurrences="1"\w*
+\w healthy|x-occurrence="1" x-occurrences="1"\w*
+\w in|x-occurrence="1" x-occurrences="1"\w*
+\w respect|x-occurrence="1" x-occurrences="1"\w*
+\w to|x-occurrence="1" x-occurrences="2"\w*
+\w God|x-occurrence="1" x-occurrences="1"\w*
+\w because|x-occurrence="1" x-occurrences="1"\w*\zaln-e\*
+\zaln-s |x-strong="G00800" x-lemma="ἀδελφός" x-morph="Gr,N,,,,,GMP," x-occurrence="1" x-occurrences="1" x-content="ἀδελφῶν"\*\w some|x-occurrence="1" x-occurrences="1"\w*
+\w fellow|x-occurrence="1" x-occurrences="1"\w*
+\w believers|x-occurrence="1" x-occurrences="1"\w*\zaln-e\*
+\zaln-s |x-strong="G20640" x-lemma="ἔρχομαι" x-morph="Gr,V,PPM,GMP," x-occurrence="1" x-occurrences="1" x-content="ἐρχομένων"\*\w came|x-occurrence="1" x-occurrences="1"\w*
+\w here|x-occurrence="1" x-occurrences="1"\w*\zaln-e\*
+\zaln-s |x-strong="G25320" x-lemma="καί" x-morph="Gr,CC,,,,,,,," x-occurrence="1" x-occurrences="1" x-content="καὶ"\*\w and|x-occurrence="1" x-occurrences="1"\w*\zaln-e\*
+\zaln-s |x-strong="G31400" x-lemma="μαρτυρέω" x-morph="Gr,V,PPA,GMP," x-occurrence="1" x-occurrences="1" x-content="μαρτυρούντων"\*\w told|x-occurrence="1" x-occurrences="1"\w*
+\w me|x-occurrence="1" x-occurrences="2"\w*
+\w about|x-occurrence="1" x-occurrences="2"\w*\zaln-e\*
+\zaln-s |x-strong="G47710" x-lemma="σύ" x-morph="Gr,RP,,,2G,S," x-occurrence="1" x-occurrences="1" x-content="σου"\*\w your|x-occurrence="1" x-occurrences="1"\w*\zaln-e\*
+\zaln-s |x-strong="G35880" x-lemma="ὁ" x-morph="Gr,EA,,,,DFS," x-occurrence="1" x-occurrences="1" x-content="τῇ"\*\zaln-s |x-strong="G02250" x-lemma="ἀλήθεια" x-morph="Gr,N,,,,,DFS," x-occurrence="1" x-occurrences="2" x-content="ἀληθείᾳ"\*\w truthful|x-occurrence="1" x-occurrences="1"\w*
+\w way|x-occurrence="1" x-occurrences="1"\w*
+\w of|x-occurrence="1" x-occurrences="1"\w*
+\w living|x-occurrence="1" x-occurrences="1"\w*\zaln-e\*\zaln-e\*.
+\zaln-s |x-strong="G25310" x-lemma="καθώς" x-morph="Gr,D,,,,,,,,," x-occurrence="1" x-occurrences="1" x-content="καθὼς"\*\w They|x-occurrence="1" x-occurrences="1"\w*
+\w said|x-occurrence="1" x-occurrences="1"\w*
+\w that|x-occurrence="2" x-occurrences="2"\w*\zaln-e\*
+\zaln-s |x-strong="G47710" x-lemma="σύ" x-morph="Gr,RP,,,2N,S," x-occurrence="1" x-occurrences="1" x-content="σὺ"\*\w you|x-occurrence="2" x-occurrences="2"\w*\zaln-e\*
+\zaln-s |x-strong="G40430" x-lemma="περιπατέω" x-morph="Gr,V,IPA2,,S," x-occurrence="1" x-occurrences="1" x-content="περιπατεῖς"\*\w live|x-occurrence="1" x-occurrences="1"\w*\zaln-e\*
+\zaln-s |x-strong="G17220" x-lemma="ἐν" x-morph="Gr,P,,,,,D,,," x-occurrence="1" x-occurrences="1" x-content="ἐν"\*\w according|x-occurrence="1" x-occurrences="1"\w*
+\w to|x-occurrence="2" x-occurrences="2"\w*\zaln-e\*
+\zaln-s |x-strong="G02250" x-lemma="ἀλήθεια" x-morph="Gr,N,,,,,DFS," x-occurrence="2" x-occurrences="2" x-content="ἀληθείᾳ"\*\w the|x-occurrence="1" x-occurrences="1"\w*
+\w true|x-occurrence="1" x-occurrences="1"\w*
+\w message|x-occurrence="1" x-occurrences="1"\w*
+\w about|x-occurrence="2" x-occurrences="2"\w*
+\w Jesus|x-occurrence="1" x-occurrences="1"\w*\zaln-e\*.
+\zaln-s |x-strong="G54630" x-lemma="χαίρω" x-morph="Gr,V,IAP1,,S," x-occurrence="1" x-occurrences="1" x-content="ἐχάρην"\*\w That|x-occurrence="1" x-occurrences="1"\w*
+\w makes|x-occurrence="1" x-occurrences="1"\w*
+\w me|x-occurrence="2" x-occurrences="2"\w*\zaln-e\*
+\zaln-s |x-strong="G30290" x-lemma="λείαν" x-morph="Gr,D,,,,,,,,," x-occurrence="1" x-occurrences="1" x-content="λείαν"\*\w very|x-occurrence="1" x-occurrences="1"\w*\zaln-e\*
+\zaln-s |x-strong="G54630" x-lemma="χαίρω" x-morph="Gr,V,IAP1,,S," x-occurrence="1" x-occurrences="1" x-content="ἐχάρην"\*\w happy|x-occurrence="1" x-occurrences="1"\w*\zaln-e\*.
+`;
+  const UGNT_3JN = String.raw`\id 3JN
+\c 1
+\v 3
+\w ἐχάρην|lemma="χαίρω" strong="G54630" x-morph="Gr,V,IAP1,,S,"\w*
+\w γὰρ|lemma="γάρ" strong="G10630" x-morph="Gr,CC,,,,,,,,"\w*
+\w λείαν|lemma="λείαν" strong="G30290" x-morph="Gr,D,,,,,,,,,"\w*
+\w ἐρχομένων|lemma="ἔρχομαι" strong="G20640" x-morph="Gr,V,PPM,GMP,"\w*
+\w ἀδελφῶν|lemma="ἀδελφός" strong="G00800" x-morph="Gr,N,,,,,GMP,"\w*
+\w καὶ|lemma="καί" strong="G25320" x-morph="Gr,CC,,,,,,,,"\w*
+\w μαρτυρούντων|lemma="μαρτυρέω" strong="G31400" x-morph="Gr,V,PPA,GMP,"\w*
+\w σου|lemma="σύ" strong="G47710" x-morph="Gr,RP,,,2G,S,"\w*
+\w τῇ|lemma="ὁ" strong="G35880" x-morph="Gr,EA,,,,DFS,"\w*
+\w ἀληθείᾳ|lemma="ἀλήθεια" strong="G02250" x-morph="Gr,N,,,,,DFS,"\w*,
+\w καθὼς|lemma="καθώς" strong="G25310" x-morph="Gr,D,,,,,,,,,"\w*
+\w σὺ|lemma="σύ" strong="G47710" x-morph="Gr,RP,,,2N,S,"\w*
+\w ἐν|lemma="ἐν" strong="G17220" x-morph="Gr,P,,,,,D,,,"\w*
+\w ἀληθείᾳ|lemma="ἀλήθεια" strong="G02250" x-morph="Gr,N,,,,,DFS,"\w*
+\w περιπατεῖς|lemma="περιπατέω" strong="G40430" x-morph="Gr,V,IPA2,,S,"\w*.
+`;
+  const row3jn = (bv, raw, plain) => ({
+    ...mk(3, null, vo(raw)["3"], bv, plain), book: "3JN",
+  });
+  const ULT_PLAIN = "For I rejoiced greatly when brothers came and attested to your truth, just as you are walking in truth.";
+  const data = {
+    verses: {
+      ULT: { 3: row3jn("ULT", ULT_3JN, ULT_PLAIN) },
+      UST: { 3: row3jn("UST", UST_3JN, "I know that you are healthy in respect to God because some fellow believers came here and told me about your truthful way of living. They said that you live according to the true message about Jesus. That makes me very happy.") },
+      UGNT: { 3: row3jn("UGNT", UGNT_3JN, "") },
+    },
+  };
+  const gnote = (quote, occurrence = 1) => ({
+    id: "t1", book: "3JN", chapter: 1, verse: 3, ref_raw: "1:3",
+    support_reference: "rc://*/ta/man/translate/figs-metaphor", quote, occurrence,
+  });
+  const check = (label, r, want) => {
+    const got = r.ok
+      ? { ult: r.request.ult.selection, ust: r.request.ust.selection, guess: r.request.hebrewGuess }
+      : { error: r.error.reason };
+    assert(JSON.stringify(got) === JSON.stringify(want), `${label} (got ${JSON.stringify(got)})`);
+  };
+
+  console.log("\n[Case] Greek quote: selections are the aligned English, hebrewGuess is the Greek (#1584)");
+  check("contiguous quote", buildTnQuickRequest(gnote("σὺ ἐν ἀληθείᾳ περιπατεῖς"), data), {
+    ult: "you are walking in truth",
+    ust: "you live according to the true message about Jesus",
+    guess: "σὺ ἐν ἀληθείᾳ περιπατεῖς",
+  });
+  check("decomposed (NFD) quote", buildTnQuickRequest(gnote("σὺ ἐν ἀληθείᾳ περιπατεῖς".normalize("NFD")), data), {
+    ult: "you are walking in truth",
+    ust: "you live according to the true message about Jesus",
+    guess: "σὺ ἐν ἀληθείᾳ περιπατεῖς".normalize("NFD"),
+  });
+  check("' & ' gap", buildTnQuickRequest(gnote("τῇ ἀληθείᾳ & ἀληθείᾳ"), data), {
+    ult: "to truth truth",
+    ust: "truthful way of living the true message about Jesus",
+    guess: "τῇ ἀληθείᾳ & ἀληθείᾳ",
+  });
+  check("occurrence 1", buildTnQuickRequest(gnote("ἀληθείᾳ", 1), data), {
+    ult: "to truth", ust: "truthful way of living", guess: "ἀληθείᾳ",
+  });
+  check("occurrence 2", buildTnQuickRequest(gnote("ἀληθείᾳ", 2), data), {
+    ult: "truth", ust: "the true message about Jesus", guess: "ἀληθείᾳ",
+  });
+
+  console.log("\n[Case] punctuation in a Greek quote doesn't lose words from the selections (#1584)");
+  // en_tn quotes carry the verse's commas and stops; the UGNT keeps them
+  // outside its words. hebrewGuess keeps them, so the saved quote does too.
+  check("comma inside the quote", buildTnQuickRequest(gnote("ἀληθείᾳ, καθὼς σὺ"), data), {
+    ult: "to truth just as you",
+    ust: "truthful way of living They said that you",
+    guess: "ἀληθείᾳ, καθὼς σὺ",
+  });
+  check("full stop at the end", buildTnQuickRequest(gnote("ἐν ἀληθείᾳ περιπατεῖς."), data), {
+    ult: "are walking in truth",
+    ust: "live according to the true message about Jesus",
+    guess: "ἐν ἀληθείᾳ περιπατεῖς.",
+  });
+  check("a '...' gap is still a gap", buildTnQuickRequest(gnote("τῇ ἀληθείᾳ, ... ἀληθείᾳ"), data), {
+    ult: "to truth truth",
+    ust: "truthful way of living the true message about Jesus",
+    guess: "τῇ ἀληθείᾳ, & ἀληθείᾳ",
+  });
+  check("so is '…', and one at the end is dropped", buildTnQuickRequest(gnote("τῇ ἀληθείᾳ…ἀληθείᾳ …"), data), {
+    ult: "to truth truth",
+    ust: "truthful way of living the true message about Jesus",
+    guess: "τῇ ἀληθείᾳ & ἀληθείᾳ",
+  });
+
+  console.log("\n[Case] English input on an NT verse still derives the Greek (#1584)");
+  check("English quote", buildTnQuickRequest(gnote("in truth"), data), {
+    ult: "in truth", ust: "according to the true message about Jesus", guess: "ἐν ἀληθείᾳ",
+  });
+
+  console.log("\n[Case] Greek quote on an across-span bridge gets its own verse's English (#1584)");
+  {
+    const G = (occ, gloss) =>
+      String.raw`\zaln-s |x-strong="G02250" x-lemma="ἀλήθεια" x-morph="Gr,N,,,,,DFS," x-occurrence="${occ}" x-occurrences="2" x-content="ἀληθείᾳ"\*\w ${gloss}|x-occurrence="1" x-occurrences="1"\w*\zaln-e\*`;
+    const g = vo(String.raw`\id 3JN
+\c 1
+\v 1 \w ἀληθείᾳ|lemma="ἀλήθεια" strong="G02250" x-morph="Gr,N,,,,,DFS,"\w*
+\v 2 \w ἀληθείᾳ|lemma="ἀλήθεια" strong="G02250" x-morph="Gr,N,,,,,DFS,"\w*
+`);
+    const bridged = {
+      verses: {
+        ULT: { 1: bridgeRow("ULT", `${G(1, "truth")} came; ${G(2, "honesty")}`, "truth came; honesty") },
+        UST: { 1: bridgeRow("UST", `${G(1, "fact")} came; ${G(2, "candor")}`, "fact came; candor") },
+        UGNT: { 1: mk(1, null, g["1"], "UGNT", ""), 2: mk(2, null, g["2"], "UGNT", "") },
+      },
+    };
+    check("note on verse 2", buildTnQuickRequest({ ...gnote("ἀληθείᾳ"), verse: 2, ref_raw: "1:2" }, bridged), {
+      ult: "honesty", ust: "candor", guess: "ἀληθείᾳ",
+    });
   }
 }
 

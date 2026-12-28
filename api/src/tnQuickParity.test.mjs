@@ -6,7 +6,8 @@
 //
 // Drives the real route with a stubbed OpenRouter, so a change to the prompt,
 // the quote check or the alternate-translation check fails here. A deliberate
-// prompt change means updating the hashes.
+// prompt change means updating the hashes. The fixtures stay as the bot gave
+// them; where we differ on purpose, KEPT_QUOTES says so.
 
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
@@ -100,12 +101,24 @@ const realError = console.error;
 console.error = (m) => String(m).startsWith("[tn-quick]") || realError(m);
 
 // ── Parity with the bot ─────────────────────────────────────────────────────
+// The bot put a false " & " into these quotes, which match their verse word
+// for word: it took a repeated word's first copy (יְהוָה, לֹא, ἐν). We return
+// them unchanged (#1588); the rest of the prompt must still be the bot's.
+const KEPT_QUOTES = new Set([
+  "JON 1:14 grammar-connect-logic-result",
+  "PSA 1:1 figs-infostructure",
+  "LUK 1:25 figs-explicit",
+]);
 for (const c of cases) {
+  const quote = KEPT_QUOTES.has(c.name) ? c.request.hebrewGuess.normalize("NFC") : c.bot.quote;
   reply = () => completion(c.modelNote);
   const res = await draft(c.request);
   if (c.bot.userMessageSha) {
-    eq(res, { status: 200, body: { quote: c.bot.quote, note: c.bot.note, warnings: c.bot.warnings } }, `${c.name}: response`);
-    eq(sha(sent.body.messages[1].content), c.bot.userMessageSha, `${c.name}: prompt`);
+    eq(res, { status: 200, body: { quote, note: c.bot.note, warnings: c.bot.warnings } }, `${c.name}: response`);
+    const prompt = sent.body.messages[1].content;
+    const quoteLine = "Hebrew quote (validated): ";
+    eq(prompt.includes(`${quoteLine}${quote}\n`), true, `${c.name}: prompt carries the returned quote`);
+    eq(sha(prompt.replace(quoteLine + quote, quoteLine + c.bot.quote)), c.bot.userMessageSha, `${c.name}: prompt`);
   } else {
     const error = c.bot.status === "no_source_script" ? "no_rtl" : "hebrew_words_not_in_verse";
     eq([res.status, res.body.error, sent], [422, error, null], `${c.name}: refused before the model call`);
