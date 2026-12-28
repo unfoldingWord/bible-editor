@@ -7,16 +7,19 @@ const HEBREW_CANT_RE = /[\u0591-\u05AF\u2060\u05BE]/g;
 const HEBREW_MAQAF = '\u05BE';
 const GREEK_RE = /[\u0370-\u03FF\u1F00-\u1FFF]/;
 const COMBINING_RE = /[\u0300-\u036F]/g;
+// en_tn quotes keep the verse's commas and stops; the UGNT holds them outside
+// its words. \u2019 stays: it ends an elided word (κατ’).
+const EDGE_PUNCTUATION_RE = /^[^\p{L}\p{M}\u2019]+|[^\p{L}\p{M}\u2019]+$/gu;
 
 function hasSourceScript(s: string): boolean {
   return HEBREW_RTL_RE.test(s) || GREEK_RE.test(s);
 }
 
-/** Comparison key: Hebrew minus cantillation, Greek minus accents and case. */
+/** Comparison key: Hebrew minus cantillation, Greek minus accents, case and edge punctuation. */
 function foldSourceToken(tok: string): string {
   const nfc = tok.normalize('NFC');
   if (GREEK_RE.test(nfc)) {
-    return nfc.normalize('NFD').replace(COMBINING_RE, '').normalize('NFC').toLowerCase();
+    return nfc.replace(EDGE_PUNCTUATION_RE, '').normalize('NFD').replace(COMBINING_RE, '').normalize('NFC').toLowerCase();
   }
   return nfc.replace(HEBREW_CANT_RE, '');
 }
@@ -27,10 +30,95 @@ export interface NormalizedQuote {
   warnings: { code: string; detail: string }[];
 }
 
+interface QuoteToken {
+  text: string;
+  maqafToPrev: boolean; // maqaf-joined to the token before it
+  gapBefore: boolean; // the caller put " & " before it
+}
+
+// Costs of joining two quote words, each outweighing any number of the next.
+const OUT_OF_ORDER = 1_000_000;
+const ADDED_GAP = 1_000;
+const EMPTY_GAP = 1; // the caller's " & " with no word in it
+
+/**
+ * Give each quote word one of the verse positions it matches (-1 for none), so
+ * the quote reads in verse order with the fewest gaps the caller didn't mark.
+ * A repeated word's first copy is often the wrong one (#1588).
+ *
+ * `candidates[t]` lists token t's verse positions, ascending. One pass over the
+ * verse per token, so the cost is tokens x verse length.
+ */
+function placeTokens(
+  tokens: QuoteToken[],
+  candidates: number[][],
+  verseLength: number,
+): { positions: number[]; cost: number } {
+  const positions: number[] = tokens.map(() => -1);
+  const steps: { token: number; from: Int32Array }[] = [];
+  let costs: Float64Array | null = null; // best cost with the last matched token at each position
+  let lastToken = -1;
+  let gapMarked = false;
+
+  tokens.forEach((tok, t) => {
+    gapMarked ||= tok.gapBefore;
+    if (candidates[t].length === 0) return;
+    const next = new Float64Array(verseLength).fill(Infinity);
+    const from = new Int32Array(verseLength).fill(-1);
+    if (!costs) {
+      for (const b of candidates[t]) next[b] = 0;
+    } else {
+      const prev = costs;
+      // Unmatched words in between may each stand for one word of the verse.
+      const reach = t - lastToken;
+      // backward[b]: cheapest previous position at or after b.
+      const backward = new Int32Array(verseLength + 1).fill(-1);
+      for (let a = verseLength - 1; a >= 0; a--) {
+        const best = backward[a + 1];
+        backward[a] = prev[a] < Infinity && (best < 0 || prev[a] <= prev[best]) ? a : best;
+      }
+      let far = -1; // cheapest previous position more than `reach` words back
+      let scanned = 0;
+      for (const b of candidates[t]) {
+        const consider = (a: number, joinCost: number) => {
+          if (a >= 0 && prev[a] + joinCost < next[b]) {
+            next[b] = prev[a] + joinCost;
+            from[b] = a;
+          }
+        };
+        for (; scanned < b - reach; scanned++) {
+          if (prev[scanned] < Infinity && (far < 0 || prev[scanned] < prev[far])) far = scanned;
+        }
+        for (let a = Math.max(0, b - reach); a < b; a++) {
+          consider(a, gapMarked && b - a === 1 ? EMPTY_GAP : 0);
+        }
+        consider(far, gapMarked ? 0 : ADDED_GAP);
+        consider(backward[b], OUT_OF_ORDER);
+      }
+    }
+    costs = next;
+    steps.push({ token: t, from });
+    lastToken = t;
+    gapMarked = false;
+  });
+
+  if (!costs) return { positions, cost: 0 };
+  const final: Float64Array = costs;
+  let at = candidates[lastToken].reduce((best, b) => (final[b] < final[best] ? b : best));
+  const cost = final[at];
+  for (let i = steps.length - 1; i >= 0; i--) {
+    positions[steps[i].token] = at;
+    at = steps[i].from[at];
+  }
+  return { positions, cost };
+}
+
 /**
  * Match a Hebrew or Greek quote against the verse's own words and join gaps
- * with " & ". Two properties of the UHB drive this: maqaf-joined words are
- * separate \w tokens there, and its combining marks are not in NFC order.
+ * with " & ". The app saves the result over the note's quote, so one whose
+ * " & "-separated parts already match the verse comes back as it was, in NFC.
+ * Two properties of the UHB drive this: maqaf-joined words are separate \w
+ * tokens there, and its combining marks are not in NFC order.
  */
 export function normalizeHebrewQuote(rawQuote: string, words: string[]): NormalizedQuote {
   const warnings: NormalizedQuote["warnings"] = [];
@@ -38,72 +126,62 @@ export function normalizeHebrewQuote(rawQuote: string, words: string[]): Normali
     return { quote: rawQuote, status: 'no_source_script', warnings };
   }
 
-  // Split on whitespace and ` & ` first, then on maqaf within each chunk.
-  // maqafToPrev marks parts that were maqaf-joined to the preceding part so
-  // the output can rejoin them with ־ rather than a space.
-  const tokens: { text: string; maqafToPrev: boolean }[] = [];
-  for (const chunk of rawQuote.split(/\s+&\s+|\s+/)) {
-    const parts = chunk
-      .split(HEBREW_MAQAF)
-      .map(s => s.trim())
-      .filter(Boolean);
-    for (let i = 0; i < parts.length; i++) {
-      tokens.push({ text: parts[i], maqafToPrev: i > 0 });
+  // Split on ` & ` and whitespace first, then on maqaf within each chunk, so
+  // the output can rejoin maqaf-joined parts with ־ rather than a space.
+  const tokens: QuoteToken[] = [];
+  for (const segment of rawQuote.split('&')) {
+    let gapBefore = tokens.length > 0;
+    for (const chunk of segment.split(/\s+/)) {
+      const parts = chunk
+        .split(HEBREW_MAQAF)
+        .map(s => s.trim())
+        .filter(Boolean);
+      parts.forEach((text, i) => {
+        tokens.push({ text, maqafToPrev: i > 0, gapBefore });
+        gapBefore = false;
+      });
     }
   }
   if (tokens.length === 0) {
     return { quote: rawQuote, status: 'no_words_match', warnings };
   }
 
-  // Folded once per verse rather than once per (token, word) pair: Greek
-  // folding runs two normalize() passes, which is not free over a long verse.
-  const foldedWords = words.map(foldSourceToken);
-
-  const matched: { token: string; maqafToPrev: boolean; position: number }[] = [];
-  let matchCount = 0;
-  for (const tok of tokens) {
-    const tokFolded = foldSourceToken(tok.text);
-    let pos = -1;
-    for (let i = 0; i < words.length; i++) {
-      if (words[i] === tok.text || foldedWords[i] === tokFolded) {
-        pos = i;
-        break;
-      }
-    }
-    if (pos < 0) {
-      // Code name is historical and kept for wire compatibility; it now
-      // covers Greek (NT) source words as well as Hebrew.
-      warnings.push({ code: 'hebrew_word_not_in_verse', detail: tok.text });
-    } else {
-      matchCount++;
-    }
-    matched.push({ token: tok.text, maqafToPrev: tok.maqafToPrev, position: pos });
-  }
-
+  const positionsByWord = new Map<string, number[]>();
+  words.forEach((word, i) => {
+    const key = foldSourceToken(word);
+    const list = positionsByWord.get(key);
+    if (list) list.push(i);
+    else positionsByWord.set(key, [i]);
+  });
+  const candidates = tokens.map((tok) => positionsByWord.get(foldSourceToken(tok.text)) ?? []);
+  tokens.forEach((tok, i) => {
+    // Code name is historical and kept for wire compatibility; it now
+    // covers Greek (NT) source words as well as Hebrew.
+    if (candidates[i].length === 0) warnings.push({ code: 'hebrew_word_not_in_verse', detail: tok.text });
+  });
+  const matchCount = tokens.length - warnings.length;
   if (matchCount === 0) {
     return { quote: rawQuote, status: 'no_words_match', warnings };
   }
 
-  const parts: string[] = [];
-  for (let i = 0; i < matched.length; i++) {
-    const cur = matched[i];
-    if (i === 0) {
-      parts.push(cur.token);
-      continue;
-    }
-    if (cur.maqafToPrev) {
+  const { positions, cost } = placeTokens(tokens, candidates, words.length);
+  const matchesVerse = cost < ADDED_GAP;
+
+  const parts: string[] = [tokens[0].text];
+  for (let i = 1; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (tok.maqafToPrev) {
       // Adjacent maqaf parts are contiguous by construction — restore the
       // maqaf and never insert a discontinuity joiner between them.
-      parts.push(HEBREW_MAQAF);
-      parts.push(cur.token);
+      parts.push(HEBREW_MAQAF, tok.text);
       continue;
     }
-    const prev = matched[i - 1];
-    const gap = (prev.position >= 0 && cur.position >= 0)
-      ? (cur.position - prev.position)
-      : 1;
-    parts.push(gap > 1 ? ' & ' : ' ');
-    parts.push(cur.token);
+    // 0 when either word isn't in the verse: nothing to measure.
+    const step = positions[i] >= 0 && positions[i - 1] >= 0 ? positions[i] - positions[i - 1] : 0;
+    // The caller's own " & " goes only from a quote that needs fixing anyway,
+    // where the verse has nothing between the two words.
+    const gap = step > 1 || (tok.gapBefore && (matchesVerse || step !== 1));
+    parts.push(gap ? ' & ' : ' ', tok.text);
   }
 
   const normalized = parts.join('').normalize('NFC');
