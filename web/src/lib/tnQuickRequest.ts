@@ -12,11 +12,15 @@
 //   anything, fail fast — the Worker would 422 no_rtl on an empty guess
 //   and the user deserves a clearer message.
 //
-//   Hebrew mode (regenerate path): after the AI has run once, QUOTE
-//   contains Hebrew. We use that Hebrew as `hebrewGuess` and derive
-//   ULT/UST selections from it via the same alignment lookup that
-//   drives verse highlighting. Lets a translator tweak the issue
-//   type and re-run without retyping English.
+//   Source mode (regenerate path): after the AI has run once, and on
+//   every imported note, QUOTE contains Hebrew (OT) or Greek (NT). We
+//   use that quote as `hebrewGuess` and derive ULT/UST selections from
+//   it via the same alignment lookup that drives verse highlighting.
+//   Lets a translator tweak the issue type and re-run without retyping
+//   English.
+//
+// "Hebrew" in the names below means the source text, Hebrew or Greek; the
+// request field is `hebrewGuess` for both.
 //
 // Context: prev/next 5 verses within the current chapter; we don't
 // fetch neighboring chapters here (spec allows shorter arrays at
@@ -36,12 +40,12 @@ import { bridgeNoteAnchor, buildVerseIndex, isRangeRow, noteCoveredVerses } from
 
 const CONTEXT_WINDOW = 5;
 const HEBREW_GAP = /[&…]+|\.{3}/g;
-// Hebrew Unicode block. Presence of even one char flips us into
-// "regenerate from existing Hebrew quote" mode.
-const HEBREW_CHAR = /[֐-׿]/;
+// Hebrew, Greek and Greek Extended Unicode blocks. Presence of even one char
+// flips us into "regenerate from the existing source quote" mode.
+const SOURCE_CHAR = /[\u0590-\u05FF\u0370-\u03FF\u1F00-\u1FFF]/;
 
-function hasHebrew(s: string): boolean {
-  return HEBREW_CHAR.test(s);
+function hasSourceScript(s: string): boolean {
+  return SOURCE_CHAR.test(s);
 }
 
 // Fallback for when `v.plain_text` is missing — walks the raw verseObjects
@@ -170,10 +174,10 @@ export function buildTnQuickRequest(
   let ustSelection: string;
   let hebrewGuess: string;
 
-  if (hasHebrew(rawQuote)) {
-    // Regenerate path: the row already has a Hebrew quote (typically
-    // from a previous AI run). Derive English from the same alignment
-    // that drives highlighting.
+  if (hasSourceScript(rawQuote)) {
+    // Regenerate path: the row already has a Hebrew or Greek quote
+    // (from a previous AI run or the import). Derive English from the same
+    // alignment that drives highlighting.
     const occurrence = row.occurrence ?? 1;
     hebrewGuess = cleanHebrew(rawQuote);
     ultSelection = (ultVo && selectionFor(ultVerse, ultVo, rawQuote, occurrence)) || ultText.slice(0, 500);
