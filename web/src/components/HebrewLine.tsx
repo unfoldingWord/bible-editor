@@ -168,7 +168,7 @@ export const HebrewLine = memo(function HebrewLine({ verseObjects, lexiconMap, h
             <SourceTooltipBody source={hover.source} lex={lexOf(hover.source)} twHint={twHintOf(hover.source)} pinHint />
           }
           slotProps={{
-            popper: { sx: { pointerEvents: "none" }, ...hover.placed },
+            popper: hover.placed,
             // Unmount once faded out, so lines hovered earlier hold no Tooltip.
             // (This replaces the Popper's own onExited, which only matters
             // to a Popper that stays mounted.)
