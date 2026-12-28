@@ -44,6 +44,7 @@ const ERROR_STATUS: Record<OpenRouterErrorCode, 429 | 502 | 503 | 504> = {
   ai_budget_reached: 503,
   rate_limited: 429,
   model_timeout: 504,
+  model_no_draft: 502,
   model_call_failed: 502, // the client retries this one once
 };
 

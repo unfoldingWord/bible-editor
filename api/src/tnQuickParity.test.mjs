@@ -63,7 +63,7 @@ for (const c of cases) {
     c.templates.map((t) => [c.request.issueType, t.type, t.template].map(csvCell).join(",")),
   );
 }
-const sheet = ["ref,type,template", ...[...sheetRows.values()].flat()].join("\n");
+let sheet = ["ref,type,template", ...[...sheetRows.values()].flat()].join("\n");
 globalThis.caches = { default: { match: async () => undefined, put: async () => {} } };
 
 let reply; // () => Response | throws
@@ -153,17 +153,27 @@ eq(await errorOf({ ...good, ref: { ...good.ref, book: "XXX" } }), [400, "unknown
 eq(await errorOf({ ...good, ref: { ...good.ref, verse: 199 } }), [422, "uhb_missing_for_verse"], "no source verse");
 eq(await errorOf({ ref: good.ref }), [400, "validation_failed"], "malformed body");
 
+const goodSheet = sheet;
+const realNow = Date.now;
+Date.now = () => realNow() + 24 * 3600 * 1000; // past the sheet cache
+sheet = "<html>Sign in</html>";
+eq(await errorOf(good), [503, "cache_unavailable"], "an unusable template sheet stops the draft");
+sheet = goodSheet;
+eq((await draft(good)).status, 200, "and is not cached");
+Date.now = realNow;
+
 const err = (status, message) => () => Response.json({ error: { code: status, message } }, { status });
 const providerCases = [
   ["bad key", err(401, "No auth"), [503, "ai_key_rejected"]],
   ["account empty", err(402, "Insufficient credits"), [503, "ai_budget_reached"]],
   ["key over its cap", err(403, "Key limit exceeded (monthly limit)"), [503, "ai_budget_reached"]],
-  ["moderation refusal", err(403, "Input was flagged"), [502, "model_call_failed"]],
+  ["moderation refusal", err(403, "Input was flagged"), [502, "model_no_draft"]],
   ["rate limited", err(429, "slow down"), [429, "rate_limited"]],
   ["provider down", err(500, "boom"), [502, "model_call_failed"]],
   ["error inside a 200", () => Response.json({ error: { code: 429, message: "x" } }), [429, "rate_limited"]],
-  ["cut-off note", () => completion("half a no", "length"), [502, "model_call_failed"]],
+  ["cut-off note", () => completion("half a no", "length"), [502, "model_no_draft"]],
   ["empty note", () => completion(null), [502, "model_call_failed"]],
+  ["JSON null reply", () => Response.json(null), [502, "model_call_failed"]],
   ["HTML reply", () => new Response("<html>", { status: 502 }), [502, "model_call_failed"]],
   ["timeout", () => { throw new DOMException("t", "TimeoutError"); }, [504, "model_timeout"]],
   ["network failure", () => { throw new TypeError("fetch failed"); }, [502, "model_call_failed"]],

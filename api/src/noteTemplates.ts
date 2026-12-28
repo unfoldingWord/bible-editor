@@ -169,7 +169,10 @@ async function templatesResponse(): Promise<Response | null> {
 
   let csv: string;
   try {
-    const upstream = await fetch(SHEET_CSV_URL, { headers: { accept: "text/csv" } });
+    const upstream = await fetch(SHEET_CSV_URL, {
+      headers: { accept: "text/csv" },
+      signal: AbortSignal.timeout(10_000),
+    });
     if (!upstream.ok) return null;
     csv = await upstream.text();
   } catch {
@@ -177,6 +180,8 @@ async function templatesResponse(): Promise<Response | null> {
   }
 
   const templates = buildTemplates(parseCsv(csv));
+  // A sign-in page or a reshaped sheet parses to nothing. Don't cache that.
+  if (Object.keys(templates).length === 0) return null;
   const body = JSON.stringify({ templates });
   memo = { bucketMs, body };
   const maxAge = Math.max(60, Math.floor((nextMs - nowMs) / 1000));

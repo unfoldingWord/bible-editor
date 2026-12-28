@@ -91,6 +91,8 @@ function mapAiError(err: unknown): string {
         return "OpenRouter rejected the AI key — tell an admin.";
       case "ai_budget_reached":
         return "The AI spending limit is used up — tell an admin.";
+      case "model_no_draft":
+        return "The AI couldn't draft this note.";
       case "model_timeout":
         return "The AI took too long — try again.";
       case "cache_unavailable":

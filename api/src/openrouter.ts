@@ -14,6 +14,7 @@ export type OpenRouterErrorCode =
   | "ai_budget_reached"
   | "rate_limited"
   | "model_timeout"
+  | "model_no_draft"
   | "model_call_failed";
 
 export class OpenRouterError extends Error {
@@ -37,6 +38,8 @@ function codeForStatus(status: number, message: string): OpenRouterErrorCode {
   if (status === 402 || (status === 403 && /limit/i.test(message))) return "ai_budget_reached";
   if (status === 429) return "rate_limited";
   if (status === 408) return "model_timeout";
+  // Any other 4xx (moderation, a retired model id) fails the same way again.
+  if (status >= 400 && status < 500) return "model_no_draft";
   return "model_call_failed";
 }
 
@@ -76,17 +79,17 @@ export async function completeNote(opts: {
     throw new OpenRouterError("model_call_failed", String(err));
   }
 
-  let data: Completion;
+  let data: Completion | null;
   try {
-    data = JSON.parse(raw) as Completion;
+    data = JSON.parse(raw) as Completion | null;
   } catch {
     throw new OpenRouterError(codeForStatus(status, ""), `HTTP ${status}, reply was not JSON`);
   }
   // OpenRouter can report a provider failure inside an HTTP 200.
-  if (status !== 200 || data.error) {
-    const message = data.error?.message ?? "";
+  if (status !== 200 || !data || data.error) {
+    const message = data?.error?.message ?? "";
     throw new OpenRouterError(
-      codeForStatus(status !== 200 ? status : (data.error?.code ?? 0), message),
+      codeForStatus(status !== 200 ? status : Number(data?.error?.code ?? 0), message),
       `HTTP ${status}: ${message.slice(0, 300)}`,
     );
   }
@@ -95,8 +98,10 @@ export async function completeNote(opts: {
   const text = (choice?.message?.content ?? "").trim();
   // Anything but a normal stop is a cut-off or refused note, never a draft.
   if (choice?.error || choice?.finish_reason !== "stop" || !text) {
+    // Out of tokens or filtered will happen again, so don't invite a retry.
+    const final = choice?.finish_reason === "length" || choice?.finish_reason === "content_filter";
     throw new OpenRouterError(
-      "model_call_failed",
+      final ? "model_no_draft" : "model_call_failed",
       `finish_reason=${choice?.finish_reason} chars=${text.length} ${choice?.error?.message ?? ""}`,
     );
   }
