@@ -1,5 +1,5 @@
-// Internal admin tool (two users, not a product surface). Five tabs:
-// sync status, sync activity, run (push/pull), pull requests, users. See task
+// Internal admin tool (two users, not a product surface). Six tabs: sync
+// status, sync activity, run (push/pull), pull requests, users, quick note. See task
 // spec in the PR description / CLAUDE.md session notes for the full API
 // contract this codes against — the backend is built to the same contract in
 // parallel.
@@ -42,6 +42,7 @@ import {
   type AdminMergeFlag,
   type AdminMergeFlagsResponse,
   type AdminPr,
+  type AdminQuickNoteModelResponse,
   type AdminResourceSyncStatus,
   type AdminSyncActivityEntry,
   type AdminSyncRunEvent,
@@ -1395,6 +1396,63 @@ function UsersTab() {
   );
 }
 
+// ── Tab 6: Quick note ────────────────────────────────────────────────────
+
+function QuickNoteTab() {
+  const [data, setData] = useState<AdminQuickNoteModelResponse | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    api
+      .getQuickNoteModel()
+      .then(setData)
+      .catch((e) => setError(errorReason(e)));
+  }, []);
+
+  const choose = (model: string) => {
+    setSaving(true);
+    setError(null);
+    api
+      .setQuickNoteModel(model)
+      .then((res) => setData((d) => d && { ...d, model: res.model }))
+      .catch((e) => setError(errorReason(e)))
+      .finally(() => setSaving(false));
+  };
+
+  return (
+    <Stack spacing={2} alignItems="flex-start">
+      <Typography variant="body2" color="text.secondary">
+        The AI model that drafts a note when an editor clicks the AI button on it. A change applies to
+        everyone, starting with the next draft.
+      </Typography>
+      {error && <Alert severity="error">{error}</Alert>}
+      {data && !data.keyConfigured && (
+        <Alert severity="warning">
+          No OpenRouter key is set (OPENROUTER_API_KEY), so the AI button on notes does not work yet.
+        </Alert>
+      )}
+      {data ? (
+        <Select
+          size="small"
+          value={data.model}
+          disabled={saving}
+          onChange={(e) => choose(e.target.value)}
+          inputProps={{ "aria-label": "Quick note model" }}
+        >
+          {data.models.map((m) => (
+            <MenuItem key={m.id} value={m.id}>
+              {m.label}
+            </MenuItem>
+          ))}
+        </Select>
+      ) : (
+        !error && <CircularProgress size={20} />
+      )}
+    </Stack>
+  );
+}
+
 // ── Shell ────────────────────────────────────────────────────────────────
 
 export function AdminPanel({ onClose }: { onClose: () => void }) {
@@ -1414,6 +1472,7 @@ export function AdminPanel({ onClose }: { onClose: () => void }) {
           <Tab label="Run" />
           <Tab label="Pull requests" />
           <Tab label="Users" />
+          <Tab label="Quick note" />
         </Tabs>
       </Stack>
       <Box sx={{ flex: 1, overflowY: "auto", p: 3 }}>
@@ -1422,6 +1481,7 @@ export function AdminPanel({ onClose }: { onClose: () => void }) {
         {tab === 2 && <RunTab />}
         {tab === 3 && <PrsTab />}
         {tab === 4 && <UsersTab />}
+        {tab === 5 && <QuickNoteTab />}
       </Box>
     </Box>
   );

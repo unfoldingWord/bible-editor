@@ -86,13 +86,17 @@ function mapAiError(err: unknown): string {
       case "model_call_failed":
         return "AI service unavailable.";
       case "tn_quick_disabled":
-        return "AI not configured — admin must set BT_API_TOKEN.";
-      case "anthropic_api_key_missing":
-        return "AI not configured — admin must set the Anthropic API key.";
+        return "AI not configured — admin must set OPENROUTER_API_KEY.";
+      case "ai_key_rejected":
+        return "OpenRouter rejected the AI key — tell an admin.";
+      case "ai_budget_reached":
+        return "The AI spending limit is used up — tell an admin.";
+      case "model_timeout":
+        return "The AI took too long — try again.";
       case "cache_unavailable":
-        return "AI cache unavailable — try again shortly.";
+        return "Note templates unavailable — try again shortly.";
       case "uhb_missing_for_verse":
-        return "Hebrew source not available for this verse.";
+        return "Hebrew/Greek source not available for this verse.";
       case "unauthorized":
         return "Session expired — sign in again.";
       default:
@@ -227,7 +231,7 @@ export function useAiDrafts(): UseAiDraftsAPI {
         finishPending();
       };
 
-      // Auto-retry once on 502 model_call_failed per the bot's contract.
+      // Auto-retry once on 502 model_call_failed (a provider hiccup).
       const callOnce = () => api.tnQuick(request, controller.signal);
       callOnce()
         .then(handleSuccess)

@@ -1,6 +1,6 @@
 // Build a TnQuickRequest payload from a translation-note row and the
-// chapter it lives in. Pure — all the data the bot needs is already in
-// the loaded ChapterPayload, so the Worker can stay a thin proxy.
+// chapter it lives in. Pure — everything it sends is already in the loaded
+// ChapterPayload.
 //
 // Two flows depending on what the user has put in the QUOTE field:
 //
@@ -9,7 +9,7 @@
 //   English IS `ult.selection`; we look it up against the ULT
 //   alignment to derive `hebrewGuess`, then use that Hebrew to find
 //   the parallel `ust.selection`. If the English doesn't align to
-//   anything, fail fast — the bot would 422 no_rtl on an empty guess
+//   anything, fail fast — the Worker would 422 no_rtl on an empty guess
 //   and the user deserves a clearer message.
 //
 //   Hebrew mode (regenerate path): after the AI has run once, QUOTE
@@ -212,7 +212,7 @@ export function buildTnQuickRequest(
       ustText.slice(0, 500);
   }
 
-  // The bp-assistant validator compares hebrewGuess to the UHB byte-for-byte
+  // The Worker's quote check (api/src/tnQuickChecks.ts) compares hebrewGuess to the UHB byte-for-byte
   // (no NFC), so an NFC-ordered word would be silently dropped. Rewrite each
   // word to the UHB's exact bytes (issue #959). Request-only: nothing stored
   // changes. No UHB words (NT book) → canonizeQuote returns it unchanged. The

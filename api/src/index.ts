@@ -67,12 +67,14 @@ export interface Env {
   // DCS org whose members get read-only ("viewer") access when not on the
   // editor allowlist. Defaults to "unfoldingWord" when unset.
   VIEWER_ORG?: string;
-  // Shared service token for the uw-bt-bot AI endpoint. Set via
-  // `wrangler secret put BT_API_TOKEN`. Absence disables /api/tn-quick.
+  // OpenRouter key for quick note (/api/tn-quick). Set via
+  // `wrangler secret put OPENROUTER_API_KEY`. Absence disables that route.
+  OPENROUTER_API_KEY?: string;
+  // Override OpenRouter's base URL (tests and local stubs). Unset in prod.
+  OPENROUTER_BASE_URL?: string;
+  // Shared service token for the uw-bt-bot pipeline API. Set via
+  // `wrangler secret put BT_API_TOKEN`. Absence disables /api/pipelines.
   BT_API_TOKEN?: string;
-  // Override the bot URL (defaults to https://uw-bt-bot.fly.dev/api/tn-quick
-  // when unset). Useful for staging / local bot dev.
-  TN_QUICK_URL?: string;
   // Base URL for the bp-assistant pipeline API (POST /api/pipeline/start,
   // GET /api/pipeline/:jobId). Defaults to the prod bot at uw-bt-bot.fly.dev
   // when unset.
