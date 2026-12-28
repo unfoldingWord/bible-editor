@@ -5331,6 +5331,9 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
             aiDrafts.start(aiRow, built.request, {
               getIsVisible: (id) => visibleRowIdsRef.current.has(id),
               onSuccess: (r, res) => {
+                // A quote too long to send whole comes back cut: save the full
+                // one the builder kept instead (#1592).
+                const quote = built.keepQuote ?? res.quote;
                 // Carry the support_reference the request was built from
                 // along with this save. It may still be unsaved on the
                 // server (e.g. picked on a brand-new note right before
@@ -5338,16 +5341,16 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
                 // bump can make NoteCard's resync effect stamp the pending
                 // pick back to the server's stale/null value before the
                 // user gets a chance to save it themselves.
-                const patch = { quote: res.quote, note: res.note, support_reference: r.support_reference };
+                const patch = { quote, note: res.note, support_reference: r.support_reference };
                 // Re-running the suggestion on an already-drafted note can
                 // return a quote+note identical to what's stored; skip the
                 // save so we don't bump the row version with a no-op (mirror
-                // of the commitQuoteBuild guard). res.quote may be
+                // of the commitQuoteBuild guard). The quote may be
                 // source-derived Hebrew in a different combining-mark order
                 // than the stored value, so NFC-normalize the quote compare;
                 // the note is plain TSV text stored verbatim, so compare raw.
                 const changed =
-                  nfc(res.quote) !== nfc(r.quote ?? "") || res.note !== (r.note ?? "");
+                  nfc(quote) !== nfc(r.quote ?? "") || res.note !== (r.note ?? "");
                 if (!changed) return;
                 applyLocalRowPatch("tn", r.id, patch);
                 // #1092: record the draft this save carries (usually none),

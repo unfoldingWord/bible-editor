@@ -58,6 +58,7 @@ const CONTEXT_WINDOW = 5;
 // so a note past one of these just gets the one-verse request.
 const MAX_VERSES = 20;
 const MAX_TEXT = 3000;
+const MAX_GUESS = 500;
 const MAX_BODY_BYTES = 32 * 1024;
 const HEBREW_GAP = /[&…]+|\.{3}/g;
 // Hebrew block; Greek and Greek Extended blocks. Presence of even one char
@@ -157,9 +158,23 @@ export interface BuildTnQuickRequestError {
     | "hebrew_not_found";
 }
 
+// `keepQuote` is there only when the source quote was too long to send whole:
+// save it in place of the quote the Worker returns, which is cut (#1592).
 export type BuildTnQuickRequestResult =
-  | { ok: true; request: TnQuickRequest }
+  | { ok: true; request: TnQuickRequest; keepQuote?: string }
   | { ok: false; error: BuildTnQuickRequestError };
+
+// The guess to send, cut at a word's end when it is over the route's limit. A cut
+// one comes with the quote to keep: the note's own, or for typed English the
+// whole derived quote, in NFC as the Worker returns it.
+function fitGuess(guess: string, rawQuote: string): { hebrewGuess: string; keepQuote?: string } {
+  if (guess.length <= MAX_GUESS) return { hebrewGuess: guess };
+  const wordEnd = Math.max(guess.lastIndexOf(" ", MAX_GUESS), guess.lastIndexOf("\u05BE", MAX_GUESS));
+  return {
+    hebrewGuess: guess.slice(0, wordEnd > 0 ? wordEnd : MAX_GUESS).replace(/[ &]+$/, ""),
+    keepQuote: hasSourceScript(rawQuote) ? rawQuote : guess.normalize("NFC"),
+  };
+}
 
 // One verse a multi-verse note covers, with its source words' node tree.
 interface CoveredVerse {
@@ -204,7 +219,7 @@ function buildMultiVerseRequest(
   supportReference: string,
   rawQuote: string,
   data: ChapterPayload,
-): TnQuickRequest | null {
+): Extract<BuildTnQuickRequestResult, { ok: true }> | null {
   const verses = noteCoveredVerses(row);
   if (verses.length < 2 || verses.length > MAX_VERSES || verses[0] !== row.verse) return null;
   const last = verses[verses.length - 1];
@@ -294,19 +309,23 @@ function buildMultiVerseRequest(
   }
   if (!ultSelection) return null;
 
+  // Strict, as for a one-verse request on such a note: a consonant-only
+  // match could turn one verse's word into another's look-alike.
+  const { hebrewGuess, ...kept } = fitGuess(
+    canonizeQuote(guess, covered.flatMap((c) => sourceWordsOf(c.source)), { strict: true }),
+    rawQuote,
+  );
   const request: TnQuickRequest = {
     ref: { book: row.book, chapter: row.chapter, verse: row.verse, verses },
     issueType: shortSupport(supportReference),
     ult: { selection: ultSelection.slice(0, 500), verse: ult.text, context: ult.context },
     ust: { selection: (ustSelection || ust.text).slice(0, 500), verse: ust.text, context: ust.context },
-    // Strict, as for a one-verse request on such a note: a consonant-only
-    // match could turn one verse's word into another's look-alike.
-    hebrewGuess: canonizeQuote(guess, covered.flatMap((c) => sourceWordsOf(c.source)), { strict: true }).slice(0, 500),
+    hebrewGuess,
   };
   const texts = [request.ult, request.ust].flatMap((s) => [s.verse, ...s.context.prev5, ...s.context.next5]);
   if (texts.some((t) => t.length > MAX_TEXT)) return null;
   if (new TextEncoder().encode(JSON.stringify(request)).length > MAX_BODY_BYTES) return null;
-  return request;
+  return { ok: true, request, ...kept };
 }
 
 // A copy of a target tree with every alignment milestone naming `ref`.
@@ -332,7 +351,7 @@ export function buildTnQuickRequest(
     return { ok: false, error: { reason: "missing_quote" } };
   }
   const multiVerse = buildMultiVerseRequest(row, row.support_reference, rawQuote, data);
-  if (multiVerse) return { ok: true, request: multiVerse };
+  if (multiVerse) return multiVerse;
 
   const ultByVerse = data.verses.ULT;
   const ustByVerse = data.verses.UST;
@@ -428,6 +447,8 @@ export function buildTnQuickRequest(
     strict: noteCoveredVerses(row).length > 1,
   });
 
+  const { hebrewGuess: sentGuess, ...kept } = fitGuess(hebrewGuess, rawQuote);
+
   const ultCtx = gatherContext(ultByVerse, row.verse);
   const ustCtx = gatherContext(ustByVerse, row.verse);
 
@@ -448,8 +469,8 @@ export function buildTnQuickRequest(
       verse: ustText,
       context: ustCtx,
     },
-    hebrewGuess: hebrewGuess.slice(0, 500),
+    hebrewGuess: sentGuess,
   };
 
-  return { ok: true, request };
+  return { ok: true, request, ...kept };
 }
