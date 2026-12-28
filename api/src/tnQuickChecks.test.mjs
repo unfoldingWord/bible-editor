@@ -49,6 +49,19 @@ check("a given ' & ' with nothing between goes when the quote needs fixing", "�
 
 // ── Words the verse doesn't have, or has in another order ───────────────────
 check("unknown word: warned, neighbours joined as given", "σὺ ἐν λόγος & περιπατεῖς", JN3_1_3, "σὺ ἐν λόγος & περιπατεῖς", "partial_match", ["λόγος"]);
+{
+  // A note on several verses is checked against its first verse only, so the
+  // rest of its quote can't be measured: small words of verse 44 match verse 43.
+  const MRK_10_43 = words("οὐχ οὕτως δέ ἐστιν ἐν ὑμῖν ἀλλ’ ὃς ἂν θέλῃ μέγας γενέσθαι ἐν ὑμῖν ἔσται ὑμῶν διάκονος");
+  check(
+    "MRK 10:43-44 gets no gap from a verse it can't be measured against",
+    "ὃς ἂν θέλῃ μέγας γενέσθαι ἐν ὑμῖν, ἔσται ὑμῶν διάκονος; καὶ ὃς ἂν θέλῃ ἐν ὑμῖν εἶναι πρῶτος, ἔσται πάντων δοῦλος",
+    MRK_10_43,
+    "ὃς ἂν θέλῃ μέγας γενέσθαι ἐν ὑμῖν, ἔσται ὑμῶν διάκονος; καὶ ὃς ἂν θέλῃ ἐν ὑμῖν εἶναι πρῶτος, ἔσται πάντων δοῦλος",
+    "partial_match",
+    ["καὶ", "εἶναι", "πρῶτος,", "πάντων", "δοῦλος"],
+  );
+}
 check("a mark that isn't a word leaves its neighbours joined", "σὺ ׀ ἐν ἀληθείᾳ", JN3_1_3, "σὺ ׀ ἐν ἀληθείᾳ", "partial_match", ["׀"]);
 check("out of order: joined with a space", "περιπατεῖς σὺ ἐν", JN3_1_3, "περιπατεῖς σὺ ἐν");
 check("more copies than the verse has", "λείαν λείαν", JN3_1_3, "λείαν λείαν");
