@@ -40,12 +40,13 @@ import { bridgeNoteAnchor, buildVerseIndex, isRangeRow, noteCoveredVerses } from
 
 const CONTEXT_WINDOW = 5;
 const HEBREW_GAP = /[&…]+|\.{3}/g;
-// Hebrew, Greek and Greek Extended Unicode blocks. Presence of even one char
+// Hebrew block; Greek and Greek Extended blocks. Presence of even one char
 // flips us into "regenerate from the existing source quote" mode.
-const SOURCE_CHAR = /[\u0590-\u05FF\u0370-\u03FF\u1F00-\u1FFF]/;
+const HEBREW_CHAR = /[\u0590-\u05FF]/;
+const GREEK_CHAR = /[\u0370-\u03FF\u1F00-\u1FFF]/;
 
 function hasSourceScript(s: string): boolean {
-  return SOURCE_CHAR.test(s);
+  return HEBREW_CHAR.test(s) || GREEK_CHAR.test(s);
 }
 
 // Fallback for when `v.plain_text` is missing — walks the raw verseObjects
@@ -108,6 +109,16 @@ function gatherContext(
 
 function cleanHebrew(quote: string): string {
   return quote.replace(HEBREW_GAP, " ").replace(/\s+/g, " ").trim();
+}
+
+// en_tn quotes keep the Greek verse's punctuation ("ἀληθείᾳ, καθὼς"), but the
+// UGNT stores it outside its words, so a word with a comma attached matches
+// nothing there and its English drops out of the selection. For the lookup
+// only. ’ stays: it is part of an elided word (κατ’). "..." is a gap marker.
+const GREEK_PUNCTUATION = /[,;:?!()—]|(?<!\.)\.(?!\.)/g;
+
+function quoteForLookup(quote: string): string {
+  return GREEK_CHAR.test(quote) ? quote.replace(GREEK_PUNCTUATION, " ") : quote;
 }
 
 export interface BuildTnQuickRequestError {
@@ -179,9 +190,10 @@ export function buildTnQuickRequest(
     // (from a previous AI run or the import). Derive English from the same
     // alignment that drives highlighting.
     const occurrence = row.occurrence ?? 1;
+    const lookup = quoteForLookup(rawQuote);
     hebrewGuess = cleanHebrew(rawQuote);
-    ultSelection = (ultVo && selectionFor(ultVerse, ultVo, rawQuote, occurrence)) || ultText.slice(0, 500);
-    ustSelection = (ustVo && selectionFor(ustVerse, ustVo, rawQuote, occurrence)) || ustText.slice(0, 500);
+    ultSelection = (ultVo && selectionFor(ultVerse, ultVo, lookup, occurrence)) || ultText.slice(0, 500);
+    ustSelection = (ustVo && selectionFor(ustVerse, ustVo, lookup, occurrence)) || ustText.slice(0, 500);
   } else {
     // English path: user typed English from ULT. The English IS the
     // ULT selection; look it up against ULT alignment for the Hebrew
