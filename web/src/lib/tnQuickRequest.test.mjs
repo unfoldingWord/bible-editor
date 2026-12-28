@@ -662,6 +662,63 @@ console.log("\n[Case] single verse unchanged (#968)");
   }
 }
 
+// --- A source quote over the route's 500 characters (#1592) -----------------
+// Real case: DEU 10:6-9 kwb8, 581 characters. The route takes 500, and the
+// quote it returns is saved over the note's, so a cut request carries the
+// quote to save instead (keepQuote).
+{
+  // 120 distinct 5-letter words, 60 a verse: 719 characters joined.
+  const LETTERS = "אבגדהוזחטי";
+  const heb = (i) => `ש${LETTERS[Math.floor(i / 100)]}${LETTERS[Math.floor(i / 10) % 10]}${LETTERS[i % 10]}ת`;
+  const all = Array.from({ length: 120 }, (_, i) => i);
+  const verseOf = (bv, v, from, to) => {
+    const body = all.slice(from, to).map((i) =>
+      bv === "UHB"
+        ? `\\w ${heb(i)}|lemma="${heb(i)}" strong="H${i + 1}" x-morph="He,Np"\\w*`
+        : `\\zaln-s |x-strong="H${i + 1}" x-lemma="${heb(i)}" x-morph="He,Np" x-occurrence="1" x-occurrences="1" x-content="${heb(i)}"\\*\\w e${i}|x-occurrence="1" x-occurrences="1"\\w*\\zaln-e\\*`,
+    ).join(" ");
+    return mk(v, null, vo(`\\id ZEC\n\\c 1\n\\v ${v} ${body}\n`)[v], bv, null);
+  };
+  const dataFor = (perVerse) => ({
+    verses: Object.fromEntries(["ULT", "UST", "UHB"].map((bv) => [
+      bv,
+      Object.fromEntries(Array.from({ length: 120 / perVerse }, (_, k) => [k + 1, verseOf(bv, k + 1, k * perVerse, (k + 1) * perVerse)])),
+    ])),
+  });
+  const full = all.map(heb).join(" ");
+  const english = all.map((i) => `e${i}`).join(" ");
+  const words = new Set(all.map(heb));
+
+  // English typed across a verse break gets a gap marker there, at any length.
+  const twoVerses = `${all.slice(0, 60).map(heb).join(" ")} & ${all.slice(60).map(heb).join(" ")}`;
+  for (const [label, ref_raw, data, derived] of [
+    ["one verse", "1:1", dataFor(120), full],
+    ["two verses", "1:1-2", dataFor(60), twoVerses],
+  ]) {
+    console.log(`\n[Case] a quote over 500 characters is kept whole: ${label} (#1592)`);
+    for (const [kind, quote, want] of [
+      ["source quote", full, full],
+      ["source quote with a gap marker", full.replace(" ", "\u2026"), full.replace(" ", "\u2026")],
+      ["English quote", english, derived],
+    ]) {
+      const r = buildTnQuickRequest({ ...note(1), ref_raw, quote }, data);
+      const guess = r.ok ? r.request.hebrewGuess : "";
+      assert(r.ok && !!r.request.ref.verses === (ref_raw === "1:1-2"), `${kind}: the ${label} path built it`);
+      assert(r.ok && r.keepQuote === want, `${kind}: the full quote is kept (got ${r.ok ? `${r.keepQuote?.length} of ${want.length} characters` : r.error.reason})`);
+      assert(guess.length > 400 && guess.length <= 500, `${kind}: the sent guess fits the route (${guess.length})`);
+      assert(guess.split(/ (?:& )?/).every((w) => words.has(w)), `${kind}: the sent guess ends on a whole word (…${guess.slice(-6)})`);
+    }
+
+    console.log(`\n[Case] a quote within 500 characters is sent as before: ${label} (#1592)`);
+    const fits = all.slice(0, 83).map(heb).join(" "); // 497 characters
+    for (const [quote, want] of [[fits, fits], [`${fits}שאא`, `${fits}שאא`], ["e59 e60", `${heb(59)}${derived === full ? "" : " &"} ${heb(60)}`]]) {
+      const r = buildTnQuickRequest({ ...note(1), ref_raw, quote }, data);
+      assert(r.ok && r.request.hebrewGuess === want, `${want.length} characters sent whole`);
+      assert(r.ok && !("keepQuote" in r), `${want.length} characters: the returned quote is saved`);
+    }
+  }
+}
+
 if (failed) {
   console.error(`\n${failed} failure(s)`);
   process.exit(1);
