@@ -11,8 +11,12 @@ JWT_SIGNING_KEY=dev-only-replace-with-a-random-32-byte-string
 # DCS_CLIENT_ID=
 # DCS_CLIENT_SECRET=
 
-# Shared service token for the uw-bt-bot AI draft endpoint. Absence
-# disables /api/tn-quick (the NoteCard sparkles button greys out with
-# "AI generation unavailable"). In production set with:
+# OpenRouter key for quick note (/api/tn-quick, the AI button on a note).
+# Absence disables that route. In production set with:
+#   wrangler secret put OPENROUTER_API_KEY
+OPENROUTER_API_KEY=
+
+# Shared service token for the uw-bt-bot pipeline API. Absence disables
+# /api/pipelines/*. In production set with:
 #   wrangler secret put BT_API_TOKEN
 BT_API_TOKEN=

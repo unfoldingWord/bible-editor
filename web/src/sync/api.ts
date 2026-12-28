@@ -1181,10 +1181,8 @@ export interface ReimportResponse {
   totals: ReimportCounts;
 }
 
-// Translation-note AI draft endpoint (proxied through this Worker; the
-// shared bot lives at uw-bt-bot.fly.dev). Schema is the bot's; keep in
-// sync with its zod definition. The Worker only adds the BT_API_TOKEN
-// bearer and forwards the body verbatim, so types live on this side.
+// Translation-note AI draft endpoint (api/src/tnQuick.ts). Keep in sync with
+// its zod definition.
 export interface TnQuickRequest {
   ref: {
     book: string;
@@ -1203,7 +1201,6 @@ export interface TnQuickRequest {
     context: { prev5: string[]; next5: string[] };
   };
   hebrewGuess: string;
-  model?: "sonnet" | "opus";
 }
 
 export interface TnQuickResponse {
@@ -1668,6 +1665,13 @@ export interface AdminUser {
   role: "admin" | "editor";
   addedAt: number;
   addedBy: string | null;
+}
+
+// GET /api/admin/quick-note-model: the model the AI button on a note drafts with.
+export interface AdminQuickNoteModelResponse {
+  model: string;
+  models: { id: string; label: string }[];
+  keyConfigured: boolean;
 }
 
 export interface AdminUsersResponse {
@@ -2289,7 +2293,7 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
       signal,
-      // AI note drafting (bot → Anthropic + Hebrew validation) routinely
+      // AI note drafting (one model call, capped at 90s in the Worker) routinely
       // exceeds the 30s default, which surfaced as a "request timeout" toast.
       // The call is lifecycle-keyed (aborts on Shell unmount) and runs in the
       // background, so a generous ceiling is safe.
@@ -2460,6 +2464,15 @@ export const api = {
   removeAdminUser: (username: string) =>
     request<{ ok: true }>(`/api/admin/users/${encodeURIComponent(username)}`, {
       method: "DELETE",
+    }),
+
+  getQuickNoteModel: (signal?: AbortSignal) =>
+    request<AdminQuickNoteModelResponse>(`/api/admin/quick-note-model`, { signal }),
+
+  setQuickNoteModel: (model: string) =>
+    request<{ model: string }>(`/api/admin/quick-note-model`, {
+      method: "PUT",
+      body: JSON.stringify({ model }),
     }),
 
   // 200 {mode:"inline"} when `chapters` is given, 202 {mode:"workflow"} for a

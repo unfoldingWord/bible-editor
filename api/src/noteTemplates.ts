@@ -146,7 +146,7 @@ function currentBucket(nowMs: number): { bucketMs: number; nextMs: number } {
 // layer (harmless where it works, e.g. custom domains).
 let memo: { bucketMs: number; body: string } | null = null;
 
-noteTemplates.get("/", async (c) => {
+async function templatesResponse(): Promise<Response | null> {
   const nowMs = Date.now();
   const { bucketMs, nextMs } = currentBucket(nowMs);
 
@@ -169,14 +169,19 @@ noteTemplates.get("/", async (c) => {
 
   let csv: string;
   try {
-    const upstream = await fetch(SHEET_CSV_URL, { headers: { accept: "text/csv" } });
-    if (!upstream.ok) return c.json({ error: "templates_unavailable" }, 502);
+    const upstream = await fetch(SHEET_CSV_URL, {
+      headers: { accept: "text/csv" },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!upstream.ok) return null;
     csv = await upstream.text();
   } catch {
-    return c.json({ error: "templates_unavailable" }, 502);
+    return null;
   }
 
   const templates = buildTemplates(parseCsv(csv));
+  // A sign-in page or a reshaped sheet parses to nothing. Don't cache that.
+  if (Object.keys(templates).length === 0) return null;
   const body = JSON.stringify({ templates });
   memo = { bucketMs, body };
   const maxAge = Math.max(60, Math.floor((nextMs - nowMs) / 1000));
@@ -188,4 +193,15 @@ noteTemplates.get("/", async (c) => {
   });
   await cache.put(cacheKey, response.clone());
   return response;
+}
+
+noteTemplates.get("/", async (c) => {
+  return (await templatesResponse()) ?? c.json({ error: "templates_unavailable" }, 502);
 });
+
+// The same cached sheet, for quick note's prompt. Null when it can't be read.
+export async function loadNoteTemplates(): Promise<Record<string, NoteTemplate[]> | null> {
+  const res = await templatesResponse();
+  if (!res) return null;
+  return (await res.json<{ templates: Record<string, NoteTemplate[]> }>()).templates;
+}

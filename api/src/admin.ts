@@ -10,6 +10,8 @@
 //   GET    /api/admin/users              — list the editor/admin allowlist (user_roles).
 //   POST   /api/admin/users              — upsert a user's role.
 //   DELETE /api/admin/users/:username    — remove a user from the allowlist.
+//   GET    /api/admin/quick-note-model    — the model quick note drafts with, and the choices.
+//   PUT    /api/admin/quick-note-model    — choose it.
 //   POST   /api/admin/import             — on-demand DCS→D1 pull, inline (chapter-scoped) or via Workflow (whole book).
 //
 // Mirrors comments.ts: Hono sub-app, requireAdmin module-wide (default-closed
@@ -31,6 +33,7 @@ import { BOOK_NUMBERS } from "./dcsSources";
 import { bookLockGuard } from "./bookLockGuard";
 import { lockedBooksIn } from "./bookLock";
 import { computeExportMergeFlags } from "./exportMergeState";
+import { findQuickNoteModel, getQuickNoteModel, QUICK_NOTE_MODELS, setQuickNoteModel } from "./quickNoteModel";
 
 export const admin = new Hono<{
   Bindings: Env;
@@ -677,4 +680,25 @@ admin.post("/import", bookLockGuard, async (c) => {
       409,
     );
   }
+});
+
+// ── Quick note model ─────────────────────────────────────────────────────────
+
+admin.get("/quick-note-model", async (c) => {
+  const model = await getQuickNoteModel(c.env);
+  return c.json({
+    model: model.id,
+    models: QUICK_NOTE_MODELS.map(({ id, label }) => ({ id, label })),
+    keyConfigured: !!c.env.OPENROUTER_API_KEY,
+  });
+});
+
+const QuickNoteModelBody = z.object({ model: z.string() });
+
+admin.put("/quick-note-model", async (c) => {
+  const parsed = QuickNoteModelBody.safeParse(await c.req.json().catch(() => null));
+  const model = parsed.success ? findQuickNoteModel(parsed.data.model) : undefined;
+  if (!model) return c.json({ error: "unknown_model" }, 400);
+  await setQuickNoteModel(c.env, model.id, c.get("userId") ?? null);
+  return c.json({ model: model.id });
 });

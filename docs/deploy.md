@@ -103,11 +103,14 @@ npx wrangler secret put DCS_CLIENT_SECRET --env production
 npx wrangler secret put DCS_SERVICE_TOKEN --env production
 
 # Shared service token for the unfoldingWord bot platform (uw-bt-bot.fly.dev).
-# Authorizes /api/tn-quick (single-note AI) and /api/pipelines/* (chapter-scale
-# AI). Without it both routes return 503 tn_quick_disabled and the UI shows
-# "AI generation unavailable." Obtain from the bot-platform team or reuse the
-# value from api/.dev.vars.
+# Authorizes /api/pipelines/* (chapter-scale AI). Obtain from the bot-platform
+# team or reuse the value from api/.dev.vars.
 npx wrangler secret put BT_API_TOKEN --env production
+
+# OpenRouter key for quick note (/api/tn-quick, the AI button on a note). Use a
+# key of its own with a monthly spending limit. Without it the route returns
+# 503 tn_quick_disabled.
+npx wrangler secret put OPENROUTER_API_KEY --env production
 ```
 
 ### 4. Lock down the public-facing vars

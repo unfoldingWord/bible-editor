@@ -67,15 +67,17 @@ class_name = "ExportWorkflow"
 # `wrangler dev --test-scheduled` exposes /__scheduled regardless.
 
 # Public-safe defaults; secrets go in `wrangler secret put` (DCS_CLIENT_ID,
-# DCS_CLIENT_SECRET, JWT_SIGNING_KEY, DCS_SERVICE_TOKEN, BT_API_TOKEN).
+# DCS_CLIENT_SECRET, JWT_SIGNING_KEY, DCS_SERVICE_TOKEN, BT_API_TOKEN,
+# OPENROUTER_API_KEY).
 # ALLOWED_ORIGINS empty → falls back to the dev allowlist inside src/index.ts
 # (localhost:5173 / 8787 only).
 # DEV_AUTH_ENABLED gates the /api/auth/dev mint endpoint; flipped to "false"
 # in the prod env block below.
 # DCS_EXPORT_OWNER controls which owner nightly exports land on (the branch is
 # derived per-book from contributors, not configured).
-# BT_API_TOKEN (secret) authorizes /api/tn-quick + /api/pipelines/*.
-# TN_QUICK_URL / PIPELINE_API_BASE override the bot endpoints.
+# OPENROUTER_API_KEY (secret) pays for quick note (/api/tn-quick).
+# BT_API_TOKEN (secret) authorizes /api/pipelines/*; PIPELINE_API_BASE overrides
+# the bot it calls.
 [vars]
 DCS_BASE_URL = "https://git.door43.org"
 DCS_OAUTH_AUTHORIZE_URL = "https://git.door43.org/login/oauth/authorize"
@@ -84,7 +86,6 @@ JWT_ISSUER = "bible-editor"
 ALLOWED_ORIGINS = ""
 DEV_AUTH_ENABLED = "true"
 DCS_EXPORT_OWNER = "unfoldingWord"
-TN_QUICK_URL = "https://uw-bt-bot.fly.dev/api/tn-quick"
 PIPELINE_API_BASE = "https://uw-bt-bot.fly.dev"
 # Send options.kept (the notes an AI notes run must leave in place, #1152) on a
 # notes dispatch. On in production since the offline EZK 40 check (#1152); the
@@ -175,7 +176,6 @@ JWT_ISSUER = "bible-editor"
 ALLOWED_ORIGINS = "https://bible-editor-api.unfoldingword.workers.dev"
 DEV_AUTH_ENABLED = "false"
 DCS_EXPORT_OWNER = "unfoldingWord"
-TN_QUICK_URL = "https://uw-bt-bot.fly.dev/api/tn-quick"
 PIPELINE_API_BASE = "https://uw-bt-bot.fly.dev"
 # Send options.kept (the notes an AI notes run must leave in place, #1152) on a
 # notes dispatch. On in production since the offline EZK 40 check (#1152); the

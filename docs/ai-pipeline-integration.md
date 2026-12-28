@@ -90,7 +90,7 @@ This is the only existing AI surface in `bible-editor` and the obvious reference
 
 **Request assembly:** [tnQuickRequest.ts](../web/src/lib/tnQuickRequest.ts) — detects Hebrew vs English mode via the verse's `\zaln-s` alignment milestones, gathers ±5-verse context for both ULT and UST, packages a `TnQuickRequest`.
 
-**Proxy:** [api/src/tnQuick.ts](../api/src/tnQuick.ts) — Worker validates JWT, swaps the user's Authorization header for the shared `BT_API_TOKEN`, forwards to `https://uw-bt-bot.fly.dev/api/tn-quick` (= `bp-assistant/src/api/tn-quick.js`).
+**Endpoint:** [api/src/tnQuick.ts](../api/src/tnQuick.ts) — the Worker checks the quote against the verse's Hebrew/Greek in D1, adds the note templates, and makes one OpenRouter call (`OPENROUTER_API_KEY`) with the model chosen in the admin panel. Until the end of 2026 it forwarded to `bp-assistant/src/api/tn-quick.js`.
 
 **Latency:** Seconds. Synchronous fetch with an `AbortController` keyed to component lifetime. Stale completions are silently dropped if the user navigates away.
 
