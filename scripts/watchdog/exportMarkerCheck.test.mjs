@@ -112,7 +112,8 @@ const door43 = (pages, files = { a: AFTER, b: BEFORE }) => ({
     return { text: files[s[0]], blobSha: `blob of ${files[s[0]]}` };
   },
 });
-const check = (io, opts) => checkExportMarkers("2026-12-29", io, opts);
+const NOW = Date.parse("2026-12-31T08:17:00Z"); // every window in these tests is closed
+const check = (io, opts, day = "2026-12-29") => checkExportMarkers(day, io, { now: () => NOW, ...opts });
 const text = (r) => exportMarkerLines(r).join("\n");
 
 test("the merge is compared with its first parent, not with the next commit in the list", () => {
@@ -152,9 +153,9 @@ test("every merge falls in exactly one watchdog day, the day it landed", () => {
   ];
   const list = times.map((t, i) => commit("abcde"[i], `bible-editor: LAM ult → master (#${i + 1})`, ["0"], t)).reverse();
   const io = door43([[...list, OLD]], { 0: BEFORE, a: AFTER, b: AFTER, c: AFTER, d: AFTER, e: AFTER });
-  const days = ["2026-12-28", "2026-12-29", "2026-12-30"].map((d) => checkExportMarkers(d, io).map((r) => r.prNumber));
+  const days = ["2026-12-28", "2026-12-29", "2026-12-30"].map((d) => check(io, {}, d).map((r) => r.prNumber));
   assert.deepEqual(days, [[1], [4, 3, 2], [5]]); // the newest first
-  assert.throws(() => checkExportMarkers("2026-13-45", io), /not a date/);
+  assert.throws(() => check(io, {}, "2026-13-45"), /not a date/);
 });
 
 test("the walk goes on until a whole page is older than the window, and lists a merge once", () => {
@@ -167,17 +168,20 @@ test("the walk goes on until a whole page is older than the window, and lists a 
   // An old side-branch commit first; the merge again after a commit landed between two reads.
   assert.deepEqual(walk([[OLD, MERGE], [MERGE, OLD], [OLD], [MERGE]]).map((r) => r.prNumber), [7192]);
   assert.deepEqual(asked, [1, 2, 3]);
-  // A history that ends inside the window is a complete one.
-  assert.deepEqual(walk([[MERGE]]).map((r) => r.status), ["checked"]);
+  // The list ends: complete once something older was seen, a problem before that.
+  assert.deepEqual(walk([[MERGE, OLD]]).map((r) => r.status), ["checked"]);
+  const early = walk([[MERGE]]);
+  assert.deepEqual(early.map((r) => r.status), ["checked", "incomplete"]);
+  assert.match(text(early), /NOT CHECKED: the list of en_ult exports may be incomplete: Door43 listed no commits on page 2/);
 });
 
 test("a walk that does not reach the start of the window is not checked, and keeps what it found", () => {
   const io = door43([]);
   const endless = { ...io, commits: (repo, page) => (repo === "en_ult" ? [MERGE] : io.commits(repo, page)) };
   const r = check(endless);
-  assert.deepEqual(r.map((x) => x.status), ["checked", "not_checked"]);
-  assert.match(text(r), /\*\*1 NOT CHECKED\*\*, so not a clean result/);
-  assert.match(text(r), /NOT CHECKED: other exports in en_ult: 40 pages of commits did not reach 2026-12-28T07:00/);
+  assert.deepEqual(r.map((x) => x.status), ["checked", "incomplete"]);
+  assert.match(text(r), /1 export\(s\) checked, .*\. Also \*\*the list of exports may be incomplete\*\*, so not a clean result/);
+  assert.match(text(r), /NOT CHECKED: the list of en_ult exports may be incomplete: 40 pages of commits did not reach 2026-12-28T07:00/);
   assert.match(text(r), /3:45/);
 });
 
@@ -189,8 +193,8 @@ test("a failed walk of one repo does not hide the other", () => {
     [() => [{ ...OLD, created: undefined }], /no readable date/],
   ]) {
     const r = check({ ...io, commits: (repo, page) => (repo === "en_ust" ? commits() : io.commits(repo, page)) });
-    assert.deepEqual(r.map((x) => x.status), ["checked", "not_checked"]);
-    assert.match(text(r), /NOT CHECKED: other exports in en_ust: /);
+    assert.deepEqual(r.map((x) => x.status), ["checked", "incomplete"]);
+    assert.match(text(r), /NOT CHECKED: the list of en_ust exports may be incomplete: /);
     assert.match(text(r), reason);
     assert.match(text(r), /3:45/);
   }
@@ -213,6 +217,31 @@ test("anything that stops the comparison reads as not checked, never as clean", 
   }
 });
 
+test("nothing checked never reads as none", () => {
+  const down = check({ ...door43([]), commits: () => { throw new Error("HTTP 502"); } });
+  assert.match(text(down), /UTC: 0 export\(s\) checked, but \*\*the list of exports may be incomplete\*\*, so not a clean result\n/);
+  const both = check({ ...door43([[MERGE]], {}) });
+  assert.match(text(both), /UTC: 0 export\(s\) checked, but \*\*1 NOT CHECKED, and the list of exports may be incomplete\*\*, so not a clean result\n/);
+  assert.doesNotMatch(text(down) + text(both), /none/);
+});
+
+test("a window that has not closed yet says so", () => {
+  const at = (iso) => check(door43([[OLD]]), { now: () => Date.parse(iso) });
+  assert.match(text(at("2026-12-29T06:59:59Z")), /NOT CHECKED: the window is still open until 2026-12-29T07:00:00.000Z/);
+  assert.doesNotMatch(text(at("2026-12-29T06:59:59Z")), /none/);
+  assert.match(text(at("2026-12-29T07:00:00Z")), /none merged$/);
+});
+
+test("an export-like title that is not recognised is named, not dropped", () => {
+  for (const subject of ["bible-editor: LAM ult -> master (#7192)", "Merge pull request 'bible-editor v2 LAM' (#7192) from LAM-be-x into master"]) {
+    const r = text(check(door43([[commit("a", subject, ["b"]), OLD]])));
+    assert.ok(r.includes(`NOT CHECKED: title not recognised as an export in en_ult, commit aaaaaaaaaa: ${subject}`), r);
+    assert.doesNotMatch(r, /none/);
+  }
+  // Outside the window it is another day's business.
+  assert.deepEqual(check(door43([[{ ...OLD, commit: { message: "bible-editor: x" } }]])), []);
+});
+
 const SECOND = commit("c", "bible-editor: LAM ult → master (#7200)", ["a"], "2026-12-29T06:10:00Z");
 
 test("two exports of one file are each compared, and one failing does not hide the other", () => {
@@ -225,9 +254,15 @@ test("exports left when the time is up are not checked", () => {
   let t = 0;
   const io = door43([[SECOND, MERGE, OLD]], { a: AFTER, b: BEFORE, c: AFTER + "\n" });
   const slow = { ...io, fileAt: (...a) => ((t += 30_000), io.fileAt(...a)) };
-  const r = check(slow, { budgetMs: 50_000, now: () => t });
+  const r = check(slow, { budgetMs: 50_000, now: () => NOW + t });
   assert.deepEqual(r.map((x) => x.status), ["checked", "not_checked"]);
   assert.match(text(r), /NOT CHECKED: LAM ULT \(PR #7192\): time limit of 50s used up/);
+  // The walks count too: en_ult's second page and all of en_ust are not read.
+  t = 0;
+  const walk = check({ ...io, commits: (...a) => ((t += 60_000), io.commits(...a)) }, { budgetMs: 50_000, now: () => NOW + t });
+  assert.deepEqual(walk.map((x) => x.status), ["not_checked", "not_checked", "incomplete", "incomplete"]);
+  assert.match(text(walk), /en_ust exports may be incomplete: time limit of 50s used up/);
+  assert.equal(t, 60_000);
 });
 
 test("headline: clean, moved, none merged, failed check", () => {

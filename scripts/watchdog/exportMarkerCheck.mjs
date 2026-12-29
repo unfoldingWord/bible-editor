@@ -151,44 +151,62 @@ const MAX_PAGES = 40;
 // the walk ends at a whole page older than `from`, not at the first such commit.
 // `created` is the committer date; for a merge that is when it reached master
 // (within 2 s of the PR's merged_at, 7 PRs, 2026-12-29).
-function exportMerges(repo, from, to, io) {
+// `odd` holds commits titled like an export that parseExportSubject does not
+// know, so a changed title format is seen. Not our branches' own commits
+// (`bible-editor export: … → <branch>`), which a merge commit would bring along.
+// `checkTime` throws when the time limit is used up.
+const LIKE_EXPORT = /^bible-editor(?! export: \S+ \S+ → )/;
+function exportMerges(repo, from, to, io, checkTime) {
   const merges = new Map(); // by sha: a commit landing between two reads repeats one
+  const odd = new Map();
+  const found = (problem) => ({ merges: [...merges.values()], odd: [...odd.values()], problem });
+  let reached = false;
   try {
     for (let page = 1; page <= MAX_PAGES; page++) {
+      checkTime();
       const batch = io.commits(repo, page);
-      if (page === 1 && batch.length === 0) throw new Error("Door43 listed no commits");
+      if (batch.length === 0 && !reached) throw new Error(`Door43 listed no commits on page ${page}`);
       let older = 0;
       for (const c of batch) {
         const at = Date.parse(c.created);
         if (Number.isNaN(at)) throw new Error(`commit ${c.sha} has no readable date`);
         if (at < from) older++;
         // A PR merged with a merge commit instead of a squash carries its title in quotes.
-        const merge = parseExportSubject(c.commit?.message?.replace(/^Merge pull request '/, ""));
-        if (merge && at >= from && at < to) merges.set(c.sha, { ...merge, at, commit: c });
+        const title = String(c.commit?.message ?? "").replace(/^Merge pull request '/, "");
+        const merge = parseExportSubject(title);
+        if (at < from || at >= to) continue;
+        if (merge) merges.set(c.sha, { ...merge, at, commit: c });
+        else if (LIKE_EXPORT.test(title)) odd.set(c.sha, c);
       }
-      if (older === batch.length) return { merges: [...merges.values()], problem: null };
+      if (older === batch.length) return found(null);
+      reached ||= older > 0;
     }
     throw new Error(`${MAX_PAGES} pages of commits did not reach ${new Date(from).toISOString()}`);
   } catch (e) {
-    return { merges: [...merges.values()], problem: reasonOf(e) };
+    return found(reasonOf(e));
   }
 }
 const reasonOf = (e) => String(e?.message ?? e).slice(0, 300);
 
 // One result per ULT/UST export merged in `day`'s 24 hours, newest first (so the
-// nightly's come before the time limit), then one per repo whose list of merges
-// may be incomplete (`repo` instead of book and resource). status:
+// nightly's come before the time limit), then one for each thing that may hide
+// an export (status `incomplete`). status:
 //   checked      `lost` and `moved` hold compareMarkers()'s result
 //   not_checked  `reason` says why (failed fetch, ...)
+//   incomplete   not an export: `reason` says why the list may miss some
 // An export that failed or whose PR is not merged changed nothing on Door43, so
 // it is not here; it is compared on the day it does merge.
 // `io` holds the two Door43 reads and `now` the clock, injectable for tests.
-// The time limit is checked before each export, not inside one.
+// The time limit is checked before each page of commits and each export, not
+// inside one.
 export function checkExportMarkers(day, io, { budgetMs = 5 * 60_000, now = Date.now } = {}) {
   const started = now();
   const to = Date.parse(`${day}T${DAY_ENDS}`);
   if (Number.isNaN(to)) throw new Error(`${day} is not a date`);
-  const walks = REPOS.map((repo) => ({ repo, ...exportMerges(repo, to - 24 * 3_600_000, to, io) }));
+  const checkTime = () => {
+    if (now() - started >= budgetMs) throw new Error(`time limit of ${budgetMs / 1000}s used up`);
+  };
+  const walks = REPOS.map((repo) => ({ repo, ...exportMerges(repo, to - 24 * 3_600_000, to, io, checkTime) }));
   const merges = walks.flatMap((w) => w.merges).sort((x, y) => y.at - x.at);
   const results = merges.map(({ book, resource, commit }) => {
     const out = {
@@ -197,7 +215,7 @@ export function checkExportMarkers(day, io, { budgetMs = 5 * 60_000, now = Date.
       mergedAt: commit.created, mergeSha: commit.sha, beforeSha: commit.parents?.[0]?.sha ?? null,
     };
     try {
-      if (now() - started >= budgetMs) throw new Error(`time limit of ${budgetMs / 1000}s used up`);
+      checkTime();
       const file = dcsResourceFile(book, resource);
       if (!file) throw new Error("no Door43 file for it");
       if (!out.beforeSha) throw new Error(`merge ${out.mergeSha} lists no parent`);
@@ -210,7 +228,15 @@ export function checkExportMarkers(day, io, { budgetMs = 5 * 60_000, now = Date.
       return { ...out, status: "not_checked", reason: reasonOf(e) };
     }
   });
-  for (const { repo, problem } of walks) if (problem) results.push({ repo, status: "not_checked", reason: problem });
+  const incomplete = (reason) => results.push({ status: "incomplete", reason });
+  if (started < to) incomplete(`the window is still open until ${new Date(to).toISOString()}, so later merges are missing`);
+  for (const { repo, odd, problem } of walks) {
+    if (problem) incomplete(`the list of ${repo} exports may be incomplete: ${problem}`);
+    for (const c of odd) {
+      const title = c.commit.message.split("\n")[0].slice(0, 200);
+      incomplete(`title not recognised as an export in ${repo}, commit ${c.sha.slice(0, 10)}: ${title}`);
+    }
+  }
   return results;
 }
 
@@ -232,11 +258,14 @@ export function exportMarkerLines(results) {
   const of = (status) => results.filter((r) => r.status === status);
   const checked = of("checked");
   const notChecked = of("not_checked");
+  const incomplete = of("incomplete");
+  const doubts = [notChecked.length && `${notChecked.length} NOT CHECKED`, incomplete.length && "the list of exports may be incomplete"]
+    .filter(Boolean)
+    .join(", and ");
   const lost = checked.filter((r) => r.lost.length > 0);
   const moved = checked.filter((r) => r.moved.length > 0);
   const movedCount = moved.reduce((n, r) => n + r.moved.length, 0);
-  const name = (r) =>
-    r.repo ? `other exports in ${r.repo}` : `${r.book} ${r.resource.toUpperCase()}${r.prNumber ? ` (PR #${r.prNumber})` : ""}`;
+  const name = (r) => `${r.book} ${r.resource.toUpperCase()}${r.prNumber ? ` (PR #${r.prNumber})` : ""}`;
   const lines = [
     `${head} ${checked.length} export(s) checked` +
       (lost.length
@@ -244,11 +273,14 @@ export function exportMarkerLines(results) {
           `label can be deleted on purpose. A heading is listed under the verse it follows in the file`
         : movedCount
           ? `, 0 lost, ${movedCount} moved to a neighbouring verse`
-          : ", none") +
-      (notChecked.length ? `${lost.length ? ". Also" : ", but"} **${notChecked.length} NOT CHECKED**, so not a clean result` : ""),
+          : checked.length
+            ? ", none"
+            : "") +
+      (doubts ? `${lost.length ? ". Also" : ", but"} **${doubts}**, so not a clean result` : ""),
   ];
   for (const r of lost) lines.push(`  - ${name(r)}: ${list(r.lost, (d) => `${d.ref} ${d.marker} ${d.before}->${d.after}`)}`);
   for (const r of moved) lines.push(`  - Moved, not lost: ${name(r)}: ${list(r.moved, (d) => `${d.ref} ${d.marker} to ${d.to}`)}`);
   for (const r of notChecked) lines.push(`  - NOT CHECKED: ${name(r)}: ${r.reason.replace(/\s+/g, " ")}`);
+  for (const r of incomplete) lines.push(`  - NOT CHECKED: ${r.reason.replace(/\s+/g, " ")}`);
   return lines;
 }
