@@ -202,9 +202,12 @@ export function normalizeHebrewQuote(rawQuote: string, words: string[]): Normali
   return { quote: normalized, status, warnings };
 }
 
+const WORD_CHAR_RE = /[\p{L}\p{M}\p{N}]/u;
+
 // Text folded for matching ({word} keeps the inner word; quotes, dashes, case and
 // whitespace are normalized), with each kept character's original offset.
-function buildComparableIndex(text: string): { text: string; offsets: number[] } {
+// `wordsOnly` also reads punctuation around words as a space.
+function buildComparableIndex(text: string, wordsOnly: boolean): { text: string; offsets: number[] } {
   const normalizedChars: string[] = [];
   const offsets: number[] = [];
   let pendingSpace = false;
@@ -237,6 +240,11 @@ function buildComparableIndex(text: string): { text: string; offsets: number[] }
     if (/[\u2018\u2019]/.test(ch)) next = '\'';
     else if (/[\u201C\u201D]/.test(ch)) next = '"';
     else if (/[\u2010-\u2015]/.test(ch)) next = '-';
+    if (wordsOnly && !WORD_CHAR_RE.test(ch)) {
+      // An apostrophe or hyphen inside a word (king’s) belongs to it; a dash doesn't.
+      const inWord = /['\u2019\u2010\u2011-]/.test(ch) && WORD_CHAR_RE.test(text[i - 1] ?? '') && WORD_CHAR_RE.test(text[i + 1] ?? '');
+      if (!inWord) next = ' ';
+    }
 
     if (/\s/.test(next)) {
       pendingSpace = normalizedChars.length > 0;
@@ -266,10 +274,11 @@ function buildComparableIndex(text: string): { text: string; offsets: number[] }
 function findComparableSpan(
   haystack: string,
   needle: string,
+  wordsOnly: boolean,
   fromOriginalIndex = 0,
 ): { start: number; end: number } | null {
-  const hay = buildComparableIndex(haystack);
-  const ndl = buildComparableIndex(needle).text;
+  const hay = buildComparableIndex(haystack, wordsOnly);
+  const ndl = buildComparableIndex(needle, wordsOnly).text;
   if (!hay.text || !ndl) return null;
 
   let fromNormalizedIndex = 0;
@@ -285,7 +294,7 @@ function findComparableSpan(
 }
 
 /** The verse with the quoted phrase replaced by the alternate translation, or null if not found. */
-function substituteAT(verse: string, glQuote: string, atText: string): string | null {
+function substituteAT(verse: string, glQuote: string, atText: string, wordsOnly: boolean): string | null {
   if (!verse || !glQuote || !atText) return null;
 
   const ellipsis = '\u2026';
@@ -304,7 +313,7 @@ function substituteAT(verse: string, glQuote: string, atText: string): string | 
     let searchFrom = 0;
     for (let i = 0; i < parts.length; i++) {
       const replacement = atParts[i] || atParts[atParts.length - 1] || '';
-      const span = findComparableSpan(result, parts[i], searchFrom);
+      const span = findComparableSpan(result, parts[i], wordsOnly, searchFrom);
       if (!span) return null;
       result = result.slice(0, span.start) + replacement + result.slice(span.end);
       searchFrom = span.start + replacement.length;
@@ -312,7 +321,7 @@ function substituteAT(verse: string, glQuote: string, atText: string): string | 
     return result;
   }
 
-  const span = findComparableSpan(verse, glQuote);
+  const span = findComparableSpan(verse, glQuote, wordsOnly);
   if (!span) return null;
   return verse.slice(0, span.start) + atText + verse.slice(span.end);
 }
@@ -326,8 +335,13 @@ const AT_LABEL_RE = /Alternate translations?:/i;
 const AT_BRACKET_RE = /Alternate translations?:\s*\[([^\]]*)\]/gi;
 const DISCONTINUOUS_RE = /(?:\u2026|\.{3}| & )/;
 
-/** Put each bracketed alternate translation back into the verse and report what does not fit. */
-export function checkAtFit(noteText: string, sel: string, verseText: string): string[] {
+/**
+ * Put each bracketed alternate translation back into the verse and report what
+ * does not fit. The app's selection is the verse's words without punctuation;
+ * `wordsOnly` finds it across the punctuation it skips (#1596). One-verse notes
+ * keep the bot's stricter match, which the parity test holds.
+ */
+export function checkAtFit(noteText: string, sel: string, verseText: string, wordsOnly = false): string[] {
   const warnings: string[] = [];
   if (!noteText || !sel || !verseText) return warnings;
 
@@ -355,7 +369,7 @@ export function checkAtFit(noteText: string, sel: string, verseText: string): st
       warnings.push(`at_fit: selected phrase is discontinuous but the alternate translation "${trimmed}" has no \u2026 between the parts`);
       continue;
     }
-    const preview = substituteAT(verseText, sel, trimmed);
+    const preview = substituteAT(verseText, sel, trimmed, wordsOnly);
     if (preview === null) {
       warnings.push(`at_fit: could not substitute "${trimmed}" — the selected phrase was not found in the ULT verse`);
       continue;

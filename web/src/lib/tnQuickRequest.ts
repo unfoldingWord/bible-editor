@@ -60,6 +60,7 @@ const CONTEXT_WINDOW = 5;
 const MAX_VERSES = 20;
 const MAX_TEXT = 3000;
 const MAX_GUESS = 500;
+const MAX_SELECTION = 500;
 const MAX_BODY_BYTES = 32 * 1024;
 const HEBREW_GAP = /[&…]+|\.{3}/g;
 // Hebrew block; Greek and Greek Extended blocks. Presence of even one char
@@ -176,6 +177,13 @@ function fitGuess(guess: string, rawQuote: string): { hebrewGuess: string; keepQ
     hebrewGuess: guess.slice(0, wordEnd > 0 ? wordEnd : MAX_GUESS).replace(/[ &]+$/, ""),
     keepQuote: hasSourceScript(rawQuote) ? rawQuote : guess,
   };
+}
+
+// English over the route's limit, cut at a word's end.
+function cutAtWord(text: string): string {
+  if (text.length <= MAX_SELECTION) return text;
+  const wordEnd = text.lastIndexOf(" ", MAX_SELECTION);
+  return text.slice(0, wordEnd > 0 ? wordEnd : MAX_SELECTION);
 }
 
 // The quote to save with a draft. The Worker answers in NFC, but the UHB and
@@ -336,8 +344,8 @@ function buildMultiVerseRequest(
   const request: TnQuickRequest = {
     ref: { book: row.book, chapter: row.chapter, verse: row.verse, verses },
     issueType: shortSupport(supportReference),
-    ult: { selection: ultSelection.slice(0, 500), verse: ult.text, context: ult.context },
-    ust: { selection: (ustSelection || ust.text).slice(0, 500), verse: ust.text, context: ust.context },
+    ult: { selection: cutAtWord(ultSelection), verse: ult.text, context: ult.context },
+    ust: { selection: cutAtWord(ustSelection || ust.text), verse: ust.text, context: ust.context },
     hebrewGuess,
   };
   const texts = [request.ult, request.ust].flatMap((s) => [s.verse, ...s.context.prev5, ...s.context.next5]);

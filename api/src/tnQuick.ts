@@ -143,12 +143,12 @@ tnQuick.post("/", requireEditor, async (c) => {
       baseUrl: c.env.OPENROUTER_BASE_URL,
       model,
       system: TN_QUICK_STYLE,
-      user: buildUserMessage(body, templates, source.quote, verses[verses.length - 1]),
+      user: buildUserMessage(body, templates, source.quote, verses),
     });
     const note = stripNoteBraces(text);
     const warnings = [
       ...source.warnings.map((w) => `${w.code}: ${w.detail}`),
-      ...checkAtFit(note, body.ult.selection, body.ult.verse),
+      ...checkAtFit(note, body.ult.selection, body.ult.verse, verses.length > 1),
     ];
     console.log(
       `[tn-quick] ${logRef} ms=${Date.now() - startedAt} in=${usage.prompt_tokens} out=${usage.completion_tokens} cost=${usage.cost} warnings=${warnings.length}`,
