@@ -5159,6 +5159,32 @@ function countAllMilestones(nodes) {
     assert(want(found), `bridge, the same by find/replace with nothing (got ${shape(found)})`);
   }
   {
+    // The whole break after the heading goes back, not only its \\ts\\*: without
+    // the \\q1 the next verse is in the \\qa paragraph on Door43.
+    const row = join(lam416, psa160);
+    const before = extractEditableText(row);
+    const near = (c) => shape(c).replace(/^.* qa PE/, "qa PE").slice(0, 20);
+    for (const gone of ["\\ts\\* \\q1 Everything", "\\q1 Everything"]) {
+      assert(before.includes(gone), "bridge break: setup");
+      const typed = type(row, before.replace(gone, "Everything"));
+      assert(near(typed).startsWith("qa PE ts\\* q1 z"), `bridge, ${gone.slice(0, 7)} removed after a heading: the break is whole (got ${near(typed)})`);
+    }
+  }
+  {
+    // The first word after a heading reworded, its line break gone too.
+    const row = join(lam345, lam416);
+    const before = extractEditableText(row);
+    const split = (c) => extractPlainText({ verseObjects: c.verseObjects.slice(0, c.verseObjects.findIndex((n) => n.tag === "qa")) }).split(" ").slice(-2).join(" ");
+    const typed = type(row, before.replace("peoples. \\q1 The face", "peoples. And face"));
+    assert(split(typed) === "the peoples.", `bridge, first word of the second verse reworded: it stays after AYIN (got ${shape(typed)})`);
+    const last = type(row, before.replace("peoples. \\q1 The face", "nations. The face"));
+    assert(split(last) === "the nations.", `bridge, last word of the first verse reworded: it stays before AYIN (got ${shape(last)})`);
+    const w = (text) => ({ type: "word", tag: "w", text, occurrence: "1", occurrences: "1" });
+    const bare = { verseObjects: [w("peoples"), { type: "text", text: ".\n" }, { type: "quote", tag: "qa" }, w("AYIN"), { type: "text", text: " " }, w("All"), { type: "text", text: " " }, w("enemies")] };
+    const both = type(bare, "peoples. Both enemies");
+    assert(split(both) === "peoples.", `no break after the heading, the next word reworded (got ${shape(both)})`);
+  }
+  {
     // Everything cleared, saved, typed again.
     const none = type(lam345, "");
     assert(!none.verseObjects.includes(undefined) && nodesOf(none) === nodesOf(lam345), `cleared: the heading stays (got ${shape(none)})`);

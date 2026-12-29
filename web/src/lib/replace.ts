@@ -19,7 +19,7 @@
 // Pure insertions (oldLen === 0) and pure deletions (newSubstring === "")
 // flow through the localized rewrite path too.
 
-import { foldAcrosticHeadings, unfoldAcrosticHeadings, normalizeEditable, isInFlowMarker, isCharacterWrapper, isAcrosticHeading, isHeaderLabelNode, isWordLabelNode, isSpeakerLabelNode, headerLabelText, rewriteHeaderLabel, liftMarkerText, extractPlainText, extractEditableText, noteHasTrailingSpace } from "./usfm.ts";
+import { foldAcrosticHeadings, unfoldAcrosticHeadings, isTsMilestone, normalizeEditable, isInFlowMarker, isCharacterWrapper, isAcrosticHeading, isHeaderLabelNode, isWordLabelNode, isSpeakerLabelNode, headerLabelText, rewriteHeaderLabel, liftMarkerText, extractPlainText, extractEditableText, noteHasTrailingSpace } from "./usfm.ts";
 import { reassembleAlignment } from "./alignmentReassembly.ts";
 import { nfc } from "./hebrew.ts";
 import { hoistOpeningPunctuation, concatVerseText, OPENING_PUNCT_RE } from "./openingPunct.ts";
@@ -1633,6 +1633,7 @@ function putHeadingBack(out: unknown[], heading: unknown, stripped: unknown[], a
   // so match from the front and from the back and allow both.
   let min = 0;
   let max = now.length;
+  let reworded = false;
   if (before === old.length) min = max;
   else {
     const front = matchWords(old, now);
@@ -1641,6 +1642,9 @@ function putHeadingBack(out: unknown[], heading: unknown, stripped: unknown[], a
     const tail = (m: number[]) => m.slice(before).find((i) => i >= 0) ?? now.length;
     min = Math.min(lead(front), lead(back));
     max = Math.max(tail(front), tail(back));
+    // Every word before the heading is still there and the one after it is not:
+    // a new word in between replaced that one, so it stays after the heading.
+    reworded = front.slice(0, before).every((i) => i >= 0) && front[before] < 0;
   }
   const oldBefore = markerTags(stripped.slice(0, at));
   const oldAfter = markerTags(stripped.slice(at));
@@ -1649,23 +1653,40 @@ function putHeadingBack(out: unknown[], heading: unknown, stripped: unknown[], a
   // words on both sides, which leaves no place in range: take the nearest.
   let place = { i: limit, off: Infinity, score: -1 };
   let gap = -1;
+  let gapWords = -1;
   for (let i = 0; i <= limit; i++) {
     const words = bodyWordLayout(out.slice(0, i)).words.length;
     const off = Math.max(min - words, words - max, 0);
-    if (off === 0) gap = i;
+    if (off === 0 && (gap < 0 || !reworded || words === gapWords)) [gap, gapWords] = [i, words];
     if (i < out.length && !isTopLineMarker(out[i])) continue;
     const after = markerTags(out.slice(i));
     const score = 2 * (kept(oldBefore, markerTags(out.slice(0, i))) + kept(oldAfter, after)) + (after[0] === oldAfter[0] ? 1 : 0);
     if (off < place.off || (off === place.off && score > place.score)) place = { i, off, score };
   }
+  const i = place.off > 0 && gap >= 0 ? gap : place.i;
   // Only in a row that holds two verses (a bridge): the line break after the
   // heading was removed, so on Door43 the next verse would be heading text. The
-  // break goes back with it.
-  const cut = place.off > 0 && gap >= 0;
-  const i = cut ? gap : place.i;
-  const rest = cut && isTopLineMarker(stripped[at]) ? [stripped[at], ...out.slice(i)] : out.slice(i);
+  // break goes back, whole: a `\ts\*` alone does not end the heading's line.
+  let rest = out.slice(i);
+  const broke = lineBreakRun(stripped.slice(at));
+  if (broke.length > 0 && before < old.length && bodyWordLayout(rest).words.length > 0 && lineBreakRun(rest).length === 0) {
+    const divider = isTsMilestone(rest[0]) ? 1 : 0;
+    rest = [...rest.slice(0, divider), ...(divider ? broke.slice(-1) : broke), ...rest.slice(divider)];
+  }
   const lead = i === 0 ? [text("\n")] : out.slice(0, i);
   return [[...lead, heading, ...spacedAfter(heading, rest)], lead.length];
+}
+
+// The nodes up to and including the first paragraph or poetry marker, when only
+// white space and `\ts\*` stand before it; else none.
+function lineBreakRun(nodes: unknown[]): unknown[] {
+  for (let i = 0; i < nodes.length; i++) {
+    if (isTsMilestone(nodes[i])) continue;
+    if (isTopLineMarker(nodes[i])) return nodes.slice(0, i + 1);
+    const o = nodes[i] as { type?: unknown; text?: unknown } | null;
+    if (o?.type !== "text" || /\S/.test(String(o.text ?? ""))) return [];
+  }
+  return [];
 }
 
 // `rest` with a space first when a word would otherwise fuse with the heading's

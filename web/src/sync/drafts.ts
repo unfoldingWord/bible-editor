@@ -399,6 +399,9 @@ export const drafts = {
       pendingKeys.delete(key);
       unpinVerseBaseUnlessHeld(key, epoch);
     }
+    // Now, not at the next read of the store: the next typing is new text. Newer
+    // typing on top of the old text is still pending and keeps the mark.
+    oldText.seen(key, undefined);
     notify(key);
     return true;
   },
@@ -462,6 +465,7 @@ function releaseLocalBookkeeping(key: string, generation: string, epoch?: number
   if (latestGenerationByKey.get(key) !== generation) return;
   latestGenerationByKey.delete(key);
   pendingKeys.delete(key);
+  oldText.seen(key, undefined);
   unpinVerseBaseUnlessHeld(key, epoch);
 }
 

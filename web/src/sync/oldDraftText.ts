@@ -15,10 +15,15 @@ interface DraftLike {
 export function createOldDraftText(typedHere: (key: string) => boolean) {
   const old = new Set<string>();
   return {
-    // Every read of the store passes here; `undefined` is a key with no draft.
+    // Every read of the store passes here, and every delete of a saved draft;
+    // `undefined` is a key with no draft. When unsure the draft counts as new,
+    // so typed text is left alone: a stamped record always clears the mark, and
+    // an old one read after typing began without it does not set it.
     seen(key: string, rec: DraftLike | undefined): void {
-      if (rec?.meta.kind === "verse" && !rec.headingsOut) old.add(key);
-      else if (!typedHere(key)) old.delete(key);
+      if (rec?.headingsOut) old.delete(key);
+      else if (typedHere(key)) return;
+      else if (rec?.meta.kind === "verse") old.add(key);
+      else old.delete(key);
     },
     // The stamp for a draft this tab writes now.
     stamp(key: string, kind: string): { headingsOut?: true } {

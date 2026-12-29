@@ -34,6 +34,21 @@ t.seen(K, verse());
 t.drop(K);
 assert.deepEqual(t.stamp(K, "verse"), { headingsOut: true });
 
+// A stamped record always clears the mark, typing or not: when unsure the typed
+// text is left alone.
+t = make();
+t.seen(K, verse());
+pending.add(K);
+t.seen(K, verse({ headingsOut: true }));
+assert.equal(t.has(K), false);
+
+// An old record read after typing began without it: that typing is new.
+t = make();
+pending.add(K);
+assert.deepEqual(t.stamp(K, "verse"), { headingsOut: true });
+t.seen(K, verse());
+assert.equal(t.has(K), false);
+
 // Row drafts have no letter.
 t.seen("row:tn:LAM:ab12", { meta: { kind: "row" } });
 assert.equal(t.has("row:tn:LAM:ab12"), false);
