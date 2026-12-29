@@ -147,10 +147,11 @@ export function isAcrosticHeading(node: unknown): boolean {
 // stands for in `foldedFrom` for a caller that writes the tree back
 // (unfoldAcrosticHeadings). Never store or send the folded view.
 //
-// The label is the run of unaligned `\w` words and text up to the next line
-// marker or the verse end. A run that meets anything else (an aligned word, a
-// footnote) is left alone, as before. Returns the same array when the verse has
-// no such heading. Top-level only: `\qa` never nests.
+// The label is one Hebrew letter name (ACROSTIC_LETTERS), or two joined by
+// "and", as unaligned `\w` words. Words after it are verse text, whatever
+// follows the `\qa` line. Anything else after a `\qa` is left alone, as before.
+// Returns the same array when the verse has no such heading. Top-level only:
+// `\qa` never nests.
 export function foldAcrosticHeadings(verseObjects: unknown[]): unknown[] {
   if (!Array.isArray(verseObjects) || !verseObjects.some(isAcrosticHeading)) return verseObjects;
   const out: unknown[] = [];
@@ -171,21 +172,33 @@ export function foldAcrosticHeadings(verseObjects: unknown[]): unknown[] {
   return folded ? out : verseObjects;
 }
 
+// Every label in Door43's LAM and PSA 119, ULT and UST (220, 2026-12-29).
+// Exact, upper case: "He" opening a verse is no label. Mirrored in
+// api/src/importParsers.ts.
+const ACROSTIC_LETTERS: ReadonlySet<string> = new Set([
+  "ALEPH", "BETH", "GIMEL", "DALETH", "HE", "WAW", "ZAYIN", "HETH", "TETH", "YODH", "KAPH", "LAMEDH", "MEM",
+  "NUN", "SAMEKH", "AYIN", "PE", "TSADE", "TSADHE", "QOPH", "RESH", "SIN", "SHIN", "TAV", "TAW",
+]);
+
 // The index after the label words of the `\qa` at `start`, or 0 when it is not
-// a heading written as words.
+// a heading written as words. White space after the label belongs to it only
+// before a line marker or the verse end; before verse text it separates that.
 function acrosticWordsEnd(verseObjects: unknown[], start: number): number {
-  const opener = verseObjects[start] as Record<string, unknown>;
+  const at = (i: number) => (verseObjects[i] ?? {}) as Record<string, unknown>;
+  const opener = at(start);
   if (opener["text"] || opener["content"] !== undefined || opener["children"] !== undefined) return 0;
-  let words = 0;
-  let i = start + 1;
-  for (; i < verseObjects.length; i++) {
-    const o = verseObjects[i] as Record<string, unknown> | null;
-    if (isInFlowMarker(o) && !isCharacterWrapper(o)) break;
-    if (typeof o?.["text"] !== "string") return 0;
-    if (o["type"] === "word" && o["tag"] === "w") words++;
-    else if (o["type"] !== "text") return 0;
-  }
-  return words > 0 ? i : 0;
+  const isSpace = (i: number) => at(i)["type"] === "text" && !/\S/.test(String(at(i)["text"] ?? ""));
+  const skip = (i: number): number => (isSpace(i) ? skip(i + 1) : i);
+  const word = (i: number) => (at(i)["type"] === "word" && at(i)["tag"] === "w" ? String(at(i)["text"]) : "");
+  const first = skip(start + 1);
+  if (!ACROSTIC_LETTERS.has(word(first))) return 0;
+  const and = skip(first + 1);
+  const second = skip(and + 1);
+  const end = (word(and) === "and" && ACROSTIC_LETTERS.has(word(second)) ? second : first) + 1;
+  // Text fused to the label ("AYIN.") is no bare label.
+  if (at(end)["type"] === "text" && /^\S/.test(String(at(end)["text"] ?? ""))) return 0;
+  const next = skip(end);
+  return next >= verseObjects.length || (isInFlowMarker(at(next)) && !isCharacterWrapper(at(next))) ? next : end;
 }
 
 // The stored tree of a folded view: each folded heading's own nodes again.
@@ -213,19 +226,21 @@ export function withBodyPlainText<T extends { content?: unknown; plain_text?: st
 }
 
 // Text typed before #1599 (a keystroke draft kept in the browser) still holds
-// the letter where the old editor showed it: at the end of the text, in front
-// of the closing line markers, or alone in a chapter front. Saved as it is, the
-// letter would go in a second time, as verse text. Drop it there; anywhere else
-// it is text the translator placed.
+// the letter where the old editor showed it: in front of the heading's line
+// marker, or at the end. Saved as it is, the letter would go in a second time,
+// as verse text. Dropped only when exactly one such place holds it; otherwise
+// the text is left alone. Only for a draft known to be that old
+// (oldDraftText.ts): in newer text the letter is the translator's own word.
 export function dropTypedHeadingLetter(content: unknown, typed: string): string {
   const folded = foldedContent(content);
   if (!Array.isArray(folded)) return typed;
-  const label = [...folded].reverse().find((n) => Array.isArray((n as { foldedFrom?: unknown } | null)?.foldedFrom)) as { content: string } | undefined;
-  if (!label) return typed;
-  const tail = typed.match(/(?:\s*\\(?:ts\\\*|[a-z]+\d*))*\s*$/)?.[0] ?? "";
-  const body = typed.slice(0, typed.length - tail.length);
-  if (body !== label.content && !body.endsWith(` ${label.content}`)) return typed;
-  return `${body.slice(0, body.length - label.content.length).trimEnd()} ${tail.trimStart()}`.trim();
+  let out = typed;
+  for (const n of folded as { content?: string; foldedFrom?: unknown }[]) {
+    if (!Array.isArray(n?.foldedFrom)) continue;
+    const parts = out.split(new RegExp(`(?<!\\S)${n.content}(?=\\s*(?:\\\\|$))`));
+    if (parts.length === 2) out = `${parts[0].trimEnd()} ${parts[1].trimStart()}`.trim();
+  }
+  return out;
 }
 
 // Section heading tags that are translator-supplied and NOT alignable to

@@ -4444,7 +4444,8 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
     // alignment (#1273). `plain` itself stays raw: the draft lookups below
     // match against it.
     // A draft from before #1599 still holds an acrostic heading's letter.
-    const typedEditable = adoptBaseQuotes(oldEditable, dropTypedHeadingLetter(effectiveBase.content, normalizeEditable(plain)));
+    const typedText = normalizeEditable(plain);
+    const typedEditable = adoptBaseQuotes(oldEditable, drafts.hasOldText(key) ? dropTypedHeadingLetter(effectiveBase.content, typedText) : typedText);
     // No-op guard: a focus/blur (or any save) with no actual text change must
     // not enqueue a PATCH — it would bump the verse version server-side for
     // nothing, adding noisy history and leaving a stale expected_version that a

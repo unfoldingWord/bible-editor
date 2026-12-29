@@ -5136,6 +5136,54 @@ function countAllMilestones(nodes) {
     assert(heading(all.content) === heading(lam345), "replace all: heading in place");
   }
 
+  // Review round 1. The tree as "tag", "word" and "aligned words", null for a non-node.
+  const shape = (c) => c.verseObjects.filter((n) => !n || n.type !== "text" || /\S/.test(n.text)).map((n) => (n ? n.tag === "zaln" ? "z" : n.text?.trim() || n.tag : null)).join(" ");
+  const type = (c, typed) => smartEditVerse(c, extractEditableText(c), typed, { capturedFromDom: true }).content;
+  // The server's bridge (mergeVerseObjects): a space between the two verses.
+  const join = (a, b) => ({ verseObjects: [...a.verseObjects, { type: "text", text: " " }, ...b.verseObjects] });
+  {
+    // "the" of the deleted "the peoples." also reads as the next verse's "The",
+    // whose milestone holds the words on both sides.
+    const row = join(lam345, lam416);
+    const before = extractEditableText(row);
+    const want = (c) => {
+      const vo = c.verseObjects;
+      const i = vo.findIndex((n) => n.tag === "qa");
+      return vo[i + 1].text === "AYIN" && vo[i + 3].tag === "q1" && extractPlainText({ verseObjects: vo.slice(0, i) }).endsWith("in the midst of") && vo.filter((n) => n.tag === "qa").length === 2;
+    };
+    assert(before.includes("the peoples. \\q1 The face"), "bridge delete: setup");
+    const typed = type(row, before.replace("the peoples. ", ""));
+    assert(want(typed), `bridge, last words of the first verse deleted: AYIN stays before its \\q1 (got ${shape(typed)})`);
+    const p = extractPlainText(row);
+    const found = findReplaceVerse(row, p, /the peoples\. /g, p.indexOf("the peoples. "), 13, "").content;
+    assert(want(found), `bridge, the same by find/replace with nothing (got ${shape(found)})`);
+  }
+  {
+    // Everything cleared, saved, typed again.
+    const none = type(lam345, "");
+    assert(!none.verseObjects.includes(undefined) && nodesOf(none) === nodesOf(lam345), `cleared: the heading stays (got ${shape(none)})`);
+    const again = type(none, "Offscouring you make us.");
+    assert(shape(again) === "Offscouring you make us . qa AYIN", `cleared with its \\q1, typed again: the heading follows the words (got ${shape(again)})`);
+    // Only the words cleared.
+    const bare = type(lam345, "\\q1");
+    const back = type(bare, "Offscouring you make us. \\q1");
+    assert(shape(back) === "Offscouring you make us . qa AYIN q1", `words cleared, typed again: heading after them, one \\q1 (got ${shape(back)})`);
+    const other = type(bare, "Offscouring \\q2 you make us. \\q1");
+    assert(shape(other) === "Offscouring q2 you make us . qa AYIN q1", `typed again on two lines (got ${shape(other)})`);
+    // The same row read back from the export.
+    const out = usfm.toUSFM({ headers: [], chapters: { 1: { 1: bare } } }, { forcedNewLines: true });
+    const read = tree(usfm.toJSON(out).chapters["1"]["1"]);
+    assert(shape(type(read, "Offscouring you make us. \\q1")) === "Offscouring you make us . qa AYIN q1", "words cleared, exported and imported, typed again");
+  }
+  {
+    // A chapter front: the heading stays first, with no marker nobody typed.
+    assert(shape(type(front, "Hello \\q1")) === "qa ALEPH Hello q1", `front, a word before its \\q1 (got ${shape(type(front, "Hello \\q1"))})`);
+    const alone = { verseObjects: front.verseObjects.slice(0, 2) };
+    const typed = type(alone, "Hello");
+    assert(shape(typed) === "qa ALEPH Hello", `front with only the heading, a word typed (got ${shape(typed)})`);
+    assert(extractEditableText(typed) === "Hello", `front: the word stays verse text (got ${JSON.stringify(extractEditableText(typed))})`);
+  }
+
   // Two verses bridged into one row: the heading now sits between body words.
   {
     const bridged = { verseObjects: [...lam345.verseObjects, ...lam416.verseObjects] };

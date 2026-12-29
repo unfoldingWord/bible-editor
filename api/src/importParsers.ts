@@ -1444,6 +1444,31 @@ export function nestWordLabels(verseObjects: unknown[]): unknown[] {
   return out ?? verseObjects;
 }
 
+// The labels Door43 uses. Mirror of ACROSTIC_LETTERS in web/src/lib/usfm.ts.
+const ACROSTIC_LETTERS: ReadonlySet<string> = new Set([
+  "ALEPH", "BETH", "GIMEL", "DALETH", "HE", "WAW", "ZAYIN", "HETH", "TETH", "YODH", "KAPH", "LAMEDH", "MEM",
+  "NUN", "SAMEKH", "AYIN", "PE", "TSADE", "TSADHE", "QOPH", "RESH", "SIN", "SHIN", "TAV", "TAW",
+]);
+
+// The index after the label words of the `\qa` at `start`, or 0. Mirror of
+// acrosticWordsEnd in web/src/lib/usfm.ts.
+function acrosticWordsEnd(verseObjects: unknown[], start: number): number {
+  const at = (i: number) => (verseObjects[i] ?? {}) as Record<string, unknown>;
+  const opener = at(start);
+  if (opener["tag"] !== "qa" || opener["text"] || opener["content"] !== undefined || opener["children"] !== undefined) return 0;
+  const isSpace = (i: number) => at(i)["type"] === "text" && !/\S/.test(String(at(i)["text"] ?? ""));
+  const skip = (i: number): number => (isSpace(i) ? skip(i + 1) : i);
+  const word = (i: number) => (at(i)["type"] === "word" && at(i)["tag"] === "w" ? String(at(i)["text"]) : "");
+  const first = skip(start + 1);
+  if (!ACROSTIC_LETTERS.has(word(first))) return 0;
+  const and = skip(first + 1);
+  const second = skip(and + 1);
+  const end = (word(and) === "and" && ACROSTIC_LETTERS.has(word(second)) ? second : first) + 1;
+  if (at(end)["type"] === "text" && /^\S/.test(String(at(end)["text"] ?? ""))) return 0;
+  const next = skip(end);
+  return next >= verseObjects.length || isTsMilestone(at(next)) || (isInFlowMarker(at(next)) && at(next)["tag"] !== "qs") ? next : end;
+}
+
 // The verse without the letter of an acrostic heading written as words
 // (`\qa \w AYIN\w*`, stored as an empty `qa` node followed by its words). The
 // stored tree and the stored plain_text keep the letter, as the import derives
@@ -1454,21 +1479,7 @@ export function dropAcrosticWords(verseObjects: unknown[]): unknown[] {
   const out: unknown[] = [];
   for (let i = 0; i < verseObjects.length; i++) {
     out.push(verseObjects[i]);
-    const opener = verseObjects[i] as Record<string, unknown> | null;
-    if (opener?.["tag"] !== "qa" || opener["text"] || opener["content"] !== undefined || opener["children"] !== undefined) continue;
-    let words = 0;
-    let j = i + 1;
-    for (; j < verseObjects.length; j++) {
-      const o = verseObjects[j] as Record<string, unknown> | null;
-      if (isTsMilestone(o) || (isInFlowMarker(o) && o?.["tag"] !== "qs")) break;
-      const isWord = o?.["type"] === "word" && o["tag"] === "w";
-      if (typeof o?.["text"] !== "string" || (!isWord && o["type"] !== "text")) {
-        words = 0;
-        break;
-      }
-      if (isWord) words++;
-    }
-    if (words > 0) i = j - 1;
+    i = Math.max(i, acrosticWordsEnd(verseObjects, i) - 1);
   }
   return out.length === verseObjects.length ? verseObjects : out;
 }
@@ -1477,7 +1488,13 @@ export function dropAcrosticWords(verseObjects: unknown[]): unknown[] {
 // reader of the verse text should match. Any other row's stored plain_text.
 export function verseBodyText(row: { plain_text: string | null; content_json: string }): string {
   if (!row.content_json.includes('"qa"')) return row.plain_text ?? "";
-  const vos = (JSON.parse(row.content_json) as { verseObjects?: unknown[] }).verseObjects ?? [];
+  let vos: unknown;
+  try {
+    vos = (JSON.parse(row.content_json) as { verseObjects?: unknown } | null)?.verseObjects;
+  } catch {
+    // A corrupt row: the stored text, as before.
+  }
+  if (!Array.isArray(vos)) return row.plain_text ?? "";
   const body = dropAcrosticWords(vos);
   return body === vos ? row.plain_text ?? "" : extractPlainText({ verseObjects: body });
 }

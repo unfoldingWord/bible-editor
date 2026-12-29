@@ -64,6 +64,22 @@ for (const vo of [
   [w("body")],
 ]) assert.equal(foldAcrosticHeadings(vo), vo);
 
+// The label is a letter name (or two with "and"); words after it are verse text.
+{
+  const t = (text) => ({ type: "text", text });
+  const q2 = { type: "quote", tag: "q2" };
+  const label = (vo) => foldAcrosticHeadings(vo).find((n) => n.foldedFrom)?.content;
+  const open = [qa, w("ALEPH"), t(" "), w("How"), t(" "), w("fortunate"), q2, w("rest")];
+  assert.equal(label(open), "ALEPH");
+  assert.equal(extractEditableText(open), "How fortunate\\q2 rest");
+  assert.deepEqual(unfoldAcrosticHeadings(foldAcrosticHeadings(open)), open);
+  assert.equal(label([qa, w("SIN"), t(" "), w("and"), t(" "), w("SHIN"), t("\n"), q2]), "SIN and SHIN");
+  assert.equal(label([qa, w("SIN"), t(" "), w("and"), t(" "), w("he"), q2]), "SIN");
+  assert.equal(label([qa, w("AYIN"), t("\n"), zaln, q2]), "AYIN");
+  assert.equal(extractPlainText([w("peoples"), qa, w("AYIN"), t("\n"), w("The")]), "peoples The");
+  for (const vo of [[qa, w("How"), q2], [qa, w("He"), t(" "), w("ran"), q2], [qa, w("AYIN"), t(". "), w("x")]]) assert.equal(foldAcrosticHeadings(vo), vo);
+}
+
 // Read views: the letter heads the NEXT verse, once.
 {
   const drift = extractTrailingMarkers(ayin);
@@ -154,6 +170,16 @@ for (const vo of [ayin, pe, shin]) {
   const oldShin = extractEditableText(shin).replace(" \\q1", " SIN and SHIN \\q1");
   assert.equal(dropTypedHeadingLetter({ verseObjects: shin }, oldShin), extractEditableText(shin));
   assert.equal(dropTypedHeadingLetter({ verseObjects: front }, "ALEPH \\q1"), "\\q1");
+  // Two verses in one row, both headings; and typing after the last marker.
+  const row = { verseObjects: [...ayin, { type: "text", text: " " }, ...pe] };
+  const rowNow = extractEditableText(row);
+  const rowOld = rowNow.replace("peoples. \\q1", "peoples. AYIN \\q1").replace(" \\ts\\*", " PE \\ts\\*");
+  assert.notEqual(rowOld, rowNow);
+  assert.equal(dropTypedHeadingLetter(row, rowOld), rowNow);
+  assert.equal(dropTypedHeadingLetter(base, `${old} and more`), `${now} and more`);
+  // Not sure which one is the heading's, or no longer where it stood: left alone.
+  for (const unsure of [now.replace("peoples. \\q1", "peoples. AYIN \\q2 AYIN \\q1"), now.replace("\\q1", "AYIN and more")])
+    assert.equal(dropTypedHeadingLetter(base, unsure), unsure);
   // The letter's name inside the verse is the translator's own text.
   const inside = now.replace("the peoples", "AYIN the peoples");
   assert.equal(dropTypedHeadingLetter(base, inside), inside);

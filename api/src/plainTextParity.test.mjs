@@ -311,6 +311,37 @@ check(usfm.toJSON(src).chapters["1"]["2"].verseObjects.some((n) => n.tag === "sp
       check(words.test(out), `${at}: an edited verse exports \\\\qa with ${letter} before its line marker (got ${JSON.stringify(out.slice(out.indexOf("\\qa"), out.indexOf("\\qa") + 90))})`);
     }
   }
+  // The two copies cut exactly the same words, whatever follows the label.
+  const w = (text) => ({ type: "word", tag: "w", text, occurrence: "1", occurrences: "1" });
+  const t = (text) => ({ type: "text", text });
+  const qa = { tag: "qa", type: "quote", nextChar: " " };
+  const q = { tag: "q2", type: "quote" };
+  const zaln = { type: "milestone", tag: "zaln", strong: "H1", content: "א", children: [w("How")] };
+  const cases = [
+    [[qa, w("ALEPH"), t(" "), w("How"), t(" "), w("fortunate"), q, w("rest")], "How fortunate rest"],
+    [[w("a"), t(".\n"), qa, w("AYIN"), t("\n"), t(" "), zaln, t(" "), w("many")], "a. How many"],
+    [[qa, w("SIN"), t(" "), w("and"), t(" "), w("SHIN"), t("\n"), q, w("x")], "x"],
+    [[qa, w("SIN"), t(" "), w("and"), t(" "), w("he"), q], "and he"],
+    [[qa, w("He"), t(" "), w("ran"), q], "He ran"],
+    [[qa, w("AYIN"), t(". "), w("x")], "AYIN. x"],
+    [[qa, w("AYIN"), { tag: "qs", type: "quote", endTag: "qs*", children: [w("Selah")] }], "Selah"],
+    [[qa, w("AYIN"), t("\n"), { tag: "ts\\*" }, q, w("x")], "x"],
+    [[qa, t(" "), w("PE")], ""],
+    [[qa], ""],
+  ];
+  for (const [vos, want] of cases) {
+    const web = webExtract({ verseObjects: vos });
+    const api = verseBodyText({ plain_text: "stored", content_json: JSON.stringify({ verseObjects: vos }) });
+    const same = dropAcrosticWords(vos) === vos;
+    check(web === want, `label words: the web reads ${JSON.stringify(want)} (got ${JSON.stringify(web)})`);
+    check(api === (same ? "stored" : want), `label words: the server reads ${JSON.stringify(want)} (got ${JSON.stringify(api)})`);
+    check(same === (foldAcrosticHeadings(vos) === vos), "label words: both or neither");
+    const rest = (nodes) => JSON.stringify(nodes);
+    check(rest(dropAcrosticWords(vos).filter((n) => n !== qa)) === rest(foldAcrosticHeadings(vos).filter((n) => n !== qa && !n.foldedFrom)), `label words: the same nodes are left (${want})`);
+  }
+  // A row whose tree can't be read gives the stored text, not an error.
+  for (const bad of ['{"verseObjects":[{"tag":"qa"', '{"tag":"qa"}', '"qa"'])
+    check(verseBodyText({ plain_text: "stored", content_json: bad }) === "stored", `corrupt row: ${bad}`);
   check(headings === 4, `four headed rows in the samples (got ${headings})`);
 }
 

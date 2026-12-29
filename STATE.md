@@ -281,6 +281,10 @@ Highlights that bite repeatedly:
   letter and the column has it: every row from the server goes through `withBodyPlainText`, and `verses.patch` derives
   the column itself. A new reader of verse trees or `plain_text` must do the same (server: `verseBodyText`).
   82 of the 220 have `\ts\*` between the body and the heading, so "right after the last body word" is the wrong place.
+  Three traps the first version fell into: the label must be bounded to letter names (`ACROSTIC_LETTERS`, twice), or a
+  bridge with its `\q1` removed hides the next verse's words; a verse whose text was cleared looks like a chapter front,
+  so the heading always keeps a text node before it (as usfm-js reads an empty `\v 45`); and in a bridge a deleted
+  "the" also matches the next verse's "The", so the place needs both a front-first and a back-first word match.
 
 - **A line marker with no text node on either side (`H1[say] \q1 H2[The]`) puts a space in the stripped text that
   the tree does not have (#1286).** `stripMarkerTokens` adds it so the two words don't fuse, so the engine diffs
