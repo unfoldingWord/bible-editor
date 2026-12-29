@@ -4999,6 +4999,37 @@ function countAllMilestones(nodes) {
   assert(base.every((b) => after.includes(b)), "insertion: every original milestone identity survives");
 }
 
+// ─── A \qa acrostic heading written as a word survives a multi-word edit ────
+// Door43 writes LAM and PSA 119 headings as `\qa \w AYIN\w*`: an empty `qa`
+// node, then the letter as an ordinary word. Reassembly (alignmentReassembly.ts)
+// skipped the node as a line marker, and nothing could put it back because `\qa`
+// never enters the editable text. Two edits on 2026-12-28 published LAM 3:45 and
+// 4:16 ULT with the letter as verse text. Real master bytes, the real edits.
+{
+  console.log("\n[\\qa word headings] LAM 3:45 and 4:16 ULT keep the acrostic heading");
+  const raw = readFileSync(resolve(repoRoot, "docs/samples/en_ult_25-LAM-qa.usfm"), "utf8");
+  const verse = (c, v) => ({ verseObjects: usfm.toJSON(raw).chapters[c][v].verseObjects });
+  const render = (content) => usfm.toUSFM({ headers: [], chapters: { 1: { 1: content } } }, { forcedNewLines: true });
+  const aligned = (content) => alignedWords(content).filter((x) => x.strongs.length > 0).length;
+  const check = (name, content, edit, letter, minAligned) => {
+    const before = extractEditableText(content);
+    const typed = edit(before);
+    assert(typed !== before, `${name}: setup, the edit changes the text`);
+    const r = smartEditVerse(content, before, typed);
+    const out = render(r.content);
+    assert((out.match(/\\qa\b/g) ?? []).length === 1, `${name}: exactly one \\qa`);
+    assert(out.includes(`\\qa \\w ${letter}|`), `${name}: \\qa sits right before ${letter}`);
+    assert(extractEditableText(r.content).replace(/\s+/g, "") === typed.replace(/\s+/g, ""), `${name}: the text is what was typed (got ${JSON.stringify(extractEditableText(r.content))})`);
+    assert(aligned(r.content) >= minAligned, `${name}: ${aligned(r.content)} words stay aligned (at least ${minAligned})`);
+  };
+  check("3:45 words moved", verse("3", "45"), (s) => s.replace("Offscouring and refuse you make us", "You make us offscouring and refuse"), "AYIN", 8);
+  check("4:16 clause reworded", verse("4", "16"), (s) => s.replace("and the elders they did not show grace.", "and they did not show grace {to} the elders."), "PE", 30);
+  check("3:45 two far-apart words", verse("3", "45"), (s) => s.replace("Offscouring", "Scum").replace("peoples", "nations"), "AYIN", 10);
+  // The letter itself retyped along with another word: no word to travel with,
+  // so the diff tiers take it and the marker stays before the new spelling.
+  check("3:45 letter retyped too", verse("3", "45"), (s) => s.replace("Offscouring", "Scum").replace("AYIN", "AIN"), "AIN", 11);
+}
+
 if (failed > 0) {
   console.error(`\n${failed} assertion(s) failed.`);
   process.exit(1);
