@@ -10,7 +10,7 @@
 // with no special drift handling.
 
 import type { VerseDto } from "../sync/api.ts";
-import { isInFlowMarker, isCharacterWrapper, isTsMilestone } from "./usfm.ts";
+import { foldAcrosticHeadings, isAcrosticHeading, isInFlowMarker, isCharacterWrapper, isTsMilestone } from "./usfm.ts";
 
 // Non-printing sentinels wrap a verse number in the assembled line text so we
 // can reliably promote just the number to a superscript later (a plain
@@ -99,7 +99,7 @@ function chapterLines(verses: VerseDto[]): Line[] {
       if (/\S/.test(s)) flushLabel();
       cur.text += s;
     };
-    for (const node of vos) {
+    for (const node of foldAcrosticHeadings(vos)) {
       if (!node || typeof node !== "object") continue;
       const o = node as Record<string, unknown>;
       if (isInFlowMarker(o) && !isCharacterWrapper(o)) {
@@ -114,6 +114,8 @@ function chapterLines(verses: VerseDto[]): Line[] {
           flush();
           cur.indent = ind;
         }
+        // An acrostic heading written as words (#1599): a line of its own.
+        if (isAcrosticHeading(o) && typeof o["content"] === "string") cur.text += o["content"];
         // Leading punctuation usfm-js parked on the marker node (real content).
         if (typeof o["text"] === "string") emitContent(o["text"] as string);
         continue;

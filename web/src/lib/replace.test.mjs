@@ -5042,7 +5042,14 @@ function countAllMilestones(nodes) {
   const lam416 = tree(lam["4"]["16"]);
   const psa160 = tree(psa["160"]);
   const front = tree(psa["front"]);
+  const stripMarkers = (t) => t.replace(/\\(?:ts\\\*|[a-z]+\d*)/g, "");
   const words = (c) => alignedWords(c).filter((x) => x.strongs.length > 0).length;
+  const headingNodes = (vo) => {
+    const i = vo.findIndex((n) => n.tag === "qa");
+    let j = i + 1;
+    while (j < vo.length && (vo[j].type === "word" || vo[j].type === "text")) j++;
+    return vo.slice(i, j);
+  };
   // The heading's own nodes, byte for byte, and the tags of the markers around it.
   const heading = (c) => {
     const vo = c.verseObjects;
@@ -5060,10 +5067,16 @@ function countAllMilestones(nodes) {
     const r = smartEditVerse(content, before, typed, { capturedFromDom: true });
     assert(!r.labelRefused, `${name}: not refused`);
     assert(JSON.stringify(content) === snapshot, `${name}: the input tree is not changed`);
-    assert(extractEditableText(r.content) === typed.trim(), `${name}: the text is what was typed (got ${JSON.stringify(extractEditableText(r.content))})`);
+    // The heading has no part in the edit: the verse comes out as it does with
+    // the heading cut out by hand.
+    const cut = (c) => ({ verseObjects: c.verseObjects.filter((n, i, all) => !headingNodes(all).includes(n)) });
+    const bare = smartEditVerse(cut(content), before, typed, { capturedFromDom: true });
+    assert(extractEditableText(r.content) === extractEditableText(bare.content), `${name}: same text as without the heading (got ${JSON.stringify(extractEditableText(r.content))})`);
     if (sameMarkers) assert(heading(r.content) === heading(content), `${name}: heading in place (got ${heading(r.content)})`);
     else assert(nodesOf(r.content) === nodesOf(content), `${name}: heading nodes unchanged (got ${nodesOf(r.content)})`);
     assert(words(r.content) >= words(content) - lost, `${name}: ${words(r.content)} of ${words(content)} words aligned (may lose ${lost})`);
+    const letters = (t) => stripMarkers(t).replace(/\s+/g, "");
+    assert(letters(extractEditableText(r.content)) === letters(typed), `${name}: the words are what was typed (got ${JSON.stringify(extractEditableText(r.content))})`);
     return r;
   };
 
@@ -5080,7 +5093,7 @@ function countAllMilestones(nodes) {
   same("3:45 last word deleted", lam345, (s) => s.replace(" peoples.", "."), 1);
   same("3:45 a word typed at the end of the text", lam345, (s) => s.replace("peoples.", "peoples. Selah"), 0);
   same("3:45 line break removed", lam345, (s) => s.replace("\\q2 ", ""), 0, false);
-  same("3:45 line break added", lam345, (s) => s.replace("the midst", "\\q2 the midst"), 0, false);
+  same("3:45 line break added", lam345, (s) => s.replace("the peoples", "\\q2 the peoples"), 0, false);
   {
     const r = same("3:45 text typed after the last marker", lam345, (s) => `${s} and more`, 0, false);
     const vo = r.content.verseObjects;

@@ -1444,6 +1444,44 @@ export function nestWordLabels(verseObjects: unknown[]): unknown[] {
   return out ?? verseObjects;
 }
 
+// The verse without the letter of an acrostic heading written as words
+// (`\qa \w AYIN\w*`, stored as an empty `qa` node followed by its words). The
+// stored tree and the stored plain_text keep the letter, as the import derives
+// them; the web app leaves it out of the text it shows and edits (#1599).
+// Mirrors foldAcrosticHeadings in web/src/lib/usfm.ts (plainTextParity.test.mjs
+// pins the two together). The same array when there is no such heading.
+export function dropAcrosticWords(verseObjects: unknown[]): unknown[] {
+  const out: unknown[] = [];
+  for (let i = 0; i < verseObjects.length; i++) {
+    out.push(verseObjects[i]);
+    const opener = verseObjects[i] as Record<string, unknown> | null;
+    if (opener?.["tag"] !== "qa" || opener["text"] || opener["content"] !== undefined || opener["children"] !== undefined) continue;
+    let words = 0;
+    let j = i + 1;
+    for (; j < verseObjects.length; j++) {
+      const o = verseObjects[j] as Record<string, unknown> | null;
+      if (isTsMilestone(o) || (isInFlowMarker(o) && o?.["tag"] !== "qs")) break;
+      const isWord = o?.["type"] === "word" && o["tag"] === "w";
+      if (typeof o?.["text"] !== "string" || (!isWord && o["type"] !== "text")) {
+        words = 0;
+        break;
+      }
+      if (isWord) words++;
+    }
+    if (words > 0) i = j - 1;
+  }
+  return out.length === verseObjects.length ? verseObjects : out;
+}
+
+// A stored verse row's text without that letter: `\qa \w SHIN\w*` is no word a
+// reader of the verse text should match. Any other row's stored plain_text.
+export function verseBodyText(row: { plain_text: string | null; content_json: string }): string {
+  if (!row.content_json.includes('"qa"')) return row.plain_text ?? "";
+  const vos = (JSON.parse(row.content_json) as { verseObjects?: unknown[] }).verseObjects ?? [];
+  const body = dropAcrosticWords(vos);
+  return body === vos ? row.plain_text ?? "" : extractPlainText({ verseObjects: body });
+}
+
 // A `\sp` label as nestWordLabels stores it (words as `children`, no text or
 // content of its own). Mirror of isWordLabelNode in web/src/lib/usfm.ts.
 export function isWordLabelNode(node: unknown): boolean {

@@ -273,9 +273,14 @@ Highlights that bite repeatedly:
   `\q1`); any wider ("any non-word neighbour") broke ~20 cases (`“\q1 I`, `name\q1 ,`).
 
 - **Door43 writes `\qa` acrostic headings as an empty node plus a word (`\qa \w AYIN\w*`), not `\qa Aleph`.** All 220
-  in LAM and PSA 119 (2026-12-29). `\qa` never enters the editable text, so `reconcileMarkers` cannot rebuild one
-  a tier drops: reassembly did, and published LAM 3:45 and 4:16 ULT with the letter as verse text (#1598). It now
-  carries the node with its word. The letter still reads as verse text everywhere else (#1599).
+  in LAM and PSA 119 (2026-12-29). The stored tree, the import, the export and the stored `plain_text` (which keeps
+  the letter) stay in that shape: `verseContentConverged(flat, nested)` is false and the nightly compare reads
+  `plain_text`, so nesting it like `\sp` would read as an edit and re-seed or overwrite rows. Instead the web readers
+  look through `foldAcrosticHeadings` (`usfm.ts`), a view that is never saved, and the edit engine takes the nodes out
+  for the edit and puts them back (`withHeadingsAside`, `replace.ts`) (#1599). So the web's `plain_text` lacks the
+  letter and the column has it: every row from the server goes through `withBodyPlainText`, and `verses.patch` derives
+  the column itself. A new reader of verse trees or `plain_text` must do the same (server: `verseBodyText`).
+  82 of the 220 have `\ts\*` between the body and the heading, so "right after the last body word" is the wrong place.
 
 - **A line marker with no text node on either side (`H1[say] \q1 H2[The]`) puts a space in the stripped text that
   the tree does not have (#1286).** `stripMarkerTokens` adds it so the two words don't fuse, so the engine diffs

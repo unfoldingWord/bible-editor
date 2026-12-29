@@ -16,6 +16,7 @@ import {
   type TwArticleLite,
 } from "./twlMatcher";
 import { glOccurrences } from "./twlGlOccurrence";
+import { verseBodyText } from "./importParsers";
 
 export const twlSuggest = new Hono<{ Bindings: Env }>();
 
@@ -65,11 +66,11 @@ twlSuggest.get("/:book/:chapter/:verse", async (c) => {
 
   // ULT plain text for the verse — the matcher scans English.
   const row = await c.env.DB.prepare(
-    `SELECT plain_text FROM verses WHERE book = ? AND chapter = ? AND verse = ? AND bible_version = 'ULT'`,
+    `SELECT plain_text, content_json FROM verses WHERE book = ? AND chapter = ? AND verse = ? AND bible_version = 'ULT'`,
   )
     .bind(book, chapter, verse)
-    .first<{ plain_text: string | null }>();
-  const text = row?.plain_text ?? "";
+    .first<{ plain_text: string | null; content_json: string }>();
+  const text = row ? verseBodyText(row) : "";
   if (!text.trim()) return c.json({ suggestions: [] });
 
   const trie = await getTrie(c.env);

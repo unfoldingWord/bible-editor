@@ -5,6 +5,7 @@
 import type { LexiconEntry } from "../hooks/lexiconStore";
 import type { JobVerseRange } from "../lib/pipelineScope";
 import type { NotLoadedEntry } from "../lib/bookLockLoad";
+import { withBodyPlainText } from "../lib/usfm.ts";
 
 export type RowKind = "tn" | "tq" | "twl";
 
@@ -1955,6 +1956,16 @@ export interface NoteReviewResolveBody {
   draft_rev: number;
 }
 
+// The rows' plain_text without an acrostic heading's letter (#1599).
+function withBodyTexts(payload: ChapterPayload): ChapterPayload {
+  const verses: ChapterPayload["verses"] = {};
+  for (const [bv, rows] of Object.entries(payload.verses ?? {})) {
+    verses[bv] = {};
+    for (const [n, row] of Object.entries(rows)) verses[bv][Number(n)] = withBodyPlainText(row);
+  }
+  return { ...payload, verses };
+}
+
 export const api = {
   getBookSummary: (book: string, signal?: AbortSignal) =>
     request<BookSummary>(`/api/chapters/${encodeURIComponent(book)}`, { signal }),
@@ -1968,7 +1979,7 @@ export const api = {
     request<ChapterPayload>(
       `/api/chapters/${encodeURIComponent(book)}/${chapter}`,
       { signal },
-    ),
+    ).then(withBodyTexts),
 
   // DCS-validation summary for a book (issues that need a human decision).
   // Whole book on book load / focus refresh; one chapter after a save, which
@@ -2242,7 +2253,7 @@ export const api = {
   getVerseHistory: (book: string, chapter: number, verse: number, bibleVersion: string) =>
     request<VerseHistory>(
       `/api/verses/${encodeURIComponent(book)}/${chapter}/${verse}/${encodeURIComponent(bibleVersion)}/history`,
-    ),
+    ).then((h) => ({ ...h, versions: h.versions.map(withBodyPlainText) })),
 
   patchVerse: <T = unknown>(
     book: string,

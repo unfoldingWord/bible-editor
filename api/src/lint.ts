@@ -26,7 +26,7 @@
 
 import type { TnRow, TqRow, TwlRow, VerseRow } from "./types";
 import { parseVerseContentJson } from "./contentJson.ts";
-import { extractPlainText, isInFlowMarker, isTsMilestone } from "./importParsers.ts";
+import { dropAcrosticWords, extractPlainText, isInFlowMarker, isTsMilestone } from "./importParsers.ts";
 import { parseRefOrderKey } from "./tsvFormat.ts";
 import { isMalformedTwLink, malformedTwLinkHint, origWordsQuoteProblem, tnTqQuoteProblem } from "./twLinkShape.ts";
 import { hasOpeningPunctInsideMilestone } from "./openingPunct.ts";
@@ -1811,7 +1811,7 @@ function quoteIssues(verses: VerseRow[]): LintIssue[] {
     }
     const vos = (parsed as { verseObjects?: unknown[] })?.verseObjects;
     if (!Array.isArray(vos)) continue;
-    entries.push({ ref: `${v.chapter}:${v.verse}`, chapter: v.chapter, verse: v.verse, text: extractPlainText(parsed) });
+    entries.push({ ref: `${v.chapter}:${v.verse}`, chapter: v.chapter, verse: v.verse, text: extractPlainText({ verseObjects: dropAcrosticWords(vos) }) });
   }
   entries.sort((a, b) => a.chapter - b.chapter || a.verse - b.verse);
 

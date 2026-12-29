@@ -19,7 +19,7 @@
 // Pure insertions (oldLen === 0) and pure deletions (newSubstring === "")
 // flow through the localized rewrite path too.
 
-import { normalizeEditable, isInFlowMarker, isCharacterWrapper, isAcrosticHeading, isHeaderLabelNode, isWordLabelNode, isSpeakerLabelNode, headerLabelText, rewriteHeaderLabel, liftMarkerText, extractPlainText, extractEditableText, noteHasTrailingSpace } from "./usfm.ts";
+import { foldAcrosticHeadings, normalizeEditable, isInFlowMarker, isCharacterWrapper, isAcrosticHeading, isHeaderLabelNode, isWordLabelNode, isSpeakerLabelNode, headerLabelText, rewriteHeaderLabel, liftMarkerText, extractPlainText, extractEditableText, noteHasTrailingSpace } from "./usfm.ts";
 import { reassembleAlignment } from "./alignmentReassembly.ts";
 import { nfc } from "./hebrew.ts";
 import { hoistOpeningPunctuation, concatVerseText, OPENING_PUNCT_RE } from "./openingPunct.ts";
@@ -1573,11 +1573,89 @@ export function smartReplaceVerse(
   replaceText: string,
   options: { findReplace?: boolean; typed?: boolean } = {},
 ): SmartReplaceResult {
-  return withWordLabelsAsText(
-    content,
+  return withHeadingsAside(content, (shown) => withWordLabelsAsText(
+    shown,
     (c) => smartReplaceVerseInner(c, plainText, regex, matchStartInPlain, matchLenInPlain, replaceText, options),
     { speechStart: options.findReplace === true },
-  );
+  ));
+}
+
+// An acrostic heading written as words (`\qa \w AYIN\w*`, foldAcrosticHeadings
+// in usfm.ts) is in neither the plain nor the editable text, so the engine must
+// not see it: the word tiers would edit or drop the letter, and the marker tiers
+// place the line marker after it in front of it (`\q1 \qa AYIN`), which opens
+// the next verse inside the heading (#1599). For one edit its nodes are taken out
+// of the verse, and then put back untouched. Unlike a `\sp` label
+// (withWordLabelsAsText) this never refuses an edit: a heading's place is always
+// known, because in every verse Door43 has it follows ALL the body words (it
+// heads the next verse), or it opens a chapter front.
+//
+// The place is a gap between the same body words as before (all of them, for the
+// usual heading), in front of a line marker or at the verse end. A verse can have
+// several such places (`\ts\*` then `\q1`): the one that keeps the most line
+// markers on the side they were on wins, and then the one in front of the same
+// marker as before.
+function withHeadingsAside(content: unknown, run: (content: unknown) => SmartReplaceResult): SmartReplaceResult {
+  const vo = (content as { verseObjects?: unknown[] } | null)?.verseObjects;
+  const folded = Array.isArray(vo) ? foldAcrosticHeadings(vo) : vo;
+  if (!Array.isArray(folded) || folded === vo) return run(content);
+  const held: { nodes: unknown[]; at: number }[] = [];
+  const stripped: unknown[] = [];
+  for (const n of folded) {
+    const nodes = (n as { foldedFrom?: unknown[] }).foldedFrom;
+    if (nodes) held.push({ nodes, at: stripped.length });
+    else stripped.push(n);
+  }
+  const shown = { ...(content as Record<string, unknown>), verseObjects: stripped };
+  const result = run(shown);
+  if (result.content === shown) return { ...result, content };
+  let out = (result.content as { verseObjects?: unknown[] } | null)?.verseObjects ?? [];
+  // Last heading first, so an earlier one's place is not shifted by it.
+  for (const h of [...held].reverse()) out = putHeadingBack(out, h.nodes, stripped, h.at);
+  return { ...result, content: { ...(result.content as Record<string, unknown>), verseObjects: renumberTargetOccurrences(out) } };
+}
+
+const markerTags = (nodes: unknown[]): string[] => nodes.filter(isTopLineMarker).map((n) => String((n as { tag?: unknown }).tag));
+
+function putHeadingBack(out: unknown[], nodes: unknown[], stripped: unknown[], at: number): unknown[] {
+  const old = bodyWordLayout(stripped).words;
+  const now = bodyWordLayout(out).words;
+  const before = bodyWordLayout(stripped.slice(0, at)).words.length;
+  // The words the heading may stand between, as a count of words before it.
+  let min = 0;
+  let max = now.length;
+  if (before === 0) max = 0;
+  else if (before === old.length) min = max;
+  else {
+    const map = matchWords(old, now);
+    const lead = map.slice(0, before).filter((i) => i >= 0);
+    const tail = map.slice(before).filter((i) => i >= 0);
+    if (lead.length > 0) min = lead[lead.length - 1] + 1;
+    if (tail.length > 0) max = tail[0];
+  }
+  const oldBefore = markerTags(stripped.slice(0, at));
+  const oldAfter = markerTags(stripped.slice(at));
+  const kept = (a: string[], b: string[]) => matchWords(a, b).filter((i) => i >= 0).length;
+  let place = -1;
+  let best = -1;
+  let gap = -1;
+  for (let i = 0; i <= out.length; i++) {
+    const words = bodyWordLayout(out.slice(0, i)).words.length;
+    if (words < min || words > max) continue;
+    gap = i;
+    if (i < out.length && !isTopLineMarker(out[i])) continue;
+    const after = markerTags(out.slice(i));
+    const score = 2 * (kept(oldBefore, markerTags(out.slice(0, i))) + kept(oldAfter, after)) + (after[0] === oldAfter[0] ? 1 : 0);
+    if (score > best) [best, place] = [score, i];
+  }
+  // Only in a row that holds two verses (a bridge): the line break after the
+  // heading was removed, so the words after it would become heading text. The
+  // break goes back with it.
+  if (place < 0) {
+    const marker = stripped[at];
+    return gap < 0 ? [...out, ...nodes] : [...out.slice(0, gap), ...nodes, marker, ...out.slice(gap)];
+  }
+  return [...out.slice(0, place), ...nodes, ...out.slice(place)];
 }
 
 // A `\sp` label written as words (#1350) is stored with its `\w` words as the
@@ -3597,7 +3675,7 @@ export function smartEditVerse(
   // the old behavior. (#606)
   opts: { capturedFromDom?: boolean } = {},
 ): SmartReplaceResult {
-  return withWordLabelsAsText(content, (c) => smartEditVerseInner(c, oldPlain, newPlain, opts));
+  return withHeadingsAside(content, (shown) => withWordLabelsAsText(shown, (c) => smartEditVerseInner(c, oldPlain, newPlain, opts)));
 }
 
 function smartEditVerseInner(
