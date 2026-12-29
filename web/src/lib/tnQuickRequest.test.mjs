@@ -721,6 +721,24 @@ console.log("\n[Case] single verse unchanged (#968)");
   }
 }
 
+// --- English over the route's 500 characters (#1596) ------------------------
+{
+  console.log("\n[Case] a long selection from several verses is cut at a word's end (#1596)");
+  const long = (g) => Array.from({ length: 60 }, (_, i) => `${g}word${i}`).join(" ");
+  const row = (bv, v, g) => mk(v, null, vo(`\\id ZEC\n\\c 1\n\\v 1 ${Z(1, 1, g)}\n`)["1"], bv, null);
+  const data = { verses: {
+    UHB: uhb,
+    ULT: { 1: row("ULT", 1, long("L")), 2: row("ULT", 2, long("M")) },
+    UST: { 1: row("UST", 1, long("S")), 2: row("UST", 2, long("T")) },
+  } };
+  const r = buildTnQuickRequest({ ...note(1), ref_raw: "1:1-2", quote: `${YHWH} & ${YHWH}` }, data);
+  assert(r.ok && r.request.ref.verses?.length === 2, "both verses sent");
+  for (const [side, full] of [["ult", `${long("L")} ${long("M")}`], ["ust", `${long("S")} ${long("T")}`]]) {
+    const got = r.ok ? r.request[side].selection : "";
+    assert(got.length <= 500 && got.length > 480 && `${full} `.startsWith(`${got} `), `${side}: whole words only (${got.length} characters, …${got.slice(-9)})`);
+  }
+}
+
 // --- Which quote a draft saves (#1595) --------------------------------------
 // The Worker answers in Unicode NFC; the UHB and en_tn keep an older mark
 // order. The words are ZEC 1:15.

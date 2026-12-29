@@ -43,12 +43,13 @@ const env = {
 };
 globalThis.caches = { default: { match: async () => undefined, put: async () => {} } };
 let prompt = null;
+let modelNote = "A note.";
 globalThis.fetch = async (url, init) => {
   if (String(url).startsWith("https://docs.google.com/")) {
     return new Response("ref,type,template\nfigs-parallelism,,These two clauses mean the same thing.");
   }
   prompt = JSON.parse(init.body).messages[1].content;
-  return Response.json({ choices: [{ finish_reason: "stop", message: { content: "A note." } }], usage: {} });
+  return Response.json({ choices: [{ finish_reason: "stop", message: { content: modelNote } }], usage: {} });
 };
 const app = new Hono();
 app.use("*", async (c, next) => {
@@ -101,6 +102,36 @@ const withRef = (ref, over = {}) => ({ ...mrk, ...over, ref: { ...mrk.ref, ...re
   const quote = "ὑμῶν διάκονος καὶ γὰρ";
   const r = await draft(withRef({ verses: [43, 45] }, { hebrewGuess: quote }));
   eq([r.body.quote, r.body.warnings], [nfc(quote), []], "a note on verses with a gap is checked against those verses only");
+}
+{
+  // Separate verses are named as they are, not as a range (#1596). The text sent
+  // runs straight through from the first to the last, and its label says so.
+  await draft(withRef({ verses: [43, 45] }, { hebrewGuess: "ὑμῶν διάκονος καὶ γὰρ" }));
+  eq(prompt.split("\n")[0], "Reference: MRK 10:43,45 (Mark)", "separate verses in the reference");
+  eq(
+    prompt.split("\n").filter((l) => l.startsWith("ULT v.")),
+    ["ULT v. 42: ULT before", "ULT v. 43-45 [TARGET VERSES 43,45]: ULT text", "ULT v. 46: ULT after"],
+    "separate verses in the context",
+  );
+  await draft(withRef({ verses: [43, 44, 46] }));
+  eq(prompt.split("\n")[0], "Reference: MRK 10:43-44,46 (Mark)", "a range and a separate verse");
+}
+{
+  // The selection is the verse's words without its punctuation (#1596).
+  const verse = "Instead, whoever desires {it} will be your servant, and whoever desires to be first—among you—will be the king’s slave.";
+  const fit = async (selection, at, over = {}) => {
+    modelNote = `A note. Alternate translation: [${at}]`;
+    const r = await draft({ ...withRef(over), ult: { ...side("ULT"), selection, verse } });
+    modelNote = "A note.";
+    return r.body.warnings.map((w) => w.split(":")[0] + (w.includes("not found") ? " not found" : ""));
+  };
+  const selection = "will be your servant and whoever desires to be first among you will be the king’s slave";
+  eq(await fit(selection, "must serve you"), [], "skipped punctuation is not a misfit");
+  eq(await fit("Instead whoever desires it", "anyone"), ["at_fit_capitalization"], "the phrase found is still checked");
+  eq(await fit("will be your master and whoever", "x"), ["at_fit not found"], "another word: warned");
+  eq(await fit("whoever desires and will be your servant", "x"), ["at_fit not found"], "another order: warned");
+  eq(await fit("you servant", "x"), ["at_fit not found"], "part of a word: warned");
+  eq(await fit(selection, "must serve you", { verses: undefined }), ["hebrew_word_not_in_verse", "hebrew_word_not_in_verse", "hebrew_word_not_in_verse", "hebrew_word_not_in_verse", "hebrew_word_not_in_verse", "at_fit not found"], "a one-verse request keeps the bot's check");
 }
 {
   // A tab opened before this change sends no list: the first verse alone.
