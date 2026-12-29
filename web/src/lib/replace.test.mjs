@@ -5111,6 +5111,14 @@ function countAllMilestones(nodes) {
   same("4:16 followed by \\ts\\* then \\q1, two places", lam416, (s) => s.replace("divided", "scattered").replace("grace.", "mercy."), 2);
   same("PSA 119:160 (SIN and SHIN) word inserted", psa160, (s) => s.replace("will endure", "will surely endure"), 0);
   same("PSA 119:160 last word replaced", psa160, (s) => s.replace("forever.", "always."), 1);
+  {
+    // The heading's own "and" is numbered with the verse's (2 of 2). With the
+    // body's "and" gone it is 1 of 1, and nothing else about it changes.
+    const before = extractEditableText(psa160);
+    const r = smartEditVerse(psa160, before, before.replace("right and will", "right; it will"), { capturedFromDom: true });
+    assert(nodesOf(psa160).includes('"text":"and","tag":"w","type":"word","occurrence":"2","occurrences":"2"'), "PSA 119:160: setup, the heading's 'and' is 2 of 2");
+    assert(nodesOf(r.content) === nodesOf(psa160).replace('"occurrence":"2","occurrences":"2"', '"occurrence":"1","occurrences":"1"'), `PSA 119:160 body 'and' removed: the heading's is renumbered, no more (got ${nodesOf(r.content)})`);
+  }
   same("PSA 119:160 two places", psa160, (s) => s.replace("Everything", "All").replace("forever", "always"), 2);
   {
     const r = same("PSA 119 front: the line marker changed", front, () => "\\q2", 0, false);
