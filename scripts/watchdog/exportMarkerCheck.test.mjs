@@ -4,10 +4,9 @@
 //   node --experimental-strip-types --no-warnings scripts/watchdog/exportMarkerCheck.test.mjs
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
-import { checkExportMarkers, compareMarkers, exportItemsSql, exportMarkerLines } from "./exportMarkerCheck.mjs";
+import { checkExportMarkers, compareMarkers, exportMarkerLines } from "./exportMarkerCheck.mjs";
 
 // Door43's en_ult 25-LAM.usfm before and after our PR #7192 (2026-12-29), cut
 // to 3:45-46 and 4:16-17.
@@ -98,171 +97,145 @@ test("a file with no verses, or one that stops early, is refused rather than com
 });
 
 const sha = (c) => c.repeat(40);
-const T = Date.parse("2026-12-29T05:45:00Z");
-const row = (over = {}, book = "LAM", resource = "ult") => ({
-  run_id: "nightly-2026-12-29", tonight: 1, occurred_at: T,
-  book, resource, status: "success", details_json: JSON.stringify({ dcsChanged: true, prNumber: 7192, ...over }),
+const commit = (id, subject, parents, created = "2026-12-29T05:46:55Z") => ({
+  sha: sha(id), created, commit: { message: subject }, parents: parents.map((p) => ({ sha: sha(p) })),
 });
-// The same row as another run recorded it, `hours` before the nightly's.
-const from = (run_id, hours, r) => ({ ...r, run_id, tonight: 0, occurred_at: T - hours * 3_600_000 });
-const commit = (id, subject, parents) => ({ sha: sha(id), commit: { message: subject }, parents: parents.map((p) => ({ sha: sha(p) })) });
 const MERGE = commit("a", "bible-editor: LAM ult → master (#7192)\n\nCo-authored-by: x", ["b"]);
-// `files`: sha letter -> text. A sha it lacks throws, so a wrong "before" fails.
-const door43 = (commits, files = { a: AFTER, b: BEFORE }) => ({
-  commits: () => commits,
+const OLD = commit("0", "Older human edit", ["1"], "2026-12-20T00:00:00Z");
+// `pages`: en_ult's master, newest first, one array per page; en_ust has only an
+// old commit. `files`: sha letter -> text. A sha it lacks throws, so a wrong
+// "before" fails.
+const door43 = (pages, files = { a: AFTER, b: BEFORE }) => ({
+  commits: (repo, page) => (repo === "en_ult" ? pages[page - 1] : page === 1 ? [OLD] : null) ?? [],
   fileAt: (_repo, _path, s) => {
     if (files[s[0]] == null) throw new Error(`Door43 has no ${s}`);
     return { text: files[s[0]], blobSha: `blob of ${files[s[0]]}` };
   },
 });
+const check = (io, opts) => checkExportMarkers("2026-12-29", io, opts);
 const text = (r) => exportMarkerLines(r).join("\n");
 
-test("the merge is compared with its first parent, not with the next commit in the file's history", () => {
+test("the merge is compared with its first parent, not with the next commit in the list", () => {
   // The next listed commit is a side-branch commit that never was master.
-  const r = checkExportMarkers([row()], door43([commit("d", "Later human edit", ["a"]), MERGE, commit("c", "Side branch", ["e"])]));
-  assert.equal(r[0].status, "checked");
-  assert.deepEqual([r[0].mergeSha, r[0].beforeSha], [sha("a"), sha("b")]);
+  const r = check(door43([[commit("d", "Later human edit", ["a"]), MERGE, commit("c", "Side branch", ["e"]), OLD]]));
+  assert.equal(r.length, 1);
+  assert.deepEqual([r[0].status, r[0].prNumber, r[0].mergeSha, r[0].beforeSha], ["checked", 7192, sha("a"), sha("b")]);
   assert.deepEqual(r[0].lost.map((d) => d.ref), ["3:45", "4:16"]);
   assert.match(text(r), /CHECK THIS/);
   assert.match(text(r), /LAM ULT \(PR #7192\): 3:45 \\qa 1->0; 4:16 \\qa 1->0/);
 });
 
+test("our export merges are recognised by subject, whichever run sent them and however they were merged", () => {
+  for (const [subject, parents] of [
+    ["bible-editor: LAM ult → master (review requested) (#7192)", ["b"]], // a lock push staged for review
+    ["Merge pull request 'bible-editor: LAM ult → master' (#7192) from LAM-be-x into master", ["b", "c"]],
+  ]) {
+    const r = check(door43([[commit("a", subject, parents), OLD]]));
+    assert.deepEqual(r.map((x) => [x.book, x.resource, x.prNumber, x.lost?.length]), [["LAM", "ult", 7192, 2]], subject);
+  }
+  for (const subject of [
+    'Revert "bible-editor: LAM ult → master (#7192)"',
+    "bible-editor export: LAM ult → LAM-be-x (export-1)",
+    "Merge auto-x-LAM into master by x (#7193)",
+  ]) {
+    assert.deepEqual(check(door43([[commit("a", subject, ["b"]), OLD]])), [], subject);
+  }
+});
+
+test("every merge falls in exactly one watchdog day, the day it landed", () => {
+  const times = [
+    "2026-12-28T06:59:59Z",
+    "2026-12-28T07:00:00Z",
+    "2026-12-28T19:37:46Z", // a daytime export
+    "2026-12-29T01:46:55-05:00", // 06:46:55 UTC
+    "2026-12-29T07:00:00Z",
+  ];
+  const list = times.map((t, i) => commit("abcde"[i], `bible-editor: LAM ult → master (#${i + 1})`, ["0"], t)).reverse();
+  const io = door43([[...list, OLD]], { 0: BEFORE, a: AFTER, b: AFTER, c: AFTER, d: AFTER, e: AFTER });
+  const days = ["2026-12-28", "2026-12-29", "2026-12-30"].map((d) => checkExportMarkers(d, io).map((r) => r.prNumber));
+  assert.deepEqual(days, [[1], [4, 3, 2], [5]]); // the newest first
+  assert.throws(() => checkExportMarkers("2026-13-45", io), /not a date/);
+});
+
+test("the walk goes on until a whole page is older than the window, and lists a merge once", () => {
+  const asked = [];
+  const walk = (pages) => {
+    const io = door43(pages);
+    asked.length = 0;
+    return check({ ...io, commits: (repo, page) => (repo === "en_ult" && asked.push(page), io.commits(repo, page)) });
+  };
+  // An old side-branch commit first; the merge again after a commit landed between two reads.
+  assert.deepEqual(walk([[OLD, MERGE], [MERGE, OLD], [OLD], [MERGE]]).map((r) => r.prNumber), [7192]);
+  assert.deepEqual(asked, [1, 2, 3]);
+  // A history that ends inside the window is a complete one.
+  assert.deepEqual(walk([[MERGE]]).map((r) => r.status), ["checked"]);
+});
+
+test("a walk that does not reach the start of the window is not checked, and keeps what it found", () => {
+  const io = door43([]);
+  const endless = { ...io, commits: (repo, page) => (repo === "en_ult" ? [MERGE] : io.commits(repo, page)) };
+  const r = check(endless);
+  assert.deepEqual(r.map((x) => x.status), ["checked", "not_checked"]);
+  assert.match(text(r), /\*\*1 NOT CHECKED\*\*, so not a clean result/);
+  assert.match(text(r), /NOT CHECKED: other exports in en_ult: 40 pages of commits did not reach 2026-12-28T07:00/);
+  assert.match(text(r), /3:45/);
+});
+
+test("a failed walk of one repo does not hide the other", () => {
+  const io = door43([[MERGE, OLD]]);
+  for (const [commits, reason] of [
+    [() => { throw new Error("HTTP 502"); }, /HTTP 502/],
+    [() => [], /no commits/],
+    [() => [{ ...OLD, created: undefined }], /no readable date/],
+  ]) {
+    const r = check({ ...io, commits: (repo, page) => (repo === "en_ust" ? commits() : io.commits(repo, page)) });
+    assert.deepEqual(r.map((x) => x.status), ["checked", "not_checked"]);
+    assert.match(text(r), /NOT CHECKED: other exports in en_ust: /);
+    assert.match(text(r), reason);
+    assert.match(text(r), /3:45/);
+  }
+});
+
 test("anything that stops the comparison reads as not checked, never as clean", () => {
   const cases = [
-    [row({ prNumber: null, prReason: "error" }), door43([MERGE]), /no pull request number/],
-    [row({ prNumber: null, dcsChanged: false }), door43([MERGE]), /no pull request number/],
-    [{ ...row({ prNumber: null, dcsSkippedReason: "error:Worker exceeded memory limit." }), status: "failure" }, door43([MERGE]),
-      /export failed: error:Worker exceeded memory limit/],
-    [row(), door43([MERGE], { a: AFTER, b: BEFORE + "\\v 18-999 x" }), /4:18-999/],
-    [{ ...row(), details_json: null }, door43([MERGE]), /no pull request number/],
-    [{ ...row(), details_json: "{" }, door43([MERGE]), /JSON/],
-    [row(), door43([commit("c", "bible-editor: LAM ult → master (#719)", ["b"])]), /PR #7192 not found/],
-    [row(), door43([commit("c", 'Revert "bible-editor: LAM ult → master (#7192)"', ["b"])]), /PR #7192 not found/],
-    [row(), door43([{ ...MERGE, parents: [] }]), /no parent/],
-    [row(), door43([MERGE], { a: AFTER }), /Door43 has no b/],
-    [row(), door43([MERGE], { a: AFTER, b: AFTER }), /same file/],
-    [row(), { ...door43([]), commits: () => { throw new Error("HTTP 502"); } }, /HTTP 502/],
+    [door43([[MERGE, OLD]], { a: AFTER, b: BEFORE + "\\v 18-999 x" }), /4:18-999/],
+    [door43([[{ ...MERGE, parents: [] }, OLD]]), /no parent/],
+    [door43([[MERGE, OLD]], { a: AFTER }), /Door43 has no b/],
+    [door43([[MERGE, OLD]], { a: AFTER, b: AFTER }), /same file/],
+    [door43([[commit("a", "bible-editor: XXX ult → master (#7192)", ["b"]), OLD]]), /no Door43 file/],
   ];
-  for (const [r, io, reason] of cases) {
-    const out = checkExportMarkers([r], io);
-    assert.equal(out[0].status, "not_checked", String(reason));
+  for (const [io, reason] of cases) {
+    const out = check(io);
+    assert.deepEqual(out.map((r) => r.status), ["not_checked"], String(reason));
     assert.match(out[0].reason, reason);
     assert.match(text(out), /\*\*1 NOT CHECKED\*\*, so not a clean result/);
     assert.match(text(out), reason);
   }
 });
 
-test("one failing export does not hide the others", () => {
-  const r = checkExportMarkers([row({ prNumber: null }, "JER"), row()], door43([MERGE]));
-  assert.deepEqual(r.map((x) => x.status), ["not_checked", "checked"]);
-  assert.match(text(r), /3:45/);
-  assert.match(text(r), /JER ULT.*no pull request number/);
-});
+const SECOND = commit("c", "bible-editor: LAM ult → master (#7200)", ["a"], "2026-12-29T06:10:00Z");
 
-test("an export whose branch already held the bytes is still compared when its PR merged", () => {
-  // dcsChanged false: last night's open PR already carried this file, and it can merge tonight.
-  const r = checkExportMarkers([row({ dcsChanged: false })], door43([MERGE]));
-  assert.deepEqual([r[0].status, r[0].lost.map((d) => d.ref)], ["checked", ["3:45", "4:16"]]);
-});
-
-// Runs the real statement on an in-memory ledger.
-function selected(day, rows) {
-  const db = new DatabaseSync(":memory:");
-  db.exec("CREATE TABLE sync_run_log (run_id, event_type, status, book, resource, details_json, occurred_at INTEGER)");
-  const put = db.prepare("INSERT INTO sync_run_log VALUES (?, ?, ?, ?, ?, '{}', ?)");
-  for (const [run, at, { type = "item_terminal", status = "success", book = "EZK", resource = "ult" } = {}] of rows) {
-    put.run(run, type, status, book, resource, Date.parse(at));
-  }
-  return db.prepare(exportItemsSql(day)).all();
-}
-
-test("daytime exports, lock pushes and yesterday's re-send are read with the nightly, which comes first", () => {
-  const rows = selected("2026-12-08", [
-    ["manual-2026-12-07T19-35-08-260Z", "2026-12-07T19:35:41Z"],
-    ["resend-2026-12-07", "2026-12-07T10:04:00Z", { book: "AMO" }],
-    ["lock-push-AMO-ust-x", "2026-12-07T21:41:00Z", { book: "AMO", resource: "ust" }],
-    ["nightly-2026-12-08", "2026-12-08T05:44:00Z", { book: "ZEC" }],
-    ["nightly-2026-12-08", "2026-12-08T05:45:00Z", { book: "ISA", status: "skip" }],
-    ["nightly-2026-12-08", "2026-12-08T05:46:00Z", { resource: "tn" }],
-    ["nightly-2026-12-08", "2026-12-08T05:47:00Z", { type: "run_completed" }],
-  ]);
-  assert.deepEqual(rows.map((r) => [r.run_id, r.tonight]), [
-    ["nightly-2026-12-08", 1],
-    ["resend-2026-12-07", 0],
-    ["manual-2026-12-07T19-35-08-260Z", 0],
-    ["lock-push-AMO-ust-x", 0],
-  ]);
-});
-
-test("every export falls in exactly one watchdog day", () => {
-  const rows = [
-    ["nightly-2026-12-07", "2026-12-07T06:59:59.999Z"],
-    ["nightly-2026-12-07", "2026-12-07T07:00:00.000Z"], // a nightly that ran long: the next day's check has it
-    ["resend-2026-12-07", "2026-12-07T10:04:00Z"],
-    ["manual-a", "2026-12-08T00:00:00Z"],
-    ["manual-b", "2026-12-08T06:59:59.999Z"],
-    ["manual-c", "2026-12-08T07:00:00.000Z"],
-  ];
-  const days = ["2026-12-07", "2026-12-08", "2026-12-09"].map((d) => selected(d, rows).map((r) => r.occurred_at));
-  assert.deepEqual(days.map((d) => d.length), [1, 4, 1]);
-  assert.deepEqual(days.flat().sort(), rows.map(([, at]) => Date.parse(at)).sort());
-});
-
-test("a daytime export and yesterday's re-send are compared, and named by their run", () => {
-  const manual = commit("c", "bible-editor: LAM ult → master (#7200)", ["a"]);
-  const io = door43([manual, MERGE], { a: AFTER, b: BEFORE, c: AFTER.replace("\\qa", "") });
-  const r = checkExportMarkers([from("resend-2026-12-28", 19, row()), from("manual-2026-12-28T19-35-08-260Z", 10, row({ prNumber: 7200 }))], io);
-  assert.deepEqual(r.map((x) => [x.prNumber, x.lost.length]), [[7192, 2], [7200, 1]]);
-  assert.match(text(r), /LAM ULT \(PR #7192, resend-2026-12-28\): 3:45/);
-  assert.match(text(r), /LAM ULT \(PR #7200, manual-2026-12-28T19-35-08-260Z\): /);
-  assert.doesNotMatch(text(r), /none removed/);
-  // A clean one is still listed; the nightly's own exports are not.
-  const clean = checkExportMarkers([row(), from("manual-x", 10, row({ prNumber: 7200 }))], door43([manual, MERGE], { a: AFTER, b: AFTER + " ", c: AFTER + "\n" }));
-  assert.match(text(clean), /2 export\(s\) checked, none\n  - Also checked, sent outside the nightly run, none removed: LAM ULT \(PR #7200, manual-x\)$/);
-});
-
-test("a PR pushed by day and again by the nightly is counted once, a failure does not hide it", () => {
-  const failed = { ...row({ prNumber: null, dcsSkippedReason: "error:x" }), status: "failure" };
-  const r = checkExportMarkers([failed, row({ dcsChanged: false }), from("manual-x", 10, row())], door43([MERGE]));
-  assert.deepEqual(r.map((x) => [x.status, x.run]), [["not_checked", null], ["checked", null]]);
-  const other = checkExportMarkers([failed, from("manual-x", 10, row())], door43([MERGE]));
-  assert.deepEqual(other.map((x) => [x.status, x.run]), [["not_checked", null], ["checked", "manual-x"]]);
-});
-
-test("an unmerged PR is quiet only when a later export of the same file was checked", () => {
-  const old = (hours) => from("manual-x", hours, row({ prNumber: 7069, branch: "LAM-be-x" }));
-  const r = checkExportMarkers([row(), old(10)], door43([MERGE], { a: BEFORE, b: AFTER }));
-  assert.deepEqual(r.map((x) => x.status), ["checked", "replaced"]);
-  assert.match(text(r), /1 export\(s\) checked, none\n  - Not merged, replaced by a later export: LAM ULT \(PR #7069, manual-x\) by PR #7192$/);
-  assert.doesNotMatch(text(r), /NOT CHECKED/);
-  // Later than the checked one, another file, the later one not checked either, or staged for review: still loud.
-  for (const [rows, io] of [
-    [[row(), old(-1)], door43([MERGE])],
-    [[row(), { ...old(10), resource: "ust" }], door43([MERGE])],
-    [[row(), old(10)], door43([MERGE], { a: AFTER })],
-    [[row(), from("manual-x", 10, row({ prNumber: 7069, branch: "restore-LAM" }))], door43([MERGE])],
-  ]) {
-    const out = checkExportMarkers(rows, io);
-    assert.equal(out[1].status, "not_checked");
-    assert.match(text(out), /NOT CHECKED: LAM U[LS]T \(PR #7069, manual-x\): the merge of PR #7069 not found/);
-  }
+test("two exports of one file are each compared, and one failing does not hide the other", () => {
+  const io = (c) => door43([[SECOND, MERGE, OLD]], { a: AFTER, b: BEFORE, c });
+  assert.deepEqual(check(io(AFTER.replace("\\qa", ""))).map((x) => [x.prNumber, x.lost.length]), [[7200, 1], [7192, 2]]);
+  assert.deepEqual(check(io(undefined)).map((x) => [x.prNumber, x.status]), [[7200, "not_checked"], [7192, "checked"]]);
 });
 
 test("exports left when the time is up are not checked", () => {
   let t = 0;
-  const io = door43([MERGE]);
-  const slow = { ...io, commits: () => ((t += 60_000), io.commits()) };
-  const r = checkExportMarkers([row(), row({ prNumber: 1 }, "JER")], slow, { budgetMs: 50_000, now: () => t });
+  const io = door43([[SECOND, MERGE, OLD]], { a: AFTER, b: BEFORE, c: AFTER + "\n" });
+  const slow = { ...io, fileAt: (...a) => ((t += 30_000), io.fileAt(...a)) };
+  const r = check(slow, { budgetMs: 50_000, now: () => t });
   assert.deepEqual(r.map((x) => x.status), ["checked", "not_checked"]);
-  assert.match(text(r), /NOT CHECKED: JER ULT \(PR #1\): time limit of 50s used up/);
+  assert.match(text(r), /NOT CHECKED: LAM ULT \(PR #7192\): time limit of 50s used up/);
 });
 
-test("headline: clean, moved, no exports, failed check", () => {
-  const clean = checkExportMarkers([row()], door43([MERGE], { a: BEFORE, b: AFTER }));
+test("headline: clean, moved, none merged, failed check", () => {
+  const clean = check(door43([[MERGE, OLD]], { a: BEFORE, b: AFTER }));
   assert.match(text(clean), /1 export\(s\) checked, none$/);
   const one = "\\c 1\n\\v 1 a\n\\s T\n\\v 2 b\n";
-  const movedOnly = checkExportMarkers([row()], door43([MERGE], { a: "\\c 1\n\\v 1 a\n\\v 2 b\n\\s T\n", b: one }));
+  const movedOnly = check(door43([[MERGE, OLD]], { a: "\\c 1\n\\v 1 a\n\\v 2 b\n\\s T\n", b: one }));
   assert.match(text(movedOnly), /1 export\(s\) checked, 0 lost, 1 moved to a neighbouring verse\n  - Moved, not lost: LAM ULT/);
-  assert.match(text([]), /no ULT\/UST exports recorded/);
+  assert.match(text(check(door43([[OLD]]))), /merged to Door43 in the 24 hours to 07:00 UTC: none merged$/);
   assert.match(text(null), /unknown \(check failed\)/);
 });
