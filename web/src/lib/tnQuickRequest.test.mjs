@@ -10,8 +10,10 @@ import usfm from "usfm-js";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildTnQuickRequest } from "./tnQuickRequest.ts";
+import * as tnQuickRequest from "./tnQuickRequest.ts";
 import { nfc } from "./hebrew.ts";
+
+const { buildTnQuickRequest, quoteToSave = () => "(no quoteToSave)" } = tnQuickRequest;
 
 let failed = 0;
 function assert(cond, msg) {
@@ -717,6 +719,65 @@ console.log("\n[Case] single verse unchanged (#968)");
       assert(r.ok && !("keepQuote" in r), `${want.length} characters: the returned quote is saved`);
     }
   }
+}
+
+// --- English over the route's 500 characters (#1596) ------------------------
+{
+  console.log("\n[Case] a long selection from several verses is cut at a word's end (#1596)");
+  const long = (g) => Array.from({ length: 60 }, (_, i) => `${g}word${i}`).join(" ");
+  const row = (bv, v, g) => mk(v, null, vo(`\\id ZEC\n\\c 1\n\\v 1 ${Z(1, 1, g)}\n`)["1"], bv, null);
+  const data = { verses: {
+    UHB: uhb,
+    ULT: { 1: row("ULT", 1, long("L")), 2: row("ULT", 2, long("M")) },
+    UST: { 1: row("UST", 1, long("S")), 2: row("UST", 2, long("T")) },
+  } };
+  const r = buildTnQuickRequest({ ...note(1), ref_raw: "1:1-2", quote: `${YHWH} & ${YHWH}` }, data);
+  assert(r.ok && r.request.ref.verses?.length === 2, "both verses sent");
+  for (const [side, full] of [["ult", `${long("L")} ${long("M")}`], ["ust", `${long("S")} ${long("T")}`]]) {
+    const got = r.ok ? r.request[side].selection : "";
+    assert(got.length <= 500 && got.length > 480 && `${full} `.startsWith(`${got} `), `${side}: whole words only (${got.length} characters, …${got.slice(-9)})`);
+  }
+}
+
+// --- Which quote a draft saves (#1595) --------------------------------------
+// The Worker answers in Unicode NFC; the UHB and en_tn keep an older mark
+// order. The words are ZEC 1:15.
+{
+  console.log("\n[Case] the note's own quote is saved when nothing in it was fixed (#1595)");
+  const eq = (got, want, label) => assert(got === want, got === want ? label : `${label} (got ${JSON.stringify(got)})`);
+  // The UHB puts the dagesh (U+05BC) before the vowel; NFC puts it after.
+  const zec = ["אֲנִ֣י", "קֹצֵ֔ף", "עַל", "הַ⁠גּוֹיִ֖ם", "הַ⁠שַּֽׁאֲנַנִּ֑ים"]
+    .map((w) => nfc(w).replace(/([\u05B0-\u05BB])(\u05BC)/g, "$2$1"));
+  const row = (bv, body) => mk(1, null, vo(`\\id ZEC\n\\c 1\n\\v 1 ${body}\n`)["1"], bv, null);
+  const target = (bv) => row(bv, zec.map((w, i) =>
+    `\\zaln-s |x-strong="H${i + 1}" x-lemma="${w}" x-morph="He,Np" x-occurrence="1" x-occurrences="1" x-content="${w}"\\*\\w e${i}|x-occurrence="1" x-occurrences="1"\\w*\\zaln-e\\*`).join(" "));
+  const data = { verses: {
+    UHB: { 1: row("UHB", zec.map((w, i) => `\\w ${w}|lemma="${w}" strong="H${i + 1}" x-morph="He,Np"\\w*`).join(" ")) },
+    ULT: { 1: target("ULT") },
+    UST: { 1: target("UST") },
+  } };
+  const build = (quote) => buildTnQuickRequest({ ...note(1), quote }, data);
+  const own = `${zec[3]} ${zec[4]}`;
+  assert(own !== nfc(own), "the fixture is not in NFC order");
+
+  eq(quoteToSave(own, build(own), nfc(own)), own, "UHB-order quote: its own bytes");
+  eq(quoteToSave(nfc(own), build(nfc(own)), nfc(own)), nfc(own), "a quote already in NFC stays in NFC");
+  const maqaf = `${zec[2]}\u05BE${zec[3]}`;
+  eq(quoteToSave(maqaf, build(maqaf), nfc(maqaf)), maqaf, "maqaf-joined quote: its own bytes");
+  const spaced = ` ${zec[0]} &  ${zec[4]} `;
+  eq(quoteToSave(spaced, build(spaced), nfc(`${zec[0]} & ${zec[4]}`)), spaced, "stray spaces are not a reason to rewrite it");
+
+  const unmarked = `${zec[0]} ${zec[3]}`;
+  const fixed = nfc(`${zec[0]} & ${zec[3]}`);
+  eq(quoteToSave(unmarked, build(unmarked), fixed), fixed, "a gap the Worker added is saved");
+  const dots = `${zec[0]} … ${zec[3]}`;
+  eq(nfc(quoteToSave(dots, build(dots), fixed)), fixed, "an old gap marker still becomes ' & '");
+
+  eq(quoteToSave("e3 e4", build("e3 e4"), nfc(own)), own, "typed English: the source verse's own bytes");
+  const long = Array(40).fill(own).join(" ");
+  const cut = build(long);
+  assert(cut.ok && !!cut.keepQuote, "a long quote is cut to send");
+  eq(quoteToSave(long, cut, nfc(cut.request.hebrewGuess)), long, "a long quote: whole, in its own bytes");
 }
 
 if (failed) {

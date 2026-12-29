@@ -39,6 +39,15 @@ check("decomposed Greek is only recomposed", "σὺ ἐν ἀληθείᾳ πε�
 
 unchanged("a verse-end mark (׃) still matches its word", "דְּבָרִ֖ים נִחֻמִֽים׃", ZEC_1_13);
 
+// ── A trailing maqaf (the Hebrew hyphen) stays (#1595) ──────────────────────
+const ISA_10_12 = words("אֶפְקֹ֗ד עַל פְּרִי גֹ֨דֶל֙ לְבַ֣ב מֶֽלֶךְ אַשּׁ֔וּר");
+const ISA_22_11 = words("וְ⁠לֹ֤א הִבַּטְתֶּם֙ אֶל עֹשֶׂ֔י⁠הָ וְ⁠יֹצְרָ֥⁠הּ מֵֽ⁠רָח֖וֹק לֹ֥א רְאִיתֶֽם");
+unchanged("ISA 10:12 maqaf ends the quote", "פְּרִי־", ISA_10_12);
+unchanged("ISA 22:11 maqaf before a space", "הִבַּטְתֶּם֙ אֶל־ עֹשֶׂ֔י⁠הָ", ISA_22_11);
+unchanged("maqaf before a real gap", "עַל־ & גֹ֨דֶל֙", ISA_10_12);
+unchanged("maqaf starts a part", "עַל & ־גֹ֨דֶל֙", ISA_10_12);
+check("maqaf stays when a gap is added", "עַל־ גֹ֨דֶל֙", ISA_10_12, "עַל־ & גֹ֨דֶל֙");
+
 // ── Greek punctuation: ignored to match, kept in the quote ──────────────────
 unchanged("3JN 1:11 comma inside", "μὴ μιμοῦ τὸ κακὸν, ἀλλὰ τὸ ἀγαθόν", JN3_1_11);
 unchanged("3JN 1:11 stop between sentences", "τὸ ἀγαθόν. ὁ ἀγαθοποιῶν", JN3_1_11);

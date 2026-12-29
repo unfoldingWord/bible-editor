@@ -49,6 +49,7 @@ import {
   sourceQuoteForTargetText,
   tokenKey,
 } from "./quoteBuilder.ts";
+import { nfc } from "./hebrew.ts";
 import { shortSupport } from "./supportReference.ts";
 import { extractPlainText } from "./usfm.ts";
 import { bridgeNoteAnchor, buildVerseIndex, isRangeRow, noteCoveredVerses, verseSpan } from "./verseRange.ts";
@@ -59,6 +60,7 @@ const CONTEXT_WINDOW = 5;
 const MAX_VERSES = 20;
 const MAX_TEXT = 3000;
 const MAX_GUESS = 500;
+const MAX_SELECTION = 500;
 const MAX_BODY_BYTES = 32 * 1024;
 const HEBREW_GAP = /[&…]+|\.{3}/g;
 // Hebrew block; Greek and Greek Extended blocks. Presence of even one char
@@ -159,21 +161,45 @@ export interface BuildTnQuickRequestError {
 }
 
 // `keepQuote` is there only when the source quote was too long to send whole:
-// save it in place of the quote the Worker returns, which is cut (#1592).
+// quoteToSave takes it in place of the quote the Worker returns, which is cut
+// (#1592).
 export type BuildTnQuickRequestResult =
   | { ok: true; request: TnQuickRequest; keepQuote?: string }
   | { ok: false; error: BuildTnQuickRequestError };
 
 // The guess to send, cut at a word's end when it is over the route's limit. A cut
 // one comes with the quote to keep: the note's own, or for typed English the
-// whole derived quote, in NFC as the Worker returns it.
+// whole derived quote.
 function fitGuess(guess: string, rawQuote: string): { hebrewGuess: string; keepQuote?: string } {
   if (guess.length <= MAX_GUESS) return { hebrewGuess: guess };
   const wordEnd = Math.max(guess.lastIndexOf(" ", MAX_GUESS), guess.lastIndexOf("\u05BE", MAX_GUESS));
   return {
     hebrewGuess: guess.slice(0, wordEnd > 0 ? wordEnd : MAX_GUESS).replace(/[ &]+$/, ""),
-    keepQuote: hasSourceScript(rawQuote) ? rawQuote : guess.normalize("NFC"),
+    keepQuote: hasSourceScript(rawQuote) ? rawQuote : guess,
   };
+}
+
+// English over the route's limit, cut at a word's end.
+function cutAtWord(text: string): string {
+  if (text.length <= MAX_SELECTION) return text;
+  const wordEnd = text.lastIndexOf(" ", MAX_SELECTION);
+  return text.slice(0, wordEnd > 0 ? wordEnd : MAX_SELECTION);
+}
+
+// The quote to save with a draft. The Worker answers in NFC, but the UHB and
+// en_tn keep an older mark order, so saving its answer rewrites a correct quote
+// with no visible change (#1595). When the Worker fixed nothing, this is the
+// note's own quote (`own`), byte for byte and stray spaces included, or for
+// typed English the source words as they were sent. A quote it did fix is saved
+// as it came back.
+export function quoteToSave(
+  own: string,
+  built: { request: TnQuickRequest; keepQuote?: string },
+  returned: string,
+): string {
+  const result = built.keepQuote ?? returned;
+  const form = (s: string) => nfc(s).replace(/\s+/g, " ").trim();
+  return [own, built.request.hebrewGuess].find((q) => form(q) === form(result)) ?? result;
 }
 
 // One verse a multi-verse note covers, with its source words' node tree.
@@ -318,8 +344,8 @@ function buildMultiVerseRequest(
   const request: TnQuickRequest = {
     ref: { book: row.book, chapter: row.chapter, verse: row.verse, verses },
     issueType: shortSupport(supportReference),
-    ult: { selection: ultSelection.slice(0, 500), verse: ult.text, context: ult.context },
-    ust: { selection: (ustSelection || ust.text).slice(0, 500), verse: ust.text, context: ust.context },
+    ult: { selection: cutAtWord(ultSelection), verse: ult.text, context: ult.context },
+    ust: { selection: cutAtWord(ustSelection || ust.text), verse: ust.text, context: ust.context },
     hebrewGuess,
   };
   const texts = [request.ult, request.ust].flatMap((s) => [s.verse, ...s.context.prev5, ...s.context.next5]);

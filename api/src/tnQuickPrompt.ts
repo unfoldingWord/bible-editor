@@ -103,18 +103,31 @@ const BOOK_NAMES: Record<string, string> = {
   JUD: 'Jude', REV: 'Revelation',
 };
 
-function verseLabel(first: number, last: number): string {
-  return last > first ? `${first}-${last}` : String(first);
+/** "43", "43-44", or "1,3-4" for verses that don't run together. `verses` is ascending. */
+function verseLabel(verses: number[]): string {
+  const runs: number[][] = [];
+  for (const v of verses) {
+    const run = runs.at(-1);
+    if (run && v === run[run.length - 1] + 1) run.push(v);
+    else runs.push([v]);
+  }
+  return runs.map((r) => (r.length > 1 ? `${r[0]}-${r[r.length - 1]}` : String(r[0]))).join(",");
 }
 
-function formatContextLines(label: string, side: TextSide, refVerse: number, lastVerse: number): string {
+function formatContextLines(label: string, side: TextSide, verses: number[]): string {
   const { prev5, next5 } = side.context;
+  const refVerse = verses[0];
+  const lastVerse = verses[verses.length - 1];
+  // The text runs straight from the first verse to the last (tnQuickRequest.ts),
+  // so with separate verses the marker says which of it the note is about.
+  const textLabel = lastVerse > refVerse ? `${refVerse}-${lastVerse}` : String(refVerse);
+  const target = verses.length === 1 ? "VERSE" : verseLabel(verses) === textLabel ? "VERSES" : `VERSES ${verseLabel(verses)}`;
   const lines: string[] = [];
   prev5.forEach((text, i) => {
     const v = refVerse - (prev5.length - i);
     if (v >= 1) lines.push(`${label} ${v}: ${text}`);
   });
-  lines.push(`${label} ${verseLabel(refVerse, lastVerse)} [TARGET VERSE${lastVerse > refVerse ? "S" : ""}]: ${side.verse}`);
+  lines.push(`${label} ${textLabel} [TARGET ${target}]: ${side.verse}`);
   next5.forEach((text, i) => lines.push(`${label} ${lastVerse + i + 1}: ${text}`));
   return lines.join("\n");
 }
@@ -123,14 +136,14 @@ export function buildUserMessage(
   body: QuickNoteBody,
   templates: NoteTemplate[],
   sourceQuote: string,
-  lastVerse: number, // the last verse the note covers; ref.verse for a one-verse note
+  verses: number[], // every verse the note covers, ascending from ref.verse
 ): string {
   const { ref, issueType, ult, ust } = body;
   const book = ref.book.toUpperCase();
   const bookName = BOOK_NAMES[book];
   const promptTemplates = templates.map((t) => ({ type: t.type || "generic", template: t.body }));
   return [
-    `Reference: ${book} ${ref.chapter}:${verseLabel(ref.verse, lastVerse)}${bookName ? ` (${bookName})` : ""}`,
+    `Reference: ${book} ${ref.chapter}:${verseLabel(verses)}${bookName ? ` (${bookName})` : ""}`,
     `Issue type: ${issueType}`,
     "",
     `ULT support phrase: "${ult.selection}"`,
@@ -141,10 +154,10 @@ export function buildUserMessage(
     JSON.stringify(promptTemplates, null, 2),
     "",
     "ULT context (±5 verses):",
-    formatContextLines("ULT v.", ult, ref.verse, lastVerse),
+    formatContextLines("ULT v.", ult, verses),
     "",
     "UST context (±5 verses):",
-    formatContextLines("UST v.", ust, ref.verse, lastVerse),
+    formatContextLines("UST v.", ust, verses),
     "",
     "Draft ONE translation note for the ULT support phrase above. Output ONLY the note text.",
   ].join("\n");

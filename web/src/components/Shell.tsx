@@ -72,7 +72,7 @@ import {
 } from "../lib/alignmentDelta";
 import { bridgeNoteAnchor, buildVerseIndex, concatSourceRange, coveredVersesKey, formatVerseLabel, isRangeRow, noteCoveredVerses, sourceForTargetRow, verseSpan, versesFromKey } from "../lib/verseRange";
 import { createSaveDoneAndNextGuard, runSaveChain, type SaveStep } from "../lib/saveChain";
-import { buildTnQuickRequest } from "../lib/tnQuickRequest";
+import { buildTnQuickRequest, quoteToSave } from "../lib/tnQuickRequest";
 import { findSourceForTargetText, extractTargetSelectionText, nodeIsPsalmTitle, type HighlightKey, type ReorderHighlight } from "../lib/highlight";
 import {
   buildQuoteFromSegments,
@@ -5331,9 +5331,7 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
             aiDrafts.start(aiRow, built.request, {
               getIsVisible: (id) => visibleRowIdsRef.current.has(id),
               onSuccess: (r, res) => {
-                // A quote too long to send whole comes back cut: save the full
-                // one the builder kept instead (#1592).
-                const quote = built.keepQuote ?? res.quote;
+                const quote = quoteToSave(r.quote ?? "", built, res.quote);
                 // Carry the support_reference the request was built from
                 // along with this save. It may still be unsaved on the
                 // server (e.g. picked on a brand-new note right before
@@ -5345,10 +5343,10 @@ export function Shell({ book, chapter, initialVerse = 1, onNavigate, bookHook, o
                 // Re-running the suggestion on an already-drafted note can
                 // return a quote+note identical to what's stored; skip the
                 // save so we don't bump the row version with a no-op (mirror
-                // of the commitQuoteBuild guard). The quote may be
-                // source-derived Hebrew in a different combining-mark order
-                // than the stored value, so NFC-normalize the quote compare;
-                // the note is plain TSV text stored verbatim, so compare raw.
+                // of the commitQuoteBuild guard). quoteToSave gives back the
+                // note's own quote when nothing in it changed; the NFC compare
+                // stays as a guard against a mark-order-only difference. The
+                // note is plain TSV text stored verbatim, so compare raw.
                 const changed =
                   nfc(quote) !== nfc(r.quote ?? "") || res.note !== (r.note ?? "");
                 if (!changed) return;
