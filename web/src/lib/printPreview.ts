@@ -30,7 +30,7 @@
 // chunk dividers are invisible except as markers (Door43 strips \s5 too).
 
 import type { VerseDto } from "../sync/api.ts";
-import { PARAGRAPH_TAGS, isInFlowMarker, isCharacterWrapper, isTsMilestone, isWordLabelNode, headerLabelText } from "./usfm.ts";
+import { PARAGRAPH_TAGS, foldAcrosticHeadings, isInFlowMarker, isCharacterWrapper, isTsMilestone, isWordLabelNode, headerLabelText } from "./usfm.ts";
 
 function escapeHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -217,7 +217,7 @@ export function renderPrintPreviewHtml({ verses }: PrintPreviewInput): string {
       emit(html);
     };
 
-    for (const node of vos) {
+    for (const node of foldAcrosticHeadings(vos)) {
       if (!node || typeof node !== "object") continue;
       const o = node as Record<string, unknown>;
       const tag = typeof o["tag"] === "string" ? (o["tag"] as string) : "";

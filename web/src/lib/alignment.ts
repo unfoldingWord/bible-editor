@@ -26,7 +26,7 @@
 // alignment), unchanged for callers / UI.
 
 import { nfc } from "./hebrew.ts";
-import { extractPlainText, PARAGRAPH_TAGS, isWordLabelNode } from "./usfm.ts";
+import { extractPlainText, foldAcrosticHeadings, PARAGRAPH_TAGS, isWordLabelNode, unfoldAcrosticHeadings } from "./usfm.ts";
 import { tokenizeEditableText } from "./replace.ts";
 import { topLevelRefs } from "./bridgeSource.ts";
 
@@ -775,7 +775,9 @@ export function parseAlignment(
   verseObjects: unknown[],
   sourceVerseObjects?: unknown[] | null,
 ): AlignmentState {
-  const inputs = (verseObjects ?? []) as ParsedNode[];
+  // An acrostic heading written as words is one opaque marker here, so its
+  // letter is no unaligned word (#1599); serializeAlignment unfolds it.
+  const inputs = foldAcrosticHeadings(verseObjects ?? []) as ParsedNode[];
   // Re-anchor any AI-glued source milestones to the UHB/UGNT before walking, so
   // a maqqef-spanning token becomes per-word milestones (correct strongs, no
   // phantom duplicate, individually splittable). No-op when source is absent or
@@ -1861,7 +1863,7 @@ export function serializeAlignment(state: AlignmentState): unknown[] {
   // Never emit a compound that wraps the same source token twice (the doubled-
   // source defect, e.g. JER 31:33 `אֶת אֶת בֵּית`) — an aligner save re-serializing
   // already-doubled data would otherwise re-persist it. No-op on clean output.
-  return dropDuplicateSourceMilestones(verse.out);
+  return dropDuplicateSourceMilestones(unfoldAcrosticHeadings(verse.out));
 }
 
 // Compute the plain text of an alignment state by serializing back to

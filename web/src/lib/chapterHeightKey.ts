@@ -14,7 +14,7 @@
 // that rewraps still changes it; a version or timestamp alone does not.
 
 import type { VerseDto } from "../sync/api.ts";
-import { splitSectionHeaders } from "./usfm.ts";
+import { foldAcrosticHeadings, splitSectionHeaders } from "./usfm.ts";
 
 const FNV_OFFSET = 0x811c9dc5;
 const FNV_PRIME = 0x01000193;
@@ -45,7 +45,7 @@ export function chapterHeightKey(
       let h = fnv(FNV_OFFSET, dto.plain_text ?? "");
       const verseObjects = (dto.content as { verseObjects?: unknown[] } | null)?.verseObjects;
       if (Array.isArray(verseObjects)) {
-        for (const node of verseObjects) {
+        for (const node of foldAcrosticHeadings(verseObjects)) {
           const o = node as { tag?: unknown; type?: unknown; text?: unknown; content?: unknown } | null;
           h = fnv(h, String(o?.tag ?? o?.type ?? ""));
           // Labels the renderer draws but plain_text leaves out live here: a

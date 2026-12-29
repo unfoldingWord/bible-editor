@@ -12,7 +12,7 @@ import {
 } from "./chapterLock";
 import { bookLockStatement, evaluateBookLock, bookLockedResponseBody, BOOK_LOCKED_STATUS, type BookLockRow } from "./bookLock";
 import { broadcastChapter } from "./wsEvents";
-import { recomputeTargetOccurrences, nestWordLabels, extractPlainText } from "./importParsers";
+import { recomputeTargetOccurrences, nestWordLabels, dropAcrosticWords, extractPlainText } from "./importParsers";
 import {
   CorruptContentJsonError,
   corruptContentJsonBody,
@@ -333,6 +333,13 @@ verses.patch("/:book/:chapter/:verse/:bibleVersion", requireEditor, async (c) =>
   const nestedVos = nestWordLabels(parsed.data.content.verseObjects);
   if (nestedVos !== parsed.data.content.verseObjects) {
     parsed.data.content.verseObjects = nestedVos as typeof parsed.data.content.verseObjects;
+    parsed.data.plain_text = extractPlainText(parsed.data.content);
+  }
+  // An acrostic heading written as words (`\qa \w AYIN\w*`): the web app's text
+  // leaves the letter out, the stored plain_text keeps it, as the import derives
+  // it (#1599). The nightly reimport compares that column, so derive it here
+  // whatever the client sent.
+  else if (dropAcrosticWords(nestedVos) !== nestedVos) {
     parsed.data.plain_text = extractPlainText(parsed.data.content);
   }
 

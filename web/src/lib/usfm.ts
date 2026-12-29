@@ -47,12 +47,8 @@ export function extractPlainText(verseObjects: unknown): string {
       if (noteHasTrailingSpace(vo)) parts.push(" ");
     }
   };
-  const top = verseObjects as { verseObjects?: unknown[] } | null;
-  if (top && Array.isArray(top.verseObjects)) {
-    walk(top.verseObjects);
-  } else if (Array.isArray(verseObjects)) {
-    walk(verseObjects);
-  }
+  const nodes = foldedContent(verseObjects);
+  if (Array.isArray(nodes)) walk(nodes);
   return parts.join("").replace(/\s+/g, " ").trim();
 }
 
@@ -138,6 +134,113 @@ export function isAcrosticHeading(node: unknown): boolean {
   if (!o) return false;
   const tag = o["tag"];
   return typeof tag === "string" && ACROSTIC_HEADING_TAGS.has(tag);
+}
+
+// Door43 writes every acrostic heading with its letter as words (`\qa \w
+// AYIN|…\w*`; PSA 119:160 UST `\qa \w SIN…\w* \w and…\w* \w SHIN…\w*`).
+// usfm-js parses that as an EMPTY `qa` node followed by ordinary words, so every
+// reader took the letter for verse text (#1599). The stored tree keeps that flat
+// shape: stored rows, the import and the nightly compare all hold it, and a
+// changed shape would read as an edit. So nothing converts it. Readers look at
+// the tree through this function instead, which shows each such heading as the
+// one node `\qa Aleph` gives (label on `content`, #708), with the nodes it
+// stands for in `foldedFrom` for a caller that writes the tree back
+// (unfoldAcrosticHeadings). Never store or send the folded view.
+//
+// The label is one Hebrew letter name (ACROSTIC_LETTERS), or two joined by
+// "and", as unaligned `\w` words. Words after it are verse text, whatever
+// follows the `\qa` line. Anything else after a `\qa` is left alone, as before.
+// Returns the same array when the verse has no such heading. Top-level only:
+// `\qa` never nests.
+export function foldAcrosticHeadings(verseObjects: unknown[]): unknown[] {
+  if (!Array.isArray(verseObjects) || !verseObjects.some(isAcrosticHeading)) return verseObjects;
+  const out: unknown[] = [];
+  let folded = false;
+  for (let i = 0; i < verseObjects.length; i++) {
+    const node = verseObjects[i];
+    const end = isAcrosticHeading(node) ? acrosticWordsEnd(verseObjects, i) : 0;
+    if (end === 0) {
+      out.push(node);
+      continue;
+    }
+    const nodes = verseObjects.slice(i, end);
+    const content = nodes.map((n) => String((n as Record<string, unknown>)["text"] ?? "")).join("").replace(/\s+/g, " ").trim();
+    out.push({ ...(node as Record<string, unknown>), content, foldedFrom: nodes });
+    folded = true;
+    i = end - 1;
+  }
+  return folded ? out : verseObjects;
+}
+
+// Every label in Door43's LAM and PSA 119, ULT and UST (220, 2026-12-29).
+// Exact, upper case: "He" opening a verse is no label. Mirrored in
+// api/src/importParsers.ts.
+const ACROSTIC_LETTERS: ReadonlySet<string> = new Set([
+  "ALEPH", "BETH", "GIMEL", "DALETH", "HE", "WAW", "ZAYIN", "HETH", "TETH", "YODH", "KAPH", "LAMEDH", "MEM",
+  "NUN", "SAMEKH", "AYIN", "PE", "TSADE", "TSADHE", "QOPH", "RESH", "SIN", "SHIN", "TAV", "TAW",
+]);
+
+// The index after the label words of the `\qa` at `start`, or 0 when it is not
+// a heading written as words. White space after the label belongs to it only
+// before a line marker or the verse end; before verse text it separates that.
+function acrosticWordsEnd(verseObjects: unknown[], start: number): number {
+  const at = (i: number) => (verseObjects[i] ?? {}) as Record<string, unknown>;
+  const opener = at(start);
+  if (opener["text"] || opener["content"] !== undefined || opener["children"] !== undefined) return 0;
+  const isSpace = (i: number) => at(i)["type"] === "text" && !/\S/.test(String(at(i)["text"] ?? ""));
+  const skip = (i: number): number => (isSpace(i) ? skip(i + 1) : i);
+  const word = (i: number) => (at(i)["type"] === "word" && at(i)["tag"] === "w" ? String(at(i)["text"]) : "");
+  const first = skip(start + 1);
+  if (!ACROSTIC_LETTERS.has(word(first))) return 0;
+  const and = skip(first + 1);
+  const second = skip(and + 1);
+  const end = (word(and) === "and" && ACROSTIC_LETTERS.has(word(second)) ? second : first) + 1;
+  // Text fused to the label ("AYIN.") is no bare label.
+  if (at(end)["type"] === "text" && /^\S/.test(String(at(end)["text"] ?? ""))) return 0;
+  const next = skip(end);
+  return next >= verseObjects.length || (isInFlowMarker(at(next)) && !isCharacterWrapper(at(next))) ? next : end;
+}
+
+// The stored tree of a folded view: each folded heading's own nodes again.
+export function unfoldAcrosticHeadings(verseObjects: unknown[]): unknown[] {
+  return verseObjects.flatMap((n) => {
+    const nodes = (n as { foldedFrom?: unknown } | null)?.foldedFrom;
+    return Array.isArray(nodes) ? nodes : [n];
+  });
+}
+
+function foldedContent(verseObjects: unknown): unknown {
+  const vo = (verseObjects as { verseObjects?: unknown } | null)?.verseObjects ?? verseObjects;
+  return Array.isArray(vo) ? foldAcrosticHeadings(vo) : verseObjects;
+}
+
+// A verse row as the web app uses it: `plain_text` without the letter of an
+// acrostic heading written as words. The stored column keeps the letter (the
+// server derives it, see verses.patch), so every row that comes from the server
+// passes through here. The same object for any other row.
+export function withBodyPlainText<T extends { content?: unknown; plain_text?: string | null }>(row: T): T {
+  const vo = (row?.content as { verseObjects?: unknown } | null)?.verseObjects;
+  if (!Array.isArray(vo) || foldAcrosticHeadings(vo) === vo) return row;
+  const plain_text = extractPlainText(vo);
+  return plain_text === row.plain_text ? row : { ...row, plain_text };
+}
+
+// Text typed before #1599 (a keystroke draft kept in the browser) still holds
+// the letter where the old editor showed it: in front of the heading's line
+// marker, or at the end. Saved as it is, the letter would go in a second time,
+// as verse text. Dropped only when exactly one such place holds it; otherwise
+// the text is left alone. Only for a draft known to be that old
+// (oldDraftText.ts): in newer text the letter is the translator's own word.
+export function dropTypedHeadingLetter(content: unknown, typed: string): string {
+  const folded = foldedContent(content);
+  if (!Array.isArray(folded)) return typed;
+  let out = typed;
+  for (const n of folded as { content?: string; foldedFrom?: unknown }[]) {
+    if (!Array.isArray(n?.foldedFrom)) continue;
+    const parts = out.split(new RegExp(`(?<!\\S)${n.content}(?=\\s*(?:\\\\|$))`));
+    if (parts.length === 2) out = `${parts[0].trimEnd()} ${parts[1].trimStart()}`.trim();
+  }
+  return out;
 }
 
 // Section heading tags that are translator-supplied and NOT alignable to
@@ -630,8 +733,8 @@ export function liftMarkerText(verseObjects: unknown[]): unknown[] {
 // markers in document order (oldest-first).
 export function extractTrailingMarkers(verseObjects: unknown[] | undefined | null): unknown[] {
   if (!Array.isArray(verseObjects)) return [];
-  const start = trailingMarkerRunStart(verseObjects);
-  return verseObjects.slice(start).filter(isDriftableMarker);
+  const nodes = foldAcrosticHeadings(verseObjects);
+  return nodes.slice(trailingMarkerRunStart(nodes)).filter(isDriftableMarker);
 }
 
 // Index of the first node in the verse-final "trailing marker run" — the tail of
@@ -686,7 +789,8 @@ function trailingMarkerRunStart(verseObjects: unknown[]): number {
 // it in the verse that owns it. Only book mode's body composition uses this pair.
 export function extractTrailingDividers(verseObjects: unknown[] | undefined | null): unknown[] {
   if (!Array.isArray(verseObjects)) return [];
-  return verseObjects.slice(trailingMarkerRunStart(verseObjects)).filter(isTsMilestone);
+  const nodes = foldAcrosticHeadings(verseObjects);
+  return nodes.slice(trailingMarkerRunStart(nodes)).filter(isTsMilestone);
 }
 
 // Companion to extractTrailingDividers: drop the trailing-run dividers that the
@@ -695,6 +799,7 @@ export function extractTrailingDividers(verseObjects: unknown[] | undefined | nu
 // stripTrailingMarkers does — the run can hold other nodes that must survive.
 export function stripTrailingDividers(verseObjects: unknown[] | undefined | null): unknown[] {
   if (!Array.isArray(verseObjects)) return [];
+  verseObjects = foldAcrosticHeadings(verseObjects);
   const start = trailingMarkerRunStart(verseObjects);
   if (start >= verseObjects.length) return verseObjects;
   const kept = verseObjects.slice(start).filter((n) => !isTsMilestone(n));
@@ -716,6 +821,7 @@ export function stripTrailingDividers(verseObjects: unknown[] | undefined | null
 // save diff (extractEditableText) needs the verse's full objects.
 export function stripTrailingMarkers(verseObjects: unknown[] | undefined | null): unknown[] {
   if (!Array.isArray(verseObjects)) return [];
+  verseObjects = foldAcrosticHeadings(verseObjects);
   const start = trailingMarkerRunStart(verseObjects);
   if (start >= verseObjects.length) return verseObjects;
   // Drop ONLY the markers that actually drifted. The run can also hold a
@@ -813,11 +919,7 @@ export function extractEditableText(verseObjects: unknown): string {
       if (noteHasTrailingSpace(v)) parts.push(" ");
     }
   };
-  const top = verseObjects as { verseObjects?: unknown[] } | null;
-  if (top && Array.isArray(top.verseObjects)) {
-    walk(top.verseObjects);
-  } else if (Array.isArray(verseObjects)) {
-    walk(verseObjects);
-  }
+  const nodes = foldedContent(verseObjects);
+  if (Array.isArray(nodes)) walk(nodes);
   return normalizeEditable(parts.join(""));
 }

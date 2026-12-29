@@ -361,5 +361,19 @@ const sourceOf = (content, word) => (wordSources(content).find(([tx]) => tx === 
   }
 }
 
+// ── An acrostic heading written as words (#1599) ────────────────────────────
+// An op queued before that fix holds the same flat tree, and its plain_text
+// still has the letter. Rebased after a 409 it must not add the letter as a word.
+{
+  const qa = [{ tag: "qa", nextChar: " ", type: "quote" }, w("AYIN"), t("\n"), { tag: "q1", nextChar: " ", type: "quote" }];
+  const row = (first, last) => ({ verseObjects: [first, t(" of the "), last, t(".\n"), ...qa] });
+  const op = { content: row(zaln("H1", [w("midst")]), w("nations")), plain_text: "midst of the nations. AYIN", alignment_intent: "text_edit" };
+  const server = row(w("midst"), zaln("H2", [w("peoples")]));
+  const out = rebaseVersePatch(op, server);
+  check(out.kind === "rebased" && out.patch.plain_text === "midst of the nations.", `queued op on a headed verse: the edit lands, the letter is no body word (got ${JSON.stringify(out.patch?.plain_text)})`);
+  check(JSON.stringify(out.patch.content.verseObjects.slice(-4)) === JSON.stringify(qa), "queued op on a headed verse: the heading's nodes are untouched");
+  const same = rebaseVersePatch({ ...op, content: row(w("midst"), w("peoples")) }, server);
+  check(JSON.stringify(same.patch.content) === JSON.stringify(server), "queued op whose text the server already has: the server tree as it is");
+}
 
 console.log(`\nverseRebase: all ${passed} checks passed.`);

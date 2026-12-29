@@ -151,6 +151,17 @@ const verseFromUsfm = (usfmText) => {
   return { book: "1CH", chapter: 1, verse: 1, verse_end: null, bible_version: "ULT", version: 1, content_json: JSON.stringify({ verseObjects: vos }) };
 };
 
+t("a quote's position skips an acrostic heading written as words, as the editor's text does (#1599)", () => {
+  const usfmText = String.raw`\c 1
+\p
+\v 1 one
+\qa \w AYIN|x-occurrence="1" x-occurrences="1"\w*
+\q1 two”
+`;
+  const [i] = lintUsfmVerses([verseFromUsfm(usfmText)]);
+  assert.ok(i.message.includes("at character 8 "), i.message); // "one two”"
+});
+
 t("balanced footnote passes (real usfm-js node, endTag set)", () => {
   assert.equal(lintUsfmVerses([verseFromUsfm("\\c 1\n\\p\n\\v 1 word \\f + \\ft a note\\f* end\n")]).length, 0);
 });

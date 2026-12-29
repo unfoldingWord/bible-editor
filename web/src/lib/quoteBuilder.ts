@@ -21,7 +21,7 @@ import {
   milestonesCountWhole,
   nodeIsPsalmTitle,
 } from "./highlight.ts";
-import { isCharacterWrapper } from "./usfm.ts";
+import { foldAcrosticHeadings, isCharacterWrapper } from "./usfm.ts";
 
 // Build a HighlightKey from a Hebrew/Greek string + 1-based occurrence.
 // All callers (picker + buildQuoteFromSelection + collectTargetTokens)
@@ -425,7 +425,8 @@ export function collectTargetTokens(
       }
     }
   }
-  walk(verseObjects, []);
+  // The letter of an acrostic heading written as words is no verse word (#1599).
+  walk(foldAcrosticHeadings(verseObjects), []);
 
   // Resolve each milestone's true occurrence, in precedence order: pin, then
   // appears-once collapse, then the clamp already computed during the walk.

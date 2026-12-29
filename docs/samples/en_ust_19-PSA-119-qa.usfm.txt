@@ -1,0 +1,57 @@
+\id PSA
+\c 119
+\qa \w ALEPH|x-occurrence="1" x-occurrences="1"\w*
+\q1 \v 1 \zaln-s |x-strong="H0835" x-lemma="אֶשֶׁר" x-morph="He,Ncmpa" x-occurrence="1" x-occurrences="1" x-content="אַשְׁרֵ֥י"\*\w How|x-occurrence="1" x-occurrences="1"\w*
+\w fortunate|x-occurrence="1" x-occurrences="1"\w*
+\w are|x-occurrence="1" x-occurrences="3"\w*\zaln-e\*
+\zaln-s |x-strong="H8549" x-lemma="תָּמִים" x-morph="He,Aampc" x-occurrence="1" x-occurrences="1" x-content="תְמִֽימֵי"\*\zaln-s |x-strong="H1870" x-lemma="דֶּרֶךְ" x-morph="He,Ncbsa" x-occurrence="1" x-occurrences="1" x-content="דָ֑רֶךְ"\*\w those|x-occurrence="1" x-occurrences="1"\w*
+\w about|x-occurrence="1" x-occurrences="1"\w*
+\w whom|x-occurrence="1" x-occurrences="1"\w*
+\w no|x-occurrence="1" x-occurrences="1"\w*
+\w one|x-occurrence="1" x-occurrences="1"\w*
+\w can|x-occurrence="1" x-occurrences="1"\w*
+\w say|x-occurrence="1" x-occurrences="1"\w*
+\w truthfully|x-occurrence="1" x-occurrences="1"\w*
+\w that|x-occurrence="1" x-occurrences="2"\w*
+\w they|x-occurrence="1" x-occurrences="1"\w*
+\w have|x-occurrence="1" x-occurrences="1"\w*
+\w done|x-occurrence="1" x-occurrences="1"\w*
+\w things|x-occurrence="1" x-occurrences="1"\w*
+\w that|x-occurrence="2" x-occurrences="2"\w*
+\w are|x-occurrence="2" x-occurrences="3"\w*
+\w wrong|x-occurrence="1" x-occurrences="1"\w*\zaln-e\*\zaln-e\*!
+\q1 \zaln-s |x-strong="d:H1980" x-lemma="הָלַךְ" x-morph="He,Td:Vqrmpa" x-occurrence="1" x-occurrences="1" x-content="הַֽ֝⁠הֹלְכִ֗ים"\*\w Those|x-occurrence="1" x-occurrences="1"\w*
+\w are|x-occurrence="3" x-occurrences="3"\w*
+\w the|x-occurrence="1" x-occurrences="1"\w*
+\w people|x-occurrence="1" x-occurrences="1"\w*
+\w who|x-occurrence="1" x-occurrences="1"\w*
+\w always|x-occurrence="1" x-occurrences="1"\w*
+\w obey|x-occurrence="1" x-occurrences="1"\w*\zaln-e\*
+\zaln-s |x-strong="H3068" x-lemma="יְהֹוָה" x-morph="He,Np" x-occurrence="1" x-occurrences="1" x-content="יְהוָֽה"\*\w Yahweh|x-occurrence="1" x-occurrences="1"\w*’\w s|x-occurrence="1" x-occurrences="1"\w*\zaln-e\*
+\zaln-s |x-strong="b:H8451" x-lemma="תּוֹרָה" x-morph="He,R:Ncfsc" x-occurrence="1" x-occurrences="1" x-content="בְּ⁠תוֹרַ֥ת"\*\w instructions|x-occurrence="1" x-occurrences="1"\w*\zaln-e\*.
+\q1
+\v 160 \zaln-s |x-strong="H7218a" x-lemma="רֹאשׁ" x-morph="He,Ncmsc" x-occurrence="1" x-occurrences="1" x-content="רֹאשׁ"\*\w Everything|x-occurrence="1" x-occurrences="1"\w*\zaln-e\*
+\zaln-s |x-strong="H1697" x-lemma="דָּבָר" x-morph="He,Ncmsc:Sp2ms" x-occurrence="1" x-occurrences="1" x-content="דְּבָרְ⁠ךָ֥"\*\w that|x-occurrence="1" x-occurrences="2"\w*
+\w you|x-occurrence="1" x-occurrences="2"\w*
+\w have|x-occurrence="1" x-occurrences="2"\w*
+\w said|x-occurrence="1" x-occurrences="1"\w*\zaln-e\*
+\zaln-s |x-strong="H0571" x-lemma="אֶמֶת" x-morph="He,Ncfsa" x-occurrence="1" x-occurrences="1" x-content="אֱמֶ֑ת"\*\w is|x-occurrence="1" x-occurrences="2"\w*
+\w true|x-occurrence="1" x-occurrences="1"\w*\zaln-e\*;
+\q2 \zaln-s |x-strong="H3605" x-lemma="כֹּל" x-morph="He,Ncmsc" x-occurrence="1" x-occurrences="1" x-content="כָּל"\*\w every|x-occurrence="1" x-occurrences="1"\w*\zaln-e\*
+\zaln-s |x-strong="H4941" x-lemma="מִשְׁפָּט" x-morph="He,Ncmsc" x-occurrence="1" x-occurrences="1" x-content="מִשְׁפַּ֥ט"\*\w statement|x-occurrence="1" x-occurrences="1"\w*
+\w that|x-occurrence="2" x-occurrences="2"\w*
+\w you|x-occurrence="2" x-occurrences="2"\w*
+\w have|x-occurrence="2" x-occurrences="2"\w*
+\w made|x-occurrence="1" x-occurrences="1"\w*\zaln-e\*
+\zaln-s |x-strong="H6664" x-lemma="צֶדֶק" x-morph="He,Ncmsc:Sp2ms" x-occurrence="1" x-occurrences="1" x-content="צִדְקֶֽ⁠ךָ"\*\w is|x-occurrence="2" x-occurrences="2"\w*
+\w right|x-occurrence="1" x-occurrences="1"\w*\zaln-e\*
+\zaln-s |x-strong="c:l:H5769" x-lemma="עוֹלָם" x-morph="He,C:R:Ncmsa" x-occurrence="1" x-occurrences="1" x-content="וּ֝⁠לְ⁠עוֹלָ֗ם"\*\w and|x-occurrence="1" x-occurrences="2"\w*
+\w will|x-occurrence="1" x-occurrences="1"\w*
+\w endure|x-occurrence="1" x-occurrences="1"\w*
+\w forever|x-occurrence="1" x-occurrences="1"\w*\zaln-e\*.
+
+\ts\*
+\qa \w SIN|x-occurrence="1" x-occurrences="1"\w*
+\w and|x-occurrence="2" x-occurrences="2"\w*
+\w SHIN|x-occurrence="1" x-occurrences="1"\w*
+\q1

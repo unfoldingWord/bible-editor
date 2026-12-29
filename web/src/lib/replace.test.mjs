@@ -5025,9 +5025,203 @@ function countAllMilestones(nodes) {
   check("3:45 words moved", verse("3", "45"), (s) => s.replace("Offscouring and refuse you make us", "You make us offscouring and refuse"), "AYIN", 8);
   check("4:16 clause reworded", verse("4", "16"), (s) => s.replace("and the elders they did not show grace.", "and they did not show grace {to} the elders."), "PE", 30);
   check("3:45 two far-apart words", verse("3", "45"), (s) => s.replace("Offscouring", "Scum").replace("peoples", "nations"), "AYIN", 10);
-  // The letter itself retyped along with another word: no word to travel with,
-  // so the diff tiers take it and the marker stays before the new spelling.
-  check("3:45 letter retyped too", verse("3", "45"), (s) => s.replace("Offscouring", "Scum").replace("AYIN", "AIN"), "AIN", 11);
+  // The letter is a heading, not verse text (#1599): it can't be retyped here.
+  assert(!extractEditableText(verse("3", "45")).includes("AYIN"), "3:45: the letter is not in the editable text");
+}
+
+// ─── The same headings are out of the editable text and held aside (#1599) ──
+// `\qa \w AYIN\w*` behaves like `\qa Aleph` (#708): its words are in neither
+// the plain nor the editable text, and every edit puts the untouched nodes back
+// in front of the line marker that opens the next verse. Real master bytes.
+{
+  console.log("\n[\\qa word headings] edits hold the heading aside (#1599)");
+  const lam = usfm.toJSON(readFileSync(resolve(repoRoot, "docs/samples/en_ult_25-LAM-qa.usfm"), "utf8")).chapters;
+  const psa = usfm.toJSON(readFileSync(resolve(repoRoot, "docs/samples/en_ust_19-PSA-119-qa.usfm.txt"), "utf8")).chapters["119"];
+  const tree = (v) => ({ verseObjects: v.verseObjects ?? v });
+  const lam345 = tree(lam["3"]["45"]);
+  const lam416 = tree(lam["4"]["16"]);
+  const psa160 = tree(psa["160"]);
+  const front = tree(psa["front"]);
+  const stripMarkers = (t) => t.replace(/\\(?:ts\\\*|[a-z]+\d*)/g, "");
+  const words = (c) => alignedWords(c).filter((x) => x.strongs.length > 0).length;
+  const headingNodes = (vo) => {
+    const i = vo.findIndex((n) => n.tag === "qa");
+    let j = i + 1;
+    while (j < vo.length && (vo[j].type === "word" || vo[j].type === "text")) j++;
+    return vo.slice(i, j);
+  };
+  // The heading's own nodes, byte for byte, and the tags of the markers around it.
+  const heading = (c) => {
+    const vo = c.verseObjects;
+    const i = vo.findIndex((n) => n.tag === "qa");
+    let j = i + 1;
+    while (j < vo.length && (vo[j].type === "word" || vo[j].type === "text")) j++;
+    return JSON.stringify({ nodes: vo.slice(i, j), next: vo[j]?.tag ?? null, after: vo.slice(j).map((n) => n.tag ?? n.text), before: vo.slice(0, i).filter((n) => /^(q\d|ts)/.test(n.tag ?? "")).length });
+  };
+  const nodesOf = (c) => JSON.stringify(JSON.parse(heading(c)).nodes);
+  const same = (name, content, edit, lost, sameMarkers = true) => {
+    const before = extractEditableText(content);
+    const typed = edit(before);
+    assert(typed !== before, `${name}: setup, the edit changes the text`);
+    const snapshot = JSON.stringify(content);
+    const r = smartEditVerse(content, before, typed, { capturedFromDom: true });
+    assert(!r.labelRefused, `${name}: not refused`);
+    assert(JSON.stringify(content) === snapshot, `${name}: the input tree is not changed`);
+    // The heading has no part in the edit: the verse comes out as it does with
+    // the heading cut out by hand.
+    const cut = (c) => ({ verseObjects: c.verseObjects.filter((n, i, all) => !headingNodes(all).includes(n)) });
+    const bare = smartEditVerse(cut(content), before, typed, { capturedFromDom: true });
+    assert(extractEditableText(r.content) === extractEditableText(bare.content), `${name}: same text as without the heading (got ${JSON.stringify(extractEditableText(r.content))})`);
+    if (sameMarkers) assert(heading(r.content) === heading(content), `${name}: heading in place (got ${heading(r.content)})`);
+    else assert(nodesOf(r.content) === nodesOf(content), `${name}: heading nodes unchanged (got ${nodesOf(r.content)})`);
+    assert(words(r.content) >= words(content) - lost, `${name}: ${words(r.content)} of ${words(content)} words aligned (may lose ${lost})`);
+    const letters = (t) => stripMarkers(t).replace(/\s+/g, "");
+    assert(letters(extractEditableText(r.content)) === letters(typed), `${name}: the words are what was typed (got ${JSON.stringify(extractEditableText(r.content))})`);
+    return r;
+  };
+
+  assert(extractEditableText(lam345) === "Offscouring and refuse you make us \\q2 in the midst of the peoples. \\q1", `LAM 3:45 editable text has no letter (got ${JSON.stringify(extractEditableText(lam345))})`);
+  assert(extractPlainText(lam345) === "Offscouring and refuse you make us in the midst of the peoples.", `LAM 3:45 plain text has no letter (got ${JSON.stringify(extractPlainText(lam345))})`);
+  assert(extractEditableText(psa160).endsWith("endure forever. \\ts\\* \\q1"), `PSA 119:160 editable text has none of the three heading words (got ${JSON.stringify(extractEditableText(psa160).slice(-50))})`);
+  assert(extractEditableText(front) === "\\q1" && extractPlainText(front) === "", "PSA 119 front: only the line marker is editable");
+
+  same("3:45 one word inserted", lam345, (s) => s.replace("the midst", "the very midst"), 0);
+  same("3:45 one word deleted", lam345, (s) => s.replace("and refuse ", "refuse "), 1);
+  same("3:45 punctuation changed", lam345, (s) => s.replace("peoples.", "peoples!"), 0);
+  same("3:45 two places", lam345, (s) => s.replace("Offscouring", "Scum").replace("peoples", "nations"), 2);
+  same("3:45 last word replaced", lam345, (s) => s.replace("peoples.", "nations."), 1);
+  same("3:45 last word deleted", lam345, (s) => s.replace(" peoples.", "."), 1);
+  same("3:45 a word typed at the end of the text", lam345, (s) => s.replace("peoples.", "peoples. Selah"), 0);
+  same("3:45 line break removed", lam345, (s) => s.replace("\\q2 ", ""), 0, false);
+  same("3:45 line break added", lam345, (s) => s.replace("the peoples", "\\q2 the peoples"), 0, false);
+  {
+    const r = same("3:45 text typed after the last marker", lam345, (s) => `${s} and more`, 0, false);
+    const vo = r.content.verseObjects;
+    assert(vo.findIndex((n) => n.tag === "qa") > vo.findIndex((n) => n.text === "more"), "3:45 text typed after the last marker: the heading follows it, so it does not swallow the words");
+  }
+  {
+    const r = same("3:45 last marker removed", lam345, (s) => s.replace(/ \\q1$/, ""), 0, false);
+    assert(JSON.parse(heading(r.content)).next === null, "3:45 last marker removed: the heading ends the verse");
+  }
+  {
+    const r = same("3:45 a line marker typed at the end", lam345, (s) => `${s} \\q2`, 0, false);
+    assert(JSON.stringify(JSON.parse(heading(r.content)).after.filter((x) => /^q/.test(x))) === '["q1","q2"]', `3:45 a line marker typed at the end: still in front of the same q1 (got ${heading(r.content)})`);
+  }
+  same("4:16 followed by \\ts\\* then \\q1, word inserted", lam416, (s) => s.replace("did not show", "did surely not show"), 0);
+  same("4:16 followed by \\ts\\* then \\q1, two places", lam416, (s) => s.replace("divided", "scattered").replace("grace.", "mercy."), 2);
+  same("PSA 119:160 (SIN and SHIN) word inserted", psa160, (s) => s.replace("will endure", "will surely endure"), 0);
+  same("PSA 119:160 last word replaced", psa160, (s) => s.replace("forever.", "always."), 1);
+  {
+    // The heading's own "and" is numbered with the verse's (2 of 2). With the
+    // body's "and" gone it is 1 of 1, and nothing else about it changes.
+    const before = extractEditableText(psa160);
+    const r = smartEditVerse(psa160, before, before.replace("right and will", "right; it will"), { capturedFromDom: true });
+    assert(nodesOf(psa160).includes('"text":"and","tag":"w","type":"word","occurrence":"2","occurrences":"2"'), "PSA 119:160: setup, the heading's 'and' is 2 of 2");
+    assert(nodesOf(r.content) === nodesOf(psa160).replace('"occurrence":"2","occurrences":"2"', '"occurrence":"1","occurrences":"1"'), `PSA 119:160 body 'and' removed: the heading's is renumbered, no more (got ${nodesOf(r.content)})`);
+  }
+  same("PSA 119:160 two places", psa160, (s) => s.replace("Everything", "All").replace("forever", "always"), 2);
+  {
+    const r = same("PSA 119 front: the line marker changed", front, () => "\\q2", 0, false);
+    assert(JSON.stringify(r.content.verseObjects.map((n) => n.tag ?? n.type)) === '["qa","w","text","q2"]', `front: heading still first (got ${JSON.stringify(r.content.verseObjects.map((n) => n.tag ?? n.type))})`);
+  }
+
+  // Find/replace, one and all: the letter is not found, body matches are.
+  {
+    const p = extractPlainText(lam345);
+    const one = findReplaceVerse(lam345, p, /peoples/g, p.indexOf("peoples"), 7, "nations");
+    assert(!one.labelRefusals && !one.staleRefused && one.plainText === p.replace("peoples", "nations"), `find/replace last word (got ${JSON.stringify(one.plainText)})`);
+    assert(heading(one.content) === heading(lam345), `find/replace last word: heading in place (got ${heading(one.content)})`);
+    const all = replaceAllInVerse(lam345, p, /the/g, 2, "a");
+    assert(all.plainText === p.replace(/the/g, "a"), `replace all (got ${JSON.stringify(all.plainText)})`);
+    assert(heading(all.content) === heading(lam345), "replace all: heading in place");
+  }
+
+  // Review round 1. The tree as "tag", "word" and "aligned words", null for a non-node.
+  const shape = (c) => c.verseObjects.filter((n) => !n || n.type !== "text" || /\S/.test(n.text)).map((n) => (n ? n.tag === "zaln" ? "z" : n.text?.trim() || n.tag : null)).join(" ");
+  const type = (c, typed) => smartEditVerse(c, extractEditableText(c), typed, { capturedFromDom: true }).content;
+  // The server's bridge (mergeVerseObjects): a space between the two verses.
+  const join = (a, b) => ({ verseObjects: [...a.verseObjects, { type: "text", text: " " }, ...b.verseObjects] });
+  {
+    // "the" of the deleted "the peoples." also reads as the next verse's "The",
+    // whose milestone holds the words on both sides.
+    const row = join(lam345, lam416);
+    const before = extractEditableText(row);
+    const want = (c) => {
+      const vo = c.verseObjects;
+      const i = vo.findIndex((n) => n.tag === "qa");
+      return vo[i + 1].text === "AYIN" && vo[i + 3].tag === "q1" && extractPlainText({ verseObjects: vo.slice(0, i) }).endsWith("in the midst of") && vo.filter((n) => n.tag === "qa").length === 2;
+    };
+    assert(before.includes("the peoples. \\q1 The face"), "bridge delete: setup");
+    const typed = type(row, before.replace("the peoples. ", ""));
+    assert(want(typed), `bridge, last words of the first verse deleted: AYIN stays before its \\q1 (got ${shape(typed)})`);
+    const p = extractPlainText(row);
+    const found = findReplaceVerse(row, p, /the peoples\. /g, p.indexOf("the peoples. "), 13, "").content;
+    assert(want(found), `bridge, the same by find/replace with nothing (got ${shape(found)})`);
+  }
+  {
+    // The whole break after the heading goes back, not only its \\ts\\*: without
+    // the \\q1 the next verse is in the \\qa paragraph on Door43.
+    const row = join(lam416, psa160);
+    const before = extractEditableText(row);
+    const near = (c) => shape(c).replace(/^.* qa PE/, "qa PE").slice(0, 20);
+    for (const gone of ["\\ts\\* \\q1 Everything", "\\q1 Everything"]) {
+      assert(before.includes(gone), "bridge break: setup");
+      const typed = type(row, before.replace(gone, "Everything"));
+      assert(near(typed).startsWith("qa PE ts\\* q1 z"), `bridge, ${gone.slice(0, 7)} removed after a heading: the break is whole (got ${near(typed)})`);
+    }
+  }
+  {
+    // The first word after a heading reworded, its line break gone too.
+    const row = join(lam345, lam416);
+    const before = extractEditableText(row);
+    const split = (c) => extractPlainText({ verseObjects: c.verseObjects.slice(0, c.verseObjects.findIndex((n) => n.tag === "qa")) }).split(" ").slice(-2).join(" ");
+    const typed = type(row, before.replace("peoples. \\q1 The face", "peoples. And face"));
+    assert(split(typed) === "the peoples.", `bridge, first word of the second verse reworded: it stays after AYIN (got ${shape(typed)})`);
+    const last = type(row, before.replace("peoples. \\q1 The face", "nations. The face"));
+    assert(split(last) === "the nations.", `bridge, last word of the first verse reworded: it stays before AYIN (got ${shape(last)})`);
+    const w = (text) => ({ type: "word", tag: "w", text, occurrence: "1", occurrences: "1" });
+    const bare = { verseObjects: [w("peoples"), { type: "text", text: ".\n" }, { type: "quote", tag: "qa" }, w("AYIN"), { type: "text", text: " " }, w("All"), { type: "text", text: " " }, w("enemies")] };
+    const both = type(bare, "peoples. Both enemies");
+    assert(split(both) === "peoples.", `no break after the heading, the next word reworded (got ${shape(both)})`);
+  }
+  {
+    // Everything cleared, saved, typed again.
+    const none = type(lam345, "");
+    assert(!none.verseObjects.includes(undefined) && nodesOf(none) === nodesOf(lam345), `cleared: the heading stays (got ${shape(none)})`);
+    const again = type(none, "Offscouring you make us.");
+    assert(shape(again) === "Offscouring you make us . qa AYIN", `cleared with its \\q1, typed again: the heading follows the words (got ${shape(again)})`);
+    // Only the words cleared.
+    const bare = type(lam345, "\\q1");
+    const back = type(bare, "Offscouring you make us. \\q1");
+    assert(shape(back) === "Offscouring you make us . qa AYIN q1", `words cleared, typed again: heading after them, one \\q1 (got ${shape(back)})`);
+    const other = type(bare, "Offscouring \\q2 you make us. \\q1");
+    assert(shape(other) === "Offscouring q2 you make us . qa AYIN q1", `typed again on two lines (got ${shape(other)})`);
+    // The same row read back from the export.
+    const out = usfm.toUSFM({ headers: [], chapters: { 1: { 1: bare } } }, { forcedNewLines: true });
+    const read = tree(usfm.toJSON(out).chapters["1"]["1"]);
+    assert(shape(type(read, "Offscouring you make us. \\q1")) === "Offscouring you make us . qa AYIN q1", "words cleared, exported and imported, typed again");
+  }
+  {
+    // A chapter front: the heading stays first, with no marker nobody typed.
+    assert(shape(type(front, "Hello \\q1")) === "qa ALEPH Hello q1", `front, a word before its \\q1 (got ${shape(type(front, "Hello \\q1"))})`);
+    const alone = { verseObjects: front.verseObjects.slice(0, 2) };
+    const typed = type(alone, "Hello");
+    assert(shape(typed) === "qa ALEPH Hello", `front with only the heading, a word typed (got ${shape(typed)})`);
+    assert(extractEditableText(typed) === "Hello", `front: the word stays verse text (got ${JSON.stringify(extractEditableText(typed))})`);
+  }
+
+  // Two verses bridged into one row: the heading now sits between body words.
+  {
+    const bridged = { verseObjects: [...lam345.verseObjects, ...lam416.verseObjects] };
+    const r = smartEditVerse(bridged, extractEditableText(bridged), extractEditableText(bridged).replace("peoples. ", "nations. "));
+    const vo = r.content.verseObjects;
+    const i = vo.findIndex((n) => n.tag === "qa");
+    assert(extractPlainText({ verseObjects: vo.slice(0, i) }).endsWith("the nations.") && vo[i + 1].text === "AYIN" && vo[i + 3].tag === "q1", "bridge: the first heading stays between the two verses");
+    // The break after it can't go: the next verse would become heading text.
+    const cut = extractEditableText(bridged).replace("peoples. \\q1 The face", "peoples. The face");
+    const c = smartEditVerse(bridged, extractEditableText(bridged), cut).content;
+    assert(extractPlainText(c) === extractPlainText(bridged) && c.verseObjects.filter((n) => n.tag === "qa").length === 2, "bridge: removing the break after a heading keeps both headings and every body word");
+  }
 }
 
 if (failed > 0) {

@@ -19,7 +19,7 @@
 // Pure insertions (oldLen === 0) and pure deletions (newSubstring === "")
 // flow through the localized rewrite path too.
 
-import { normalizeEditable, isInFlowMarker, isCharacterWrapper, isAcrosticHeading, isHeaderLabelNode, isWordLabelNode, isSpeakerLabelNode, headerLabelText, rewriteHeaderLabel, liftMarkerText, extractPlainText, extractEditableText, noteHasTrailingSpace } from "./usfm.ts";
+import { foldAcrosticHeadings, unfoldAcrosticHeadings, isTsMilestone, normalizeEditable, isInFlowMarker, isCharacterWrapper, isAcrosticHeading, isHeaderLabelNode, isWordLabelNode, isSpeakerLabelNode, headerLabelText, rewriteHeaderLabel, liftMarkerText, extractPlainText, extractEditableText, noteHasTrailingSpace } from "./usfm.ts";
 import { reassembleAlignment } from "./alignmentReassembly.ts";
 import { nfc } from "./hebrew.ts";
 import { hoistOpeningPunctuation, concatVerseText, OPENING_PUNCT_RE } from "./openingPunct.ts";
@@ -1573,11 +1573,129 @@ export function smartReplaceVerse(
   replaceText: string,
   options: { findReplace?: boolean; typed?: boolean } = {},
 ): SmartReplaceResult {
-  return withWordLabelsAsText(
-    content,
+  return withHeadingsAside(content, (shown) => withWordLabelsAsText(
+    shown,
     (c) => smartReplaceVerseInner(c, plainText, regex, matchStartInPlain, matchLenInPlain, replaceText, options),
     { speechStart: options.findReplace === true },
-  );
+  ));
+}
+
+// An acrostic heading written as words (`\qa \w AYIN\w*`, foldAcrosticHeadings
+// in usfm.ts) is in neither the plain nor the editable text, so the engine must
+// not see it: the word tiers would edit or drop the letter, and the marker tiers
+// place the line marker after it in front of it (`\q1 \qa AYIN`), which opens
+// the next verse inside the heading (#1599). For one edit its nodes are taken out
+// of the verse, and then put back untouched. Unlike a `\sp` label
+// (withWordLabelsAsText) this never refuses an edit; see putHeadingBack.
+function withHeadingsAside(content: unknown, run: (content: unknown) => SmartReplaceResult): SmartReplaceResult {
+  const vo = (content as { verseObjects?: unknown[] } | null)?.verseObjects;
+  const folded = Array.isArray(vo) ? foldAcrosticHeadings(vo) : vo;
+  if (!Array.isArray(folded) || folded === vo) return run(content);
+  const held: { heading: unknown; at: number }[] = [];
+  const stripped: unknown[] = [];
+  for (const n of folded) {
+    if ((n as { foldedFrom?: unknown[] }).foldedFrom) held.push({ heading: n, at: stripped.length });
+    else stripped.push(n);
+  }
+  const shown = { ...(content as Record<string, unknown>), verseObjects: stripped };
+  const result = run(shown);
+  if (result.content === shown) return { ...result, content };
+  let out = (result.content as { verseObjects?: unknown[] } | null)?.verseObjects ?? [];
+  // Last heading first: an earlier one goes in before it. They stay folded until
+  // all are in, so none can land inside another.
+  let limit = out.length;
+  for (const h of [...held].reverse()) [out, limit] = putHeadingBack(out, h.heading, stripped, h.at, limit);
+  return { ...result, content: { ...(result.content as Record<string, unknown>), verseObjects: renumberTargetOccurrences(unfoldAcrosticHeadings(out)) } };
+}
+
+const markerTags = (nodes: unknown[]): string[] => nodes.filter((n) => isTopLineMarker(n) && !(n as { foldedFrom?: unknown }).foldedFrom).map((n) => String((n as { tag?: unknown }).tag));
+
+// Puts one held (folded) heading back at or before `limit`; returns the tree and
+// where the heading went.
+//
+// A heading with nothing at all before it opens a chapter front: it stays first.
+// Any other heads the verse after the words before it, and always keeps a node
+// before it (the "\n" usfm-js reads for an emptied `\v 45`), so a verse whose
+// text was cleared is not taken for a front when it is typed again.
+//
+// Its place is the gap between the same body words as before (all of them, for
+// the usual heading), in front of a line marker or at the verse end. Of several
+// such places (`\ts\*` then `\q1`), the one that keeps the most line markers on
+// the side they were on wins, then the one in front of the same marker.
+function putHeadingBack(out: unknown[], heading: unknown, stripped: unknown[], at: number, limit: number): [unknown[], number] {
+  const text = (s: string) => ({ type: "text", text: s });
+  if (at === 0) return [[heading, ...spacedAfter(heading, out)], 0];
+  const old = bodyWordLayout(stripped).words;
+  const now = bodyWordLayout(out).words;
+  const before = bodyWordLayout(stripped.slice(0, at)).words.length;
+  // The words the heading may stand between, as a count of words before it. A
+  // deleted word can read as either of two equal ones ("the peoples. The face"),
+  // so match from the front and from the back and allow both.
+  let min = 0;
+  let max = now.length;
+  let reworded = false;
+  if (before === old.length) min = max;
+  else {
+    const front = matchWords(old, now);
+    const back = matchWords([...old].reverse(), [...now].reverse()).reverse().map((i) => (i < 0 ? i : now.length - 1 - i));
+    const lead = (m: number[]) => Math.max(-1, ...m.slice(0, before)) + 1;
+    const tail = (m: number[]) => m.slice(before).find((i) => i >= 0) ?? now.length;
+    min = Math.min(lead(front), lead(back));
+    max = Math.max(tail(front), tail(back));
+    // Every word before the heading is still there and the one after it is not:
+    // a new word in between replaced that one, so it stays after the heading.
+    reworded = front.slice(0, before).every((i) => i >= 0) && front[before] < 0;
+  }
+  const oldBefore = markerTags(stripped.slice(0, at));
+  const oldAfter = markerTags(stripped.slice(at));
+  const kept = (a: string[], b: string[]) => matchWords(a, b).filter((i) => i >= 0).length;
+  // `off`: words between a place and the allowed range. A milestone can hold the
+  // words on both sides, which leaves no place in range: take the nearest.
+  let place = { i: limit, off: Infinity, score: -1 };
+  let gap = -1;
+  let gapWords = -1;
+  for (let i = 0; i <= limit; i++) {
+    const words = bodyWordLayout(out.slice(0, i)).words.length;
+    const off = Math.max(min - words, words - max, 0);
+    if (off === 0 && (gap < 0 || !reworded || words === gapWords)) [gap, gapWords] = [i, words];
+    if (i < out.length && !isTopLineMarker(out[i])) continue;
+    const after = markerTags(out.slice(i));
+    const score = 2 * (kept(oldBefore, markerTags(out.slice(0, i))) + kept(oldAfter, after)) + (after[0] === oldAfter[0] ? 1 : 0);
+    if (off < place.off || (off === place.off && score > place.score)) place = { i, off, score };
+  }
+  const i = place.off > 0 && gap >= 0 ? gap : place.i;
+  // Only in a row that holds two verses (a bridge): the line break after the
+  // heading was removed, so on Door43 the next verse would be heading text. The
+  // break goes back, whole: a `\ts\*` alone does not end the heading's line.
+  let rest = out.slice(i);
+  const broke = lineBreakRun(stripped.slice(at));
+  if (broke.length > 0 && before < old.length && bodyWordLayout(rest).words.length > 0 && lineBreakRun(rest).length === 0) {
+    const divider = isTsMilestone(rest[0]) ? 1 : 0;
+    rest = [...rest.slice(0, divider), ...(divider ? broke.slice(-1) : broke), ...rest.slice(divider)];
+  }
+  const lead = i === 0 ? [text("\n")] : out.slice(0, i);
+  return [[...lead, heading, ...spacedAfter(heading, rest)], lead.length];
+}
+
+// The nodes up to and including the first paragraph or poetry marker, when only
+// white space and `\ts\*` stand before it; else none.
+function lineBreakRun(nodes: unknown[]): unknown[] {
+  for (let i = 0; i < nodes.length; i++) {
+    if (isTsMilestone(nodes[i])) continue;
+    if (isTopLineMarker(nodes[i])) return nodes.slice(0, i + 1);
+    const o = nodes[i] as { type?: unknown; text?: unknown } | null;
+    if (o?.type !== "text" || /\S/.test(String(o.text ?? ""))) return [];
+  }
+  return [];
+}
+
+// `rest` with a space first when a word would otherwise fuse with the heading's
+// last one.
+function spacedAfter(heading: unknown, rest: unknown[]): unknown[] {
+  const last = (heading as { foldedFrom: { text?: string }[] }).foldedFrom.at(-1);
+  const next = rest[0] as { text?: unknown } | undefined;
+  if (!next || isTopLineMarker(next) || /\s$/.test(last?.text ?? "") || /^\s/.test(String(next.text ?? ""))) return rest;
+  return [{ type: "text", text: " " }, ...rest];
 }
 
 // A `\sp` label written as words (#1350) is stored with its `\w` words as the
@@ -3597,7 +3715,7 @@ export function smartEditVerse(
   // the old behavior. (#606)
   opts: { capturedFromDom?: boolean } = {},
 ): SmartReplaceResult {
-  return withWordLabelsAsText(content, (c) => smartEditVerseInner(c, oldPlain, newPlain, opts));
+  return withHeadingsAside(content, (shown) => withWordLabelsAsText(shown, (c) => smartEditVerseInner(c, oldPlain, newPlain, opts)));
 }
 
 function smartEditVerseInner(

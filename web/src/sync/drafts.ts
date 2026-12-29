@@ -36,6 +36,7 @@ import { takeOwnVerseOp } from "./ownVerseOps";
 import { createDraftSnapshot, dedupeByKeys } from "./draftSnapshot";
 import { createDraftWriteCoalescer } from "./draftWriteCoalescer";
 import { createDraftDbConnection } from "./draftDb";
+import { createOldDraftText } from "./oldDraftText";
 export { pinVerseBase, peekPinnedVerseBase, pinEpoch, type VerseBaseHold } from "./versePin";
 
 const DB_NAME = "bible-editor-drafts";
@@ -64,6 +65,8 @@ export interface DraftRecord {
   // "Save Num 20:1 ULT?" without parsing the key. Verse drafts carry
   // book/chapter/verse/bibleVersion; row drafts carry kind/id/book.
   meta: DraftMeta;
+  // Verse text typed without acrostic letters (#1599); see oldDraftText.ts.
+  headingsOut?: true;
 }
 
 export type DraftMeta =
@@ -110,6 +113,7 @@ const withDb = conn.run;
 // subscription (and survive the reload regardless, so a missed prompt there is
 // not data loss).
 const pendingKeys = new Set<string>();
+const oldText = createOldDraftText((key) => pendingKeys.has(key));
 
 // Release the verse-base pin for `key` — unless a draft session has (re)started
 // meanwhile. Callers decide to unpin from an ASYNC drafts.get snapshot, and a
@@ -151,11 +155,17 @@ export function hasUnsavedDrafts(): boolean {
 async function listAll(): Promise<DraftRecord[]> {
   const all = (await withDb((d) => d.getAll(STORE))) as DraftRecord[];
   all.sort((a, b) => a.updatedAt - b.updatedAt);
+  for (const rec of all) oldText.seen(rec.key, rec);
   return all;
 }
 
-const snapshot = createDraftSnapshot<DraftRecord>(listAll, (key) =>
-  withDb((d) => d.get(STORE, key)));
+async function readDraft(key: string): Promise<DraftRecord | undefined> {
+  const rec = (await withDb((d) => d.get(STORE, key))) as DraftRecord | undefined;
+  oldText.seen(key, rec);
+  return rec;
+}
+
+const snapshot = createDraftSnapshot<DraftRecord>(listAll, readDraft);
 const draftChannel = typeof BroadcastChannel !== "undefined"
   ? new BroadcastChannel("be-draft-changes") : null;
 draftChannel?.addEventListener("message", (event: MessageEvent) => {
@@ -276,15 +286,21 @@ export const drafts = {
       updatedAt: Date.now(),
       generation,
       meta,
+      ...oldText.stamp(key, meta.kind),
     };
     // Coalesced (#901): written now for the first keystroke of a burst, else
     // as the trailing write of the current interval.
     writes.write(key, rec);
   },
 
+  // True while `key`'s typing may hold an acrostic letter from before #1599.
+  hasOldText(key: string): boolean {
+    return oldText.has(key);
+  },
+
   async get(key: string): Promise<DraftRecord | undefined> {
     await writes.flush(key);
-    const rec = (await withDb((d) => d.get(STORE, key))) as DraftRecord | undefined;
+    const rec = await readDraft(key);
     if (rec) return rec;
     // One-time tolerance for the pre-book row key format ("row:{kind}:{id}").
     // On a miss, check whether a legacy record exists whose meta says it
@@ -313,6 +329,7 @@ export const drafts = {
     // A queued backup must never land after the clear and resurrect it.
     writes.cancel(key);
     pendingKeys.delete(key);
+    oldText.drop(key);
     latestGenerationByKey.delete(key);
     unpinVerseBaseUnlessHeld(key);
     const release = snapshot.beginMutation(key);
@@ -382,6 +399,9 @@ export const drafts = {
       pendingKeys.delete(key);
       unpinVerseBaseUnlessHeld(key, epoch);
     }
+    // Now, not at the next read of the store: the next typing is new text. Newer
+    // typing on top of the old text is still pending and keeps the mark.
+    oldText.seen(key, undefined);
     notify(key);
     return true;
   },
@@ -445,6 +465,7 @@ function releaseLocalBookkeeping(key: string, generation: string, epoch?: number
   if (latestGenerationByKey.get(key) !== generation) return;
   latestGenerationByKey.delete(key);
   pendingKeys.delete(key);
+  oldText.seen(key, undefined);
   unpinVerseBaseUnlessHeld(key, epoch);
 }
 

@@ -41,6 +41,7 @@
 // is authoritative again.
 
 import type { ChapterPayload, RowKind, TnRow, TqRow, TwlRow, VerseDto, VerseStatus } from "../sync/api";
+import { withBodyPlainText } from "./usfm.ts";
 
 export interface VerseLike {
   verse: number;
@@ -72,7 +73,15 @@ export function reduceVerses(
   };
   const after = step(before);
   if (after === before) return prev;
-  const next: ChapterData = { ...prev, verses: { ...prev.verses, [bibleVersion]: after.verses } };
+  // A row from the server (WS event, PATCH result, bridge/split) carries the
+  // stored plain_text, which holds an acrostic heading's letter (#1599).
+  let verses = after.verses;
+  for (const [n, row] of Object.entries(after.verses)) {
+    if (row === before.verses[Number(n)]) continue;
+    const shown = withBodyPlainText(row);
+    if (shown !== row) verses = { ...verses, [n]: shown };
+  }
+  const next: ChapterData = { ...prev, verses: { ...prev.verses, [bibleVersion]: verses } };
   if (after.tombstones !== before.tombstones) {
     next.verseTombstones = { ...(prev.verseTombstones ?? {}), [bibleVersion]: after.tombstones };
   }

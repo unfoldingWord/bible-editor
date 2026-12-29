@@ -25,7 +25,7 @@
 // matches raw with no further work.
 
 import { nfc } from "./hebrew.ts";
-import { isAcrosticHeading, isCharacterWrapper, isHeaderLabelNode, isInFlowMarker, isTsMilestone, liftMarkerText, noteHasTrailingSpace } from "./usfm.ts";
+import { foldAcrosticHeadings, isAcrosticHeading, isCharacterWrapper, isHeaderLabelNode, isInFlowMarker, isTsMilestone, liftMarkerText, noteHasTrailingSpace } from "./usfm.ts";
 
 // U+2060 WORD JOINER glues UHB clitic morphemes to their host word
 // (הָ⁠אֶ֧בֶן); U+200D ZERO WIDTH JOINER plays the same role in some corpora.
@@ -1141,7 +1141,9 @@ function segmentByParagraphs(
       if (isAcrosticHeading(o)) {
         const label = String(o["content"] ?? o["text"] ?? "").replace(/\n+$/, "");
         segments.push({
-          wrapper: "be-qa",
+          // A label written as words is not in any plain_text (#1599), which
+          // overlayFindMarks has to know: it skips `be-qa-words` text.
+          wrapper: Array.isArray(o["foldedFrom"]) ? "be-qa be-qa-words" : "be-qa",
           tag: "qa",
           html: escapeHtml(label),
           isBlank: false,
@@ -1257,7 +1259,7 @@ function segmentByParagraphs(
   // Split any leading punctuation usfm-js parked on a marker node (`\q2 “…`)
   // into a following text node so it renders at the start of its poetic line
   // instead of vanishing. No-op when no marker carries text.
-  walk(liftMarkerText(verseObjects));
+  walk(liftMarkerText(foldAcrosticHeadings(verseObjects)));
   return segments;
 }
 
@@ -1691,9 +1693,10 @@ export function overlayFindMarks(
 
 // Where a tag token sits in the element stack, and whether it opens a chip
 // label (`span.be-tok`) — the literal "\p"/"\q1" text that exists only in
-// the editable chip render and in no plain_text.
+// the editable chip render and in no plain_text. An acrostic heading written as
+// words (`be-qa-words`) is in no plain_text either, so it counts as one (#1599).
 function classifyTag(tag: string): { kind: "open" | "close" | "self"; isChip: boolean } {
   if (tag.startsWith("</")) return { kind: "close", isChip: false };
   if (/\/\s*>$/.test(tag)) return { kind: "self", isChip: false };
-  return { kind: "open", isChip: /class="[^"]*\bbe-tok\b/.test(tag) };
+  return { kind: "open", isChip: /class="[^"]*\b(?:be-tok|be-qa-words)\b/.test(tag) };
 }

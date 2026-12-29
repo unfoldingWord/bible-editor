@@ -704,6 +704,32 @@ console.log("\n[verse PATCH nests a flat \\sp word label before storing (#1354)]
   eq(stored2.plain_text, "Wine. He ran away.", "…with the plain_text as sent");
 }
 
+// #1599: the web app's text leaves out the letter of an acrostic heading written
+// as words. The stored column keeps it, as the import derives it, or the nightly
+// compare would see a changed row. The tree is stored exactly as sent (flat).
+console.log("\n[verse PATCH keeps an acrostic heading's letter in the stored plain_text (#1599)]");
+{
+  const { sqlite, req } = freshApp();
+  seed(sqlite);
+  const content = {
+    verseObjects: [
+      { type: "text", text: "of the nations.\n" },
+      { tag: "qa", nextChar: " ", type: "quote" },
+      { text: "AYIN", tag: "w", type: "word", occurrence: "1", occurrences: "1" },
+      { type: "text", text: "\n" },
+      { tag: "q1", nextChar: " ", type: "quote" },
+    ],
+  };
+  // From the new web app, and from a tab still on the old code.
+  for (const [i, sent] of ["of the nations.", "of the nations. AYIN"].entries()) {
+    const res = await req("PATCH", `/api/verses/${BOOK}/1/1/ULT`, { content, plain_text: sent }, 3 + i);
+    eq(res.status, 200, "headed verse saved");
+    const row = verseRow(sqlite, 1);
+    eq(row.plain_text, "of the nations. AYIN", `plain_text stored with the letter (client sent ${JSON.stringify(sent)})`);
+    eq(row.content_json, JSON.stringify(content), "the tree is stored as sent");
+  }
+}
+
 if (failed) {
   console.error(`\n${failed} assertion(s) failed`);
   process.exit(1);
