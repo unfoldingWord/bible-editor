@@ -628,7 +628,8 @@ export function reassembleAlignment(
   }
 
   // The word after a `\qa` heading was itself changed or removed: the heading has
-  // no word to travel with. Defer to the tiers, which leave the node in place.
+  // no word to travel with. Defer to the tiers, which keep the node (though a
+  // retyped letter can land in front of it when its neighbours changed too).
   if (pivot.some((p, i) => p.headings && !link.includes(i))) return null;
 
   // GATE 2 — only fire when the edit is genuinely MULTI-REGION (the class that

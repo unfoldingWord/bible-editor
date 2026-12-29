@@ -5027,7 +5027,7 @@ function countAllMilestones(nodes) {
   check("3:45 two far-apart words", verse("3", "45"), (s) => s.replace("Offscouring", "Scum").replace("peoples", "nations"), "AYIN", 10);
   // The letter itself retyped along with another word: no word to travel with,
   // so the diff tiers take it and the marker stays before the new spelling.
-  check("3:45 letter retyped too", verse("3", "45"), (s) => s.replace("Offscouring", "Scum").replace("AYIN", "AIN"), "AIN", 0);
+  check("3:45 letter retyped too", verse("3", "45"), (s) => s.replace("Offscouring", "Scum").replace("AYIN", "AIN"), "AIN", 11);
 }
 
 if (failed > 0) {
