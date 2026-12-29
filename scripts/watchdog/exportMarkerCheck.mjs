@@ -1,6 +1,6 @@
-// Sync watchdog: did tonight's export take headings, labels or footnotes out of
-// a ULT/UST file on Door43 (#1602)? READ-ONLY: Door43 GETs, plus one SELECT
-// done by collect.mjs.
+// Sync watchdog: did an export of the last day take headings, labels or footnotes
+// out of a ULT/UST file on Door43 (#1602, #1603)? READ-ONLY: Door43 GETs, plus
+// one SELECT done by collect.mjs.
 //
 // On 2026-12-29 our export removed two `\qa` acrostic headings from LAM ULT and
 // the watchdog reported nothing. An editor cannot remove most of these markers
@@ -19,11 +19,23 @@
 import { dcsResourceFile } from "../../api/src/dcsSources.ts";
 import { fetchFileAt, fetchFileCommits, isOurExportSubject } from "./exportRevertCheck.mjs";
 
-// The night's run and the same-day re-send of a run that died
-// (api/src/nightlyResend.ts).
-export const exportItemsSql = (day) => `SELECT book, resource, status, details_json FROM sync_run_log
-  WHERE run_id IN ('nightly-${day}','resend-${day}') AND event_type = 'item_terminal'
-    AND status IN ('success','failure') AND resource IN ('ult','ust') ORDER BY book, resource, run_id`;
+// One day's check covers the exports recorded in the 24 hours up to 07:00 UTC of
+// that day, whatever run sent them: the nightly, `manual-…`, `lock-push-…`, or
+// `resend-<the day before>` (api/src/nightlyResend.ts). The hour is after the
+// 05:30 nightly's exports (the latest so far was 06:41) and before the
+// watchdog's own start (02:17 US Central: 07:17 UTC in summer, 08:17 in winter),
+// so the period is over when it is read, and consecutive days leave no gap. A
+// nightly still exporting at 07:00 has the rest of its files checked the next day.
+// `occurred_at` is in milliseconds. The nightly's rows come first, so they are
+// the last to run out of time.
+const DAY_ENDS = "07:00:00Z";
+export function exportItemsSql(day) {
+  const end = Date.parse(`${day}T${DAY_ENDS}`);
+  return `SELECT run_id, run_id = 'nightly-${day}' AS tonight, occurred_at, book, resource, status, details_json
+  FROM sync_run_log
+  WHERE event_type = 'item_terminal' AND occurred_at >= ${end - 24 * 3_600_000} AND occurred_at < ${end}
+    AND status IN ('success','failure') AND resource IN ('ult','ust') ORDER BY tonight DESC, occurred_at`;
+}
 
 // Heading levels count as one marker (\s1 -> \s2 keeps the heading). \s5 is
 // left out: it is an old chunk divider, not a heading.
@@ -142,10 +154,12 @@ export function compareMarkers(before, after) {
   return { lost, moved };
 }
 
-// Each ULT/UST export of the night, in order, one result per pull request.
-// status:
+// Each ULT/UST export in `rows`, in order, one result per pull request. `run` is
+// the run that sent it, null for the night's own. status:
 //   checked      `lost` and `moved` hold compareMarkers()'s result
 //   not_checked  `reason` says why (PR not merged, failed fetch, ...)
+//   replaced     its PR is not on master and a later export of the same file
+//                (PR `replacedBy`) was checked, so this one removed nothing.
 // A success row with dcsChanged false is compared too: the export's branch
 // already held the bytes, and its PR can merge tonight. (A file equal to
 // master is recorded as a skip, which exportItemsSql leaves out.)
@@ -154,8 +168,8 @@ export function compareMarkers(before, after) {
 export function checkExportMarkers(rows, io, { budgetMs = 5 * 60_000, now = Date.now } = {}) {
   const started = now();
   const seen = new Set();
-  return rows.flatMap(({ book, resource, status, details_json }) => {
-    const out = { book, resource, prNumber: null };
+  const results = rows.flatMap(({ run_id, tonight, occurred_at, book, resource, status, details_json }) => {
+    const out = { book, resource, run: tonight ? null : run_id, at: occurred_at, prNumber: null };
     try {
       const details = JSON.parse(details_json ?? "{}");
       out.prNumber = details.prNumber ?? null;
@@ -172,6 +186,9 @@ export function checkExportMarkers(rows, io, { budgetMs = 5 * 60_000, now = Date
         isOurExportSubject(c?.commit?.message, book, resource) &&
         c.commit.message.split("\n")[0].includes(`(#${out.prNumber})`);
       const merge = io.commits(file.repo, file.path, (all) => all.some(ours)).find(ours);
+      // Only a `-be-` branch: a later export removes those and closes their PRs
+      // (pruneSupersededBranches). One staged for review stays open.
+      out.replaceable = !merge && String(details.branch).includes("-be-");
       if (!merge) throw new Error(`the merge of PR #${out.prNumber} not found on master (still open, closed, or renamed?)`);
       out.mergeSha = merge.sha;
       out.beforeSha = merge.parents?.[0]?.sha ?? null;
@@ -184,6 +201,12 @@ export function checkExportMarkers(rows, io, { budgetMs = 5 * 60_000, now = Date
     } catch (e) {
       return { ...out, status: "not_checked", reason: String(e?.message ?? e).slice(0, 300) };
     }
+  });
+  return results.map((r) => {
+    const later =
+      r.replaceable &&
+      results.find((x) => x.status === "checked" && x.book === r.book && x.resource === r.resource && x.at > r.at);
+    return later ? { ...r, status: "replaced", replacedBy: later.prNumber } : r;
   });
 }
 
@@ -199,7 +222,7 @@ const list = (items, show) =>
 // Lines for summary.md's list. `results` is null when the check itself failed
 // (the reason is in bundle.errors).
 export function exportMarkerLines(results) {
-  const head = "- Headings and footnotes removed by tonight's ULT/UST exports:";
+  const head = "- Headings and footnotes removed by the ULT/UST exports of the 24 hours to 07:00 UTC:";
   if (results == null) return [`${head} unknown (check failed)`];
   if (results.length === 0) return [`${head} no ULT/UST exports recorded`];
   const of = (status) => results.filter((r) => r.status === status);
@@ -208,7 +231,10 @@ export function exportMarkerLines(results) {
   const lost = checked.filter((r) => r.lost.length > 0);
   const moved = checked.filter((r) => r.moved.length > 0);
   const movedCount = moved.reduce((n, r) => n + r.moved.length, 0);
-  const name = (r) => `${r.book} ${r.resource.toUpperCase()}${r.prNumber ? ` (PR #${r.prNumber})` : ""}`;
+  const name = (r) => {
+    const from = [r.prNumber && `PR #${r.prNumber}`, r.run].filter(Boolean).join(", ");
+    return `${r.book} ${r.resource.toUpperCase()}${from ? ` (${from})` : ""}`;
+  };
   const lines = [
     `${head} ${checked.length} export(s) checked` +
       (lost.length
@@ -222,5 +248,9 @@ export function exportMarkerLines(results) {
   for (const r of lost) lines.push(`  - ${name(r)}: ${list(r.lost, (d) => `${d.ref} ${d.marker} ${d.before}->${d.after}`)}`);
   for (const r of moved) lines.push(`  - Moved, not lost: ${name(r)}: ${list(r.moved, (d) => `${d.ref} ${d.marker} to ${d.to}`)}`);
   for (const r of notChecked) lines.push(`  - NOT CHECKED: ${name(r)}: ${r.reason.replace(/\s+/g, " ")}`);
+  const outside = checked.filter((r) => r.run && !r.lost.length && !r.moved.length);
+  if (outside.length) lines.push(`  - Also checked, sent outside the nightly run, none removed: ${list(outside, name)}`);
+  const replaced = of("replaced");
+  if (replaced.length) lines.push(`  - Not merged, replaced by a later export: ${list(replaced, (r) => `${name(r)} by PR #${r.replacedBy}`)}`);
   return lines;
 }

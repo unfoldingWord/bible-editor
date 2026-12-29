@@ -318,8 +318,8 @@ for (const g of erc && revertMeta ? erc.groupRevertAlerts(revertMeta) : []) {
   else for (const a of [g.exportRevert, g.probablyOurs]) if (a) revertFailed.add(a.group);
 }
 
-// #1602: headings, labels and footnotes tonight's ULT/UST exports took out of
-// Door43's files. Loaded here for the same reason as exportRevertCheck.mjs.
+// #1602: headings, labels and footnotes the last day's ULT/UST exports took
+// out of Door43's files. Loaded here for the same reason as exportRevertCheck.mjs.
 const emc = await import("./exportMarkerCheck.mjs").catch((e) => {
   bundle.errors.push({ step: "load exportMarkerCheck.mjs", error: errorDetail(e) });
   return null;
@@ -405,7 +405,7 @@ const summary = [
     : `- Open review rows: unknown (query failed)`,
   tsvReviewFlagsLine(bundle.openReviews.tsv, { failed: tsvFailed }),
   ...(stc?.sourceTextLines(bundle.sourceText) ?? [`- Source text (UHB/UGNT) against Door43: unknown (check failed to load)`]),
-  ...(emc?.exportMarkerLines(bundle.exportMarkers) ?? [`- Headings and footnotes removed by tonight's ULT/UST exports: unknown (check failed to load)`]),
+  ...(emc?.exportMarkerLines(bundle.exportMarkers) ?? [`- Headings and footnotes removed by the ULT/UST exports of the 24 hours to 07:00 UTC: unknown (check failed to load)`]),
   `- Proposed resolve: ${proven.length} row(s), ${qualifying.length} editor alert(s)${proven.length ? " — see proposed-resolve.sql" : ""}`,
   ``,
   `## Undeployed data-loss fixes`,
