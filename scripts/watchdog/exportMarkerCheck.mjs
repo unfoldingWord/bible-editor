@@ -19,44 +19,73 @@
 import { dcsResourceFile } from "../../api/src/dcsSources.ts";
 import { fetchFileAt, fetchFileCommits, isOurExportSubject } from "./exportRevertCheck.mjs";
 
-export const exportItemsSql = (day) => `SELECT book, resource, details_json FROM sync_run_log
-  WHERE run_id = 'nightly-${day}' AND event_type = 'item_terminal' AND status = 'success'
-    AND resource IN ('ult','ust') ORDER BY book, resource`;
+// The night's run and the same-day re-send of a run that died
+// (api/src/nightlyResend.ts).
+export const exportItemsSql = (day) => `SELECT book, resource, status, details_json FROM sync_run_log
+  WHERE run_id IN ('nightly-${day}','resend-${day}') AND event_type = 'item_terminal'
+    AND status IN ('success','failure') AND resource IN ('ult','ust') ORDER BY book, resource, run_id`;
 
 // Heading levels count as one marker (\s1 -> \s2 keeps the heading). \s5 is
 // left out: it is an old chunk divider, not a heading.
 const WATCHED = /^(?:(qa|d|sp|r|f)|(s)[1-4]?|(ms)\d?)$/;
 
-// The file in order, cut at every \c and \v: [{ ref, points, counts }]. A
+// The longest verse bridge believed; a longer one is a typo, and listing its
+// verses could use up the memory.
+const MAX_BRIDGE = 200;
+
+// The words a marker carries: a footnote up to its \f*, a heading up to the
+// next chapter, verse or paragraph-level line. Word attributes, alignment and
+// markers inside it are dropped, so only the words are compared.
+function ownText(rest, isFootnote) {
+  const end = rest.search(isFootnote ? /\\f\*|\\[cv]\s/ : /\\[cv]\s|\n\s*\\(?!\+?w\b|zaln-|f\b)/);
+  return (end < 0 ? rest : rest.slice(0, end))
+    .replace(/\\zaln-[se][^\\]*\\\*/g, "")
+    .replace(/\|[^\\]*/g, "")
+    .replace(/\\\+?[a-z]+\d*\*?/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+// The file in order, cut at every \c and \v: [{ ref, points, texts }], where
+// `texts` holds each watched marker's own words: { "\\qa": ["AYIN"] }. A
 // marker belongs to the piece it is written in, so a heading written before
 // `\v 46` counts at 3:45, where the app stores it too. `points` are the
 // "chapter:verse" places covered (every verse of a bridge; 0 = chapter front).
 function readPieces(usfm) {
   let ch = 0;
-  const pieces = [{ ref: "front", points: ["0:0"], counts: {} }];
+  const pieces = [{ ref: "front", points: ["0:0"], texts: {} }];
   for (const m of usfm.matchAll(/\\c\s+(\d+)|\\v\s+(\d+)(?:-(\d+))?|\\\+?([a-z]+\d*)(?!\*)\b/g)) {
     if (m[1]) {
       ch = Number(m[1]);
-      pieces.push({ ref: `${ch}:front`, points: [`${ch}:0`], counts: {} });
+      pieces.push({ ref: `${ch}:front`, points: [`${ch}:0`], texts: {} });
     } else if (m[2]) {
       const from = Number(m[2]);
       const to = Math.max(from, Number(m[3] ?? from));
+      const ref = `${ch}:${from}${to > from ? `-${to}` : ""}`;
+      if (to - from >= MAX_BRIDGE) throw new Error(`verse bridge ${ref} is over ${MAX_BRIDGE} verses long, probably a typo`);
       const points = Array.from({ length: to - from + 1 }, (_, i) => `${ch}:${from + i}`);
-      pieces.push({ ref: `${ch}:${from}${to > from ? `-${to}` : ""}`, points, counts: {} });
+      pieces.push({ ref, points, texts: {} });
     } else {
       const w = m[4].match(WATCHED);
       const marker = w && `\\${w[1] ?? w[2] ?? w[3]}`;
-      const { counts } = pieces.at(-1);
-      if (marker) counts[marker] = (counts[marker] ?? 0) + 1;
+      if (marker) (pieces.at(-1).texts[marker] ??= []).push(ownText(usfm.slice(m.index + m[0].length), marker === "\\f"));
     }
   }
   return pieces;
 }
 
+// `list` minus one copy of each item in `gone`.
+function without(list, gone) {
+  const out = [...list];
+  for (const g of gone) if (out.includes(g)) out.splice(out.indexOf(g), 1);
+  return out;
+}
+
 // Pure. Watched markers a verse has fewer of in `after`: { lost, moved }, each
 // [{ ref, marker, before, after }]. A drop is `moved` (with `to`) when a
-// neighbouring verse or chapter front gained the same marker. Throws when
-// either text cannot be a whole file, because a cut-off one reads as clean.
+// neighbouring verse or chapter front gained the same marker with the same
+// words; another footnote added next door does not excuse the lost one. Throws
+// when either text cannot be a whole file: a cut-off one reads as clean.
 export function compareMarkers(before, after) {
   const sides = [readPieces(before), readPieces(after)];
   const ends = sides.map((pieces) => {
@@ -75,31 +104,36 @@ export function compareMarkers(before, after) {
   sides.forEach((pieces, side) => {
     for (const p of pieces) {
       if (!byRef.has(p.ref)) {
-        byRef.set(p.ref, { ref: p.ref, from: at.get(p.points[0]), to: at.get(p.points.at(-1)), counts: [{}, {}] });
+        byRef.set(p.ref, { ref: p.ref, from: at.get(p.points[0]), to: at.get(p.points.at(-1)), texts: [{}, {}] });
       }
-      const counts = byRef.get(p.ref).counts[side];
-      for (const [k, n] of Object.entries(p.counts)) counts[k] = (counts[k] ?? 0) + n;
+      const texts = byRef.get(p.ref).texts[side];
+      for (const [marker, own] of Object.entries(p.texts)) (texts[marker] ??= []).push(...own);
     }
   });
   const drops = [];
   const gains = [];
-  for (const { ref, from, to, counts: [a, b] } of [...byRef.values()].sort((x, y) => x.from - y.from || x.to - y.to)) {
+  for (const { ref, from, to, texts: [a, b] } of [...byRef.values()].sort((x, y) => x.from - y.from || x.to - y.to)) {
     for (const marker of new Set([...Object.keys(a), ...Object.keys(b)])) {
-      const d = { ref, marker, before: a[marker] ?? 0, after: b[marker] ?? 0 };
+      const [was, is] = [a[marker] ?? [], b[marker] ?? []];
+      const d = { ref, marker, before: was.length, after: is.length };
       const n = d.after - d.before;
-      if (n !== 0) (n < 0 ? drops : gains).push({ d, from, to, left: Math.abs(n) });
+      if (n < 0) drops.push({ d, from, to, left: -n, texts: without(was, is) });
+      if (n > 0) gains.push({ d, from, to, left: n, texts: without(is, was) });
     }
   }
   const lost = [];
   const moved = [];
   for (const x of drops) {
     const into = [];
-    for (const g of gains) {
-      if (g.d.marker !== x.d.marker || g.from > x.to + 1 || x.from > g.to + 1) continue;
-      const n = Math.min(x.left, g.left);
-      if (n === 0) continue;
-      x.left -= n;
-      g.left -= n;
+    for (const text of x.texts) {
+      if (x.left === 0) break;
+      const g = gains.find(
+        (y) => y.left > 0 && y.d.marker === x.d.marker && y.from <= x.to + 1 && x.from <= y.to + 1 && y.texts.includes(text),
+      );
+      if (!g) continue;
+      g.texts = without(g.texts, [text]);
+      g.left--;
+      x.left--;
       into.push(g.d.ref);
     }
     if (x.left > 0) lost.push(x.d);
@@ -108,18 +142,28 @@ export function compareMarkers(before, after) {
   return { lost, moved };
 }
 
-// Each successful ULT/UST export of the night, in order. status:
+// Each ULT/UST export of the night, in order, one result per pull request.
+// status:
 //   checked      `lost` and `moved` hold compareMarkers()'s result
-//   unchanged    the export pushed nothing to Door43
 //   not_checked  `reason` says why (PR not merged, failed fetch, ...)
-// `io` holds the two Door43 reads, injectable for tests.
-export function checkExportMarkers(rows, io) {
-  return rows.map(({ book, resource, details_json }) => {
+// A success row with dcsChanged false is compared too: the export's branch
+// already held the bytes, and its PR can merge tonight. (A file equal to
+// master is recorded as a skip, which exportItemsSql leaves out.)
+// `io` holds the two Door43 reads and `now` the clock, injectable for tests.
+// The time limit is checked before each export, not inside one.
+export function checkExportMarkers(rows, io, { budgetMs = 5 * 60_000, now = Date.now } = {}) {
+  const started = now();
+  const seen = new Set();
+  return rows.flatMap(({ book, resource, status, details_json }) => {
     const out = { book, resource, prNumber: null };
     try {
       const details = JSON.parse(details_json ?? "{}");
-      if (details.dcsChanged === false) return { ...out, status: "unchanged" };
       out.prNumber = details.prNumber ?? null;
+      if (status === "failure") throw new Error(`the export failed: ${details.dcsSkippedReason ?? "no reason recorded"}`);
+      const key = `${book} ${resource} ${out.prNumber}`;
+      if (out.prNumber && seen.has(key)) return [];
+      seen.add(key);
+      if (now() - started >= budgetMs) throw new Error(`time limit of ${budgetMs / 1000}s used up`);
       if (!out.prNumber) throw new Error("no pull request number recorded");
       const file = dcsResourceFile(book, resource);
       if (!file) throw new Error("no Door43 file for it");
@@ -161,17 +205,18 @@ export function exportMarkerLines(results) {
   const of = (status) => results.filter((r) => r.status === status);
   const checked = of("checked");
   const notChecked = of("not_checked");
-  const unchanged = of("unchanged").length;
   const lost = checked.filter((r) => r.lost.length > 0);
   const moved = checked.filter((r) => r.moved.length > 0);
+  const movedCount = moved.reduce((n, r) => n + r.moved.length, 0);
   const name = (r) => `${r.book} ${r.resource.toUpperCase()}${r.prNumber ? ` (PR #${r.prNumber})` : ""}`;
   const lines = [
     `${head} ${checked.length} export(s) checked` +
-      (unchanged ? `, ${unchanged} changed nothing on Door43` : "") +
       (lost.length
         ? `, **CHECK THIS: fewer in ${lost.reduce((n, r) => n + r.lost.length, 0)} place(s)**. Not proof of a loss: a footnote or ` +
           `label can be deleted on purpose. A heading is listed under the verse it follows in the file`
-        : ", none") +
+        : movedCount
+          ? `, 0 lost, ${movedCount} moved to a neighbouring verse`
+          : ", none") +
       (notChecked.length ? `${lost.length ? ". Also" : ", but"} **${notChecked.length} NOT CHECKED**, so not a clean result` : ""),
   ];
   for (const r of lost) lines.push(`  - ${name(r)}: ${list(r.lost, (d) => `${d.ref} ${d.marker} ${d.before}->${d.after}`)}`);

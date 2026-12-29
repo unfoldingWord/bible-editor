@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 
-import { checkExportMarkers, compareMarkers, exportMarkerLines } from "./exportMarkerCheck.mjs";
+import { checkExportMarkers, compareMarkers, exportItemsSql, exportMarkerLines } from "./exportMarkerCheck.mjs";
 
 // Door43's en_ult 25-LAM.usfm before and after our PR #7192 (2026-12-29), cut
 // to 3:45-46 and 4:16-17.
@@ -67,6 +67,29 @@ test("a heading that moved to the neighbouring verse is moved, not lost", () => 
   assert.deepEqual([moved(two, one), lost(two, one)], [["1:1 \\f to 1:2"], ["1:3 \\f 1->0"]]);
 });
 
+test("a different note or heading next door is a loss, not a move", () => {
+  const usfm = (one, two) => `\\c 1\n\\v 1 a${one}\n\\v 2 b${two}\n\\v 3 c\n`;
+  const old = "\\f + \\ft Old \\fqa note\\fqa*.\\f*";
+  const other = "\\f + \\ft Another\\f*";
+  assert.deepEqual(lost(usfm(old, ""), usfm("", other)), ["1:1 \\f 1->0"]);
+  assert.deepEqual(moved(usfm(old, ""), usfm("", other)), []);
+  // Two notes in the verse: the one that left is the one looked for next door.
+  assert.deepEqual(moved(usfm(old + other, ""), usfm(other, old)), ["1:1 \\f to 1:2"]);
+  assert.deepEqual(lost(usfm(old + other, ""), usfm(old, old)), ["1:1 \\f 2->1"]);
+  // A word-marked heading matches on its words, whatever its attributes or line breaks.
+  const qa = (w, n) => `\n\\qa \\w ${w}|x-occurrence="${n}" x-occurrences="${n}"\\w*`;
+  assert.deepEqual(moved(usfm(qa("AYIN", 1), ""), usfm("", qa("AYIN", 2))), ["1:1 \\qa to 1:2"]);
+  assert.deepEqual(lost(usfm(qa("AYIN", 1), ""), usfm("", qa("PE", 1))), ["1:1 \\qa 1->0"]);
+  const d = (sep) => `\n\\d \\w A|x-occurrence="1"\\w*${sep}\\w psalm|x-occurrence="1"\\w*\n\\q1`;
+  assert.deepEqual(moved(usfm(d("\n"), ""), usfm("", d(" "))), ["1:1 \\d to 1:2"]);
+  assert.deepEqual(lost(usfm(d("\n"), ""), usfm("", "\n\\d \\w A\\w*\n\\w song\\w*")), ["1:1 \\d 1->0"]);
+});
+
+test("an absurd verse bridge is refused", () => {
+  const bad = "\\c 1\n\\v 5-60000000 a\n";
+  assert.throws(() => compareMarkers(bad, bad), /1:5-60000000 .*typo/);
+});
+
 test("a file with no verses, or one that stops early, is refused rather than compared", () => {
   assert.throws(() => compareMarkers("", AFTER), /no verses/);
   assert.throws(() => compareMarkers(BEFORE, "<html>"), /no verses/);
@@ -75,7 +98,7 @@ test("a file with no verses, or one that stops early, is refused rather than com
 
 const sha = (c) => c.repeat(40);
 const row = (over = {}, book = "LAM", resource = "ult") => ({
-  book, resource, details_json: JSON.stringify({ dcsChanged: true, prNumber: 7192, ...over }),
+  book, resource, status: "success", details_json: JSON.stringify({ dcsChanged: true, prNumber: 7192, ...over }),
 });
 const commit = (id, subject, parents) => ({ sha: sha(id), commit: { message: subject }, parents: parents.map((p) => ({ sha: sha(p) })) });
 const MERGE = commit("a", "bible-editor: LAM ult → master (#7192)\n\nCo-authored-by: x", ["b"]);
@@ -84,7 +107,7 @@ const door43 = (commits, files = { a: AFTER, b: BEFORE }) => ({
   commits: () => commits,
   fileAt: (_repo, _path, s) => {
     if (files[s[0]] == null) throw new Error(`Door43 has no ${s}`);
-    return { text: files[s[0]], blobSha: `blob-${files[s[0]].length}` };
+    return { text: files[s[0]], blobSha: `blob of ${files[s[0]]}` };
   },
 });
 const text = (r) => exportMarkerLines(r).join("\n");
@@ -102,6 +125,10 @@ test("the merge is compared with its first parent, not with the next commit in t
 test("anything that stops the comparison reads as not checked, never as clean", () => {
   const cases = [
     [row({ prNumber: null, prReason: "error" }), door43([MERGE]), /no pull request number/],
+    [row({ prNumber: null, dcsChanged: false }), door43([MERGE]), /no pull request number/],
+    [{ ...row({ prNumber: null, dcsSkippedReason: "error:Worker exceeded memory limit." }), status: "failure" }, door43([MERGE]),
+      /export failed: error:Worker exceeded memory limit/],
+    [row(), door43([MERGE], { a: AFTER, b: BEFORE + "\\v 18-999 x" }), /4:18-999/],
     [{ ...row(), details_json: null }, door43([MERGE]), /no pull request number/],
     [{ ...row(), details_json: "{" }, door43([MERGE]), /JSON/],
     [row(), door43([commit("c", "bible-editor: LAM ult → master (#719)", ["b"])]), /PR #7192 not found/],
@@ -127,12 +154,37 @@ test("one failing export does not hide the others", () => {
   assert.match(text(r), /JER ULT.*no pull request number/);
 });
 
-test("an export with no Door43 change is not an error, and a clean night says so", () => {
-  const same = checkExportMarkers([row({ dcsChanged: false, prNumber: null })], door43([]));
-  assert.equal(same[0].status, "unchanged");
-  assert.doesNotMatch(text(same), /NOT CHECKED|CHECK THIS/);
+test("an export whose branch already held the bytes is still compared when its PR merged", () => {
+  // dcsChanged false: last night's open PR already carried this file, and it can merge tonight.
+  const r = checkExportMarkers([row({ dcsChanged: false })], door43([MERGE]));
+  assert.deepEqual([r[0].status, r[0].lost.map((d) => d.ref)], ["checked", ["3:45", "4:16"]]);
+});
+
+test("the nightly run and the same-day re-send are both read, each PR once", () => {
+  const sql = exportItemsSql("2026-12-29");
+  assert.match(sql, /'nightly-2026-12-29'/);
+  assert.match(sql, /'resend-2026-12-29'/);
+  const again = commit("c", "bible-editor: LAM ult → master (#7200)", ["a"]);
+  const io = door43([again, MERGE], { a: AFTER, b: BEFORE, c: AFTER.replace("\\qa", "") });
+  const r = checkExportMarkers([row(), row({ dcsChanged: false }), row({ prNumber: 7200 })], io);
+  assert.deepEqual(r.map((x) => [x.prNumber, x.lost.length]), [[7192, 2], [7200, 1]]);
+});
+
+test("exports left when the time is up are not checked", () => {
+  let t = 0;
+  const io = door43([MERGE]);
+  const slow = { ...io, commits: () => ((t += 60_000), io.commits()) };
+  const r = checkExportMarkers([row(), row({ prNumber: 1 }, "JER")], slow, { budgetMs: 50_000, now: () => t });
+  assert.deepEqual(r.map((x) => x.status), ["checked", "not_checked"]);
+  assert.match(text(r), /NOT CHECKED: JER ULT \(PR #1\): time limit of 50s used up/);
+});
+
+test("headline: clean, moved, no exports, failed check", () => {
   const clean = checkExportMarkers([row()], door43([MERGE], { a: BEFORE, b: AFTER }));
   assert.match(text(clean), /1 export\(s\) checked, none$/);
+  const one = "\\c 1\n\\v 1 a\n\\s T\n\\v 2 b\n";
+  const movedOnly = checkExportMarkers([row()], door43([MERGE], { a: "\\c 1\n\\v 1 a\n\\v 2 b\n\\s T\n", b: one }));
+  assert.match(text(movedOnly), /1 export\(s\) checked, 0 lost, 1 moved to a neighbouring verse\n  - Moved, not lost: LAM ULT/);
   assert.match(text([]), /no ULT\/UST exports recorded/);
   assert.match(text(null), /unknown \(check failed\)/);
 });
