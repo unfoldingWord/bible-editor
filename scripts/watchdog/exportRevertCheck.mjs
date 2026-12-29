@@ -108,9 +108,15 @@ export function classifyExportRevertRefs(refs, prevExportText, masterAtParentTex
 // Anchored at the start like masterLineage.ts OURS_PREFIX, so a human
 // `Revert "bible-editor: …"` does not match.
 export function isOurExportSubject(message, book, resource) {
+  const x = parseExportSubject(message);
+  return Boolean(x && x.book === book && x.resource === resource);
+}
+
+// The { book, resource } an export's merge subject names, or null.
+export function parseExportSubject(message) {
   const subject = String(message ?? "").split("\n")[0];
   const m = subject.match(/^bible-editor(?: export)?:\s+(\S+)\s+(\S+)\s+→\s+master\b/);
-  return Boolean(m && m[1] === book && m[2] === resource);
+  return m && { book: m[1], resource: m[2] };
 }
 
 // The export commit's squash merge lands a few minutes AFTER the alert (the
@@ -521,16 +527,23 @@ function door43Get(url, token) {
   });
 }
 
+// One page of master's history, newest first: the whole repo's, or with `path`
+// one file's.
+export function fetchMasterCommits(repo, page, token, path = null) {
+  const url =
+    `${DOOR43_API}/repos/unfoldingWord/${encodeURIComponent(repo)}/commits` +
+    `?${path ? `path=${encodeURIComponent(path)}&` : ""}sha=master&limit=50&page=${page}&stat=false&verification=false&files=false`;
+  const batch = JSON.parse(door43Get(url, token).toString("utf8"));
+  if (!Array.isArray(batch)) throw new Error(`Door43 commits: not a list (${JSON.stringify(batch).slice(0, 200)})`);
+  return batch;
+}
+
 // Walks the file's master history (newest first) until `done(commits)` holds
 // or `maxPages` pages are read.
 export function fetchFileCommits(repo, path, token, { maxPages = 4, done = () => false } = {}) {
   const all = [];
   for (let page = 1; page <= maxPages; page++) {
-    const url =
-      `${DOOR43_API}/repos/unfoldingWord/${encodeURIComponent(repo)}/commits` +
-      `?path=${encodeURIComponent(path)}&sha=master&limit=50&page=${page}&stat=false&verification=false&files=false`;
-    const batch = JSON.parse(door43Get(url, token).toString("utf8"));
-    if (!Array.isArray(batch)) throw new Error(`Door43 commits: not a list (${JSON.stringify(batch).slice(0, 200)})`);
+    const batch = fetchMasterCommits(repo, page, token, path);
     all.push(...batch);
     if (batch.length === 0 || done(all)) break;
   }

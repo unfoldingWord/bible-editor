@@ -325,7 +325,7 @@ const emc = await import("./exportMarkerCheck.mjs").catch((e) => {
   return null;
 });
 bundle.exportMarkers = emc
-  ? step("export marker check", () => emc.checkExportMarkers(q(emc.exportItemsSql(day)), emc.door43Io(process.env.DOOR43_TOKEN)))
+  ? step("export marker check", () => emc.checkExportMarkers(day, emc.door43Io(process.env.DOOR43_TOKEN)))
   : null;
 
 // #1576: books whose UHB/UGNT copy in D1 no longer matches Door43 master. Last,
@@ -405,7 +405,7 @@ const summary = [
     : `- Open review rows: unknown (query failed)`,
   tsvReviewFlagsLine(bundle.openReviews.tsv, { failed: tsvFailed }),
   ...(stc?.sourceTextLines(bundle.sourceText) ?? [`- Source text (UHB/UGNT) against Door43: unknown (check failed to load)`]),
-  ...(emc?.exportMarkerLines(bundle.exportMarkers) ?? [`- Headings and footnotes removed by the ULT/UST exports of the 24 hours to 07:00 UTC: unknown (check failed to load)`]),
+  ...(emc?.exportMarkerLines(bundle.exportMarkers) ?? [`- Headings and footnotes removed by ULT/UST exports merged to Door43 in the 24 hours to 07:00 UTC: unknown (check failed to load)`]),
   `- Proposed resolve: ${proven.length} row(s), ${qualifying.length} editor alert(s)${proven.length ? " — see proposed-resolve.sql" : ""}`,
   ``,
   `## Undeployed data-loss fixes`,

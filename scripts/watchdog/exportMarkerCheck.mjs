@@ -1,6 +1,5 @@
 // Sync watchdog: did an export of the last day take headings, labels or footnotes
-// out of a ULT/UST file on Door43 (#1602, #1603)? READ-ONLY: Door43 GETs, plus
-// one SELECT done by collect.mjs.
+// out of a ULT/UST file on Door43 (#1602, #1603)? READ-ONLY: Door43 GETs only.
 //
 // On 2026-12-29 our export removed two `\qa` acrostic headings from LAM ULT and
 // the watchdog reported nothing. An editor cannot remove most of these markers
@@ -17,25 +16,7 @@
 // The raw text is counted, not the app's parsed verses: the import parser
 // drops doubled markers, which would hide or invent a difference.
 import { dcsResourceFile } from "../../api/src/dcsSources.ts";
-import { fetchFileAt, fetchFileCommits, isOurExportSubject } from "./exportRevertCheck.mjs";
-
-// One day's check covers the exports recorded in the 24 hours up to 07:00 UTC of
-// that day, whatever run sent them: the nightly, `manual-…`, `lock-push-…`, or
-// `resend-<the day before>` (api/src/nightlyResend.ts). The hour is after the
-// 05:30 nightly's exports (the latest so far was 06:41) and before the
-// watchdog's own start (02:17 US Central: 07:17 UTC in summer, 08:17 in winter),
-// so the period is over when it is read, and consecutive days leave no gap. A
-// nightly still exporting at 07:00 has the rest of its files checked the next day.
-// `occurred_at` is in milliseconds. The nightly's rows come first, so they are
-// the last to run out of time.
-const DAY_ENDS = "07:00:00Z";
-export function exportItemsSql(day) {
-  const end = Date.parse(`${day}T${DAY_ENDS}`);
-  return `SELECT run_id, run_id = 'nightly-${day}' AS tonight, occurred_at, book, resource, status, details_json
-  FROM sync_run_log
-  WHERE event_type = 'item_terminal' AND occurred_at >= ${end - 24 * 3_600_000} AND occurred_at < ${end}
-    AND status IN ('success','failure') AND resource IN ('ult','ust') ORDER BY tonight DESC, occurred_at`;
-}
+import { fetchFileAt, fetchMasterCommits, parseExportSubject } from "./exportRevertCheck.mjs";
 
 // Heading levels count as one marker (\s1 -> \s2 keeps the heading). \s5 is
 // left out: it is an old chunk divider, not a heading.
@@ -154,64 +135,87 @@ export function compareMarkers(before, after) {
   return { lost, moved };
 }
 
-// Each ULT/UST export in `rows`, in order, one result per pull request. `run` is
-// the run that sent it, null for the night's own. status:
+// One day's check covers the exports merged in the 24 hours up to 07:00 UTC of
+// that day, whichever run sent them and whenever it did. The hour is after the
+// 05:30 nightly's merges (the latest so far was 06:43) and before the watchdog's
+// own start (02:17 US Central: 07:17 UTC in summer, 08:17 in winter), so
+// consecutive days leave no gap and share nothing.
+const DAY_ENDS = "07:00:00Z";
+const REPOS = ["ult", "ust"].map((resource) => dcsResourceFile("GEN", resource).repo);
+// 50 commits each. One night needs 2; 12 went back 4.5 months on 2026-12-29.
+const MAX_PAGES = 40;
+
+// Our export merges in `repo` with from <= merge time < to. `problem` says why
+// the list may be incomplete (null = complete). Door43 lists the newest commit
+// first, but one with a wrong clock or a rewritten date can sit out of order, so
+// the walk ends at a whole page older than `from`, not at the first such commit.
+// `created` is the committer date; for a merge that is when it reached master
+// (within 2 s of the PR's merged_at, 7 PRs, 2026-12-29).
+function exportMerges(repo, from, to, io) {
+  const merges = new Map(); // by sha: a commit landing between two reads repeats one
+  try {
+    for (let page = 1; page <= MAX_PAGES; page++) {
+      const batch = io.commits(repo, page);
+      if (page === 1 && batch.length === 0) throw new Error("Door43 listed no commits");
+      let older = 0;
+      for (const c of batch) {
+        const at = Date.parse(c.created);
+        if (Number.isNaN(at)) throw new Error(`commit ${c.sha} has no readable date`);
+        if (at < from) older++;
+        // A PR merged with a merge commit instead of a squash carries its title in quotes.
+        const merge = parseExportSubject(c.commit?.message?.replace(/^Merge pull request '/, ""));
+        if (merge && at >= from && at < to) merges.set(c.sha, { ...merge, at, commit: c });
+      }
+      if (older === batch.length) return { merges: [...merges.values()], problem: null };
+    }
+    throw new Error(`${MAX_PAGES} pages of commits did not reach ${new Date(from).toISOString()}`);
+  } catch (e) {
+    return { merges: [...merges.values()], problem: reasonOf(e) };
+  }
+}
+const reasonOf = (e) => String(e?.message ?? e).slice(0, 300);
+
+// One result per ULT/UST export merged in `day`'s 24 hours, newest first (so the
+// nightly's come before the time limit), then one per repo whose list of merges
+// may be incomplete (`repo` instead of book and resource). status:
 //   checked      `lost` and `moved` hold compareMarkers()'s result
-//   not_checked  `reason` says why (PR not merged, failed fetch, ...)
-//   replaced     its PR is not on master and a later export of the same file
-//                (PR `replacedBy`) was checked, so this one removed nothing.
-// A success row with dcsChanged false is compared too: the export's branch
-// already held the bytes, and its PR can merge tonight. (A file equal to
-// master is recorded as a skip, which exportItemsSql leaves out.)
+//   not_checked  `reason` says why (failed fetch, ...)
+// An export that failed or whose PR is not merged changed nothing on Door43, so
+// it is not here; it is compared on the day it does merge.
 // `io` holds the two Door43 reads and `now` the clock, injectable for tests.
 // The time limit is checked before each export, not inside one.
-export function checkExportMarkers(rows, io, { budgetMs = 5 * 60_000, now = Date.now } = {}) {
+export function checkExportMarkers(day, io, { budgetMs = 5 * 60_000, now = Date.now } = {}) {
   const started = now();
-  const seen = new Set();
-  const results = rows.flatMap(({ run_id, tonight, occurred_at, book, resource, status, details_json }) => {
-    const out = { book, resource, run: tonight ? null : run_id, at: occurred_at, prNumber: null };
+  const to = Date.parse(`${day}T${DAY_ENDS}`);
+  if (Number.isNaN(to)) throw new Error(`${day} is not a date`);
+  const walks = REPOS.map((repo) => ({ repo, ...exportMerges(repo, to - 24 * 3_600_000, to, io) }));
+  const merges = walks.flatMap((w) => w.merges).sort((x, y) => y.at - x.at);
+  const results = merges.map(({ book, resource, commit }) => {
+    const out = {
+      book, resource,
+      prNumber: Number(commit.commit.message.split("\n")[0].match(/\(#(\d+)\)/)?.[1]) || null,
+      mergedAt: commit.created, mergeSha: commit.sha, beforeSha: commit.parents?.[0]?.sha ?? null,
+    };
     try {
-      const details = JSON.parse(details_json ?? "{}");
-      out.prNumber = details.prNumber ?? null;
-      if (status === "failure") throw new Error(`the export failed: ${details.dcsSkippedReason ?? "no reason recorded"}`);
-      const key = `${book} ${resource} ${out.prNumber}`;
-      if (out.prNumber && seen.has(key)) return [];
-      seen.add(key);
       if (now() - started >= budgetMs) throw new Error(`time limit of ${budgetMs / 1000}s used up`);
-      if (!out.prNumber) throw new Error("no pull request number recorded");
       const file = dcsResourceFile(book, resource);
       if (!file) throw new Error("no Door43 file for it");
-      // Not details.dcsCommitSha: that is the commit on the export's branch.
-      const ours = (c) =>
-        isOurExportSubject(c?.commit?.message, book, resource) &&
-        c.commit.message.split("\n")[0].includes(`(#${out.prNumber})`);
-      const merge = io.commits(file.repo, file.path, (all) => all.some(ours)).find(ours);
-      // Only a `-be-` branch: a later export removes those and closes their PRs
-      // (pruneSupersededBranches). One staged for review stays open.
-      out.replaceable = !merge && String(details.branch).includes("-be-");
-      if (!merge) throw new Error(`the merge of PR #${out.prNumber} not found on master (still open, closed, or renamed?)`);
-      out.mergeSha = merge.sha;
-      out.beforeSha = merge.parents?.[0]?.sha ?? null;
-      if (!out.beforeSha) throw new Error(`merge ${merge.sha} lists no parent`);
+      if (!out.beforeSha) throw new Error(`merge ${out.mergeSha} lists no parent`);
       const before = io.fileAt(file.repo, file.path, out.beforeSha);
       const after = io.fileAt(file.repo, file.path, out.mergeSha);
-      // The merge is in this file's history, so the file must differ.
+      // An export PR exists because its file differs from master.
       if (before.blobSha === after.blobSha) throw new Error("Door43 served the same file for both commits");
       return { ...out, status: "checked", ...compareMarkers(before.text, after.text) };
     } catch (e) {
-      return { ...out, status: "not_checked", reason: String(e?.message ?? e).slice(0, 300) };
+      return { ...out, status: "not_checked", reason: reasonOf(e) };
     }
   });
-  return results.map((r) => {
-    const later =
-      r.replaceable &&
-      results.find((x) => x.status === "checked" && x.book === r.book && x.resource === r.resource && x.at > r.at);
-    return later ? { ...r, status: "replaced", replacedBy: later.prNumber } : r;
-  });
+  for (const { repo, problem } of walks) if (problem) results.push({ repo, status: "not_checked", reason: problem });
+  return results;
 }
 
 export const door43Io = (token) => ({
-  commits: (repo, path, done) => fetchFileCommits(repo, path, token, { done }),
+  commits: (repo, page) => fetchMasterCommits(repo, page, token),
   fileAt: (repo, path, sha) => fetchFileAt(repo, path, sha, token),
 });
 
@@ -222,19 +226,17 @@ const list = (items, show) =>
 // Lines for summary.md's list. `results` is null when the check itself failed
 // (the reason is in bundle.errors).
 export function exportMarkerLines(results) {
-  const head = "- Headings and footnotes removed by the ULT/UST exports of the 24 hours to 07:00 UTC:";
+  const head = "- Headings and footnotes removed by ULT/UST exports merged to Door43 in the 24 hours to 07:00 UTC:";
   if (results == null) return [`${head} unknown (check failed)`];
-  if (results.length === 0) return [`${head} no ULT/UST exports recorded`];
+  if (results.length === 0) return [`${head} none merged`];
   const of = (status) => results.filter((r) => r.status === status);
   const checked = of("checked");
   const notChecked = of("not_checked");
   const lost = checked.filter((r) => r.lost.length > 0);
   const moved = checked.filter((r) => r.moved.length > 0);
   const movedCount = moved.reduce((n, r) => n + r.moved.length, 0);
-  const name = (r) => {
-    const from = [r.prNumber && `PR #${r.prNumber}`, r.run].filter(Boolean).join(", ");
-    return `${r.book} ${r.resource.toUpperCase()}${from ? ` (${from})` : ""}`;
-  };
+  const name = (r) =>
+    r.repo ? `other exports in ${r.repo}` : `${r.book} ${r.resource.toUpperCase()}${r.prNumber ? ` (PR #${r.prNumber})` : ""}`;
   const lines = [
     `${head} ${checked.length} export(s) checked` +
       (lost.length
@@ -248,9 +250,5 @@ export function exportMarkerLines(results) {
   for (const r of lost) lines.push(`  - ${name(r)}: ${list(r.lost, (d) => `${d.ref} ${d.marker} ${d.before}->${d.after}`)}`);
   for (const r of moved) lines.push(`  - Moved, not lost: ${name(r)}: ${list(r.moved, (d) => `${d.ref} ${d.marker} to ${d.to}`)}`);
   for (const r of notChecked) lines.push(`  - NOT CHECKED: ${name(r)}: ${r.reason.replace(/\s+/g, " ")}`);
-  const outside = checked.filter((r) => r.run && !r.lost.length && !r.moved.length);
-  if (outside.length) lines.push(`  - Also checked, sent outside the nightly run, none removed: ${list(outside, name)}`);
-  const replaced = of("replaced");
-  if (replaced.length) lines.push(`  - Not merged, replaced by a later export: ${list(replaced, (r) => `${name(r)} by PR #${r.replacedBy}`)}`);
   return lines;
 }
