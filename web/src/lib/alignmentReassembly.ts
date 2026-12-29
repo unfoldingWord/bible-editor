@@ -35,7 +35,7 @@
 // "clean" is one the guard also considers clean — no surprise 409s.
 
 import { nfc } from "./hebrew.ts";
-import { isInFlowMarker, isCharacterWrapper } from "./usfm.ts";
+import { isInFlowMarker, isCharacterWrapper, isAcrosticHeading } from "./usfm.ts";
 import { WORD_RUN_RE } from "./wordRun.ts";
 
 export interface ReassemblyResult {
@@ -88,6 +88,10 @@ interface PivotWord {
   // milestones (e.g. the two "father of" H0001 occ 1/2 in 1CH 4:21) never merge,
   // and neither do same-signature milestones that weren't literally the same node.
   groupId: string;
+  // `\qa` acrostic heading markers sitting right before this word: the shape
+  // Door43 writes for LAM and PSA 119, `\qa \w AYIN\w*` (an empty `qa` node, then
+  // the letter as an ordinary word). Emitted again right before the same word.
+  headings?: Record<string, unknown>[];
 }
 
 function isWordLeaf(node: unknown): node is Record<string, unknown> {
@@ -133,6 +137,7 @@ function unmerge(verseObjects: unknown[]): PivotWord[] | null {
   let bail = false;
   const occBySurface = new Map<string, number>();
   let milestoneCounter = 0; // unique id per \zaln node INSTANCE
+  let headings: Record<string, unknown>[] = []; // `\qa` markers awaiting their word
 
   const walk = (nodes: unknown[], chain: Record<string, unknown>[], groupPath: number[]): void => {
     for (const node of nodes) {
@@ -146,6 +151,18 @@ function unmerge(verseObjects: unknown[]): PivotWord[] | null {
       if (isCharacterWrapper(o)) {
         bail = true;
         return;
+      }
+      // A `\qa` acrostic heading matches isInFlowMarker, but it never enters the
+      // editable text, so the caller's reconcileMarkers cannot re-place it from
+      // there: skipped like a line marker, it was lost and its letter became verse
+      // text (LAM 3:45 and 4:16 ULT). Carry an empty one with the word it leads.
+      // One that holds its letter itself (`content`/`text`) bails to the diff
+      // tiers, which leave the node in place.
+      if (isAcrosticHeading(o)) {
+        const label = [o["content"], o["text"]].some((v) => typeof v === "string" && v !== "");
+        if (label || Array.isArray(o["children"]) || chain.length > 0) { bail = true; return; }
+        headings.push(o);
+        continue;
       }
       // An inert in-flow line-break marker (\q1/\p/\b/\ts*) is a zero-width
       // position anchor with no word payload — skip it (the caller re-places
@@ -169,7 +186,12 @@ function unmerge(verseObjects: unknown[]): PivotWord[] | null {
           chain: chain.map(cloneMilestoneShell),
           sourceKey: chain.length > 0 ? chain.map(milestoneSig).join(">") : null,
           groupId: groupPath.join("."),
+          ...(headings.length > 0 ? { headings } : {}),
         });
+        // An aligned word is no acrostic letter: the heading would have to go
+        // inside its milestone.
+        if (headings.length > 0 && chain.length > 0) { bail = true; return; }
+        headings = [];
         continue;
       }
 
@@ -208,6 +230,8 @@ function unmerge(verseObjects: unknown[]): PivotWord[] | null {
   };
 
   walk(verseObjects, [], []);
+  // A heading with no word after it has nothing to travel with.
+  if (headings.length > 0) return null;
   return bail ? null : words;
 }
 
@@ -250,6 +274,7 @@ function reassemble(
     groupId: string; // milestone-INSTANCE id (coalesce only within the same one)
     node: Record<string, unknown>; // the \w node to emit (cloned survivor, or fresh)
     isNew: boolean;
+    headings?: Record<string, unknown>[];
   }
   const plan: Plan[] = newWords.map((surfaceRaw, j) => {
     const li = link[j];
@@ -261,7 +286,7 @@ function reassemble(
       // safe against NFC display differences, but keep occurrence/occurrences off
       // the source (occurrence is recomputed on read server-side anyway).
       const node = { ...p.node, text: surfaceRaw };
-      return { chain: p.chain, groupId: p.groupId, node, isNew: p.chain.length === 0 };
+      return { chain: p.chain, groupId: p.groupId, node, isNew: p.chain.length === 0, headings: p.headings };
     }
     const node: Record<string, unknown> = {
       type: "word", tag: "w", text: surfaceRaw, occurrence: "1", occurrences: "1",
@@ -306,7 +331,8 @@ function reassemble(
       out.push(wrapInChain2(innerChildren, cur.chain));
       j = k;
     } else {
-      // bare/new word — emit just the \w node
+      // bare/new word — emit just the \w node, after any `\qa` it carries
+      out.push(...(cur.headings ?? []));
       out.push(cur.node);
       j++;
     }
@@ -600,6 +626,10 @@ export function reassembleAlignment(
     // Only proceed if at least one ALIGNED word survives.
     return null;
   }
+
+  // The word after a `\qa` heading was itself changed or removed: the heading has
+  // no word to travel with. Defer to the tiers, which leave the node in place.
+  if (pivot.some((p, i) => p.headings && !link.includes(i))) return null;
 
   // GATE 2 — only fire when the edit is genuinely MULTI-REGION (the class that
   // balloons the single-range diff and flattens untouched neighbours). A SINGLE

@@ -272,6 +272,11 @@ Highlights that bite repeatedly:
   lacks only between closing punctuation and an opener (and at the trimmed text edges, ZEC 1:14's trailing
   `\q1`); any wider ("any non-word neighbour") broke ~20 cases (`“\q1 I`, `name\q1 ,`).
 
+- **Door43 writes `\qa` acrostic headings as an empty node plus a word (`\qa \w AYIN\w*`), not `\qa Aleph`.** All 220
+  in LAM and PSA 119 (2026-12-29). `\qa` never enters the editable text, so `reconcileMarkers` cannot rebuild one
+  a tier drops: reassembly did, and published LAM 3:45 and 4:16 ULT with the letter as verse text (#1598). It now
+  carries the node with its word. The letter still reads as verse text everywhere else (#1599).
+
 - **A line marker with no text node on either side (`H1[say] \q1 H2[The]`) puts a space in the stripped text that
   the tree does not have (#1286).** `stripMarkerTokens` adds it so the two words don't fuse, so the engine diffs
   `say The` against a tree holding `sayThe`, and the diff's common prefix/suffix can claim that space as the
