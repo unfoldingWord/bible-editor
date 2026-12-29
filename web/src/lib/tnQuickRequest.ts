@@ -49,6 +49,7 @@ import {
   sourceQuoteForTargetText,
   tokenKey,
 } from "./quoteBuilder.ts";
+import { nfc } from "./hebrew.ts";
 import { shortSupport } from "./supportReference.ts";
 import { extractPlainText } from "./usfm.ts";
 import { bridgeNoteAnchor, buildVerseIndex, isRangeRow, noteCoveredVerses, verseSpan } from "./verseRange.ts";
@@ -159,21 +160,38 @@ export interface BuildTnQuickRequestError {
 }
 
 // `keepQuote` is there only when the source quote was too long to send whole:
-// save it in place of the quote the Worker returns, which is cut (#1592).
+// quoteToSave takes it in place of the quote the Worker returns, which is cut
+// (#1592).
 export type BuildTnQuickRequestResult =
   | { ok: true; request: TnQuickRequest; keepQuote?: string }
   | { ok: false; error: BuildTnQuickRequestError };
 
 // The guess to send, cut at a word's end when it is over the route's limit. A cut
 // one comes with the quote to keep: the note's own, or for typed English the
-// whole derived quote, in NFC as the Worker returns it.
+// whole derived quote.
 function fitGuess(guess: string, rawQuote: string): { hebrewGuess: string; keepQuote?: string } {
   if (guess.length <= MAX_GUESS) return { hebrewGuess: guess };
   const wordEnd = Math.max(guess.lastIndexOf(" ", MAX_GUESS), guess.lastIndexOf("\u05BE", MAX_GUESS));
   return {
     hebrewGuess: guess.slice(0, wordEnd > 0 ? wordEnd : MAX_GUESS).replace(/[ &]+$/, ""),
-    keepQuote: hasSourceScript(rawQuote) ? rawQuote : guess.normalize("NFC"),
+    keepQuote: hasSourceScript(rawQuote) ? rawQuote : guess,
   };
+}
+
+// The quote to save with a draft. The Worker answers in NFC, but the UHB and
+// en_tn keep an older mark order, so saving its answer rewrites a correct quote
+// with no visible change (#1595). When the Worker fixed nothing, this is the
+// note's own quote (`own`), byte for byte and stray spaces included, or for
+// typed English the source words as they were sent. A quote it did fix is saved
+// as it came back.
+export function quoteToSave(
+  own: string,
+  built: { request: TnQuickRequest; keepQuote?: string },
+  returned: string,
+): string {
+  const result = built.keepQuote ?? returned;
+  const form = (s: string) => nfc(s).replace(/\s+/g, " ").trim();
+  return [own, built.request.hebrewGuess].find((q) => form(q) === form(result)) ?? result;
 }
 
 // One verse a multi-verse note covers, with its source words' node tree.

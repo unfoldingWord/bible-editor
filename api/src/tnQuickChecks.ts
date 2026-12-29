@@ -34,6 +34,8 @@ export interface NormalizedQuote {
 
 interface QuoteToken {
   text: string;
+  lead: string; // a maqaf before or after it that joins it to no other word
+  trail: string;
   maqafToPrev: boolean; // maqaf-joined to the token before it
   gapBefore: boolean; // the caller put " & " before it
 }
@@ -139,7 +141,13 @@ export function normalizeHebrewQuote(rawQuote: string, words: string[]): Normali
         .map(s => s.trim())
         .filter(Boolean);
       parts.forEach((text, i) => {
-        tokens.push({ text, maqafToPrev: i > 0, gapBefore });
+        tokens.push({
+          text,
+          lead: i === 0 && chunk.startsWith(HEBREW_MAQAF) ? HEBREW_MAQAF : '',
+          trail: i === parts.length - 1 && chunk.endsWith(HEBREW_MAQAF) ? HEBREW_MAQAF : '',
+          maqafToPrev: i > 0,
+          gapBefore,
+        });
         gapBefore = false;
       });
     }
@@ -171,13 +179,14 @@ export function normalizeHebrewQuote(rawQuote: string, words: string[]): Normali
   // against its first verse only) can't be measured, so it keeps its own gaps.
   const keepGaps = cost < ADDED_GAP || matchCount < tokens.length;
 
-  const parts: string[] = [tokens[0].text];
+  const written = (tok: QuoteToken) => tok.lead + tok.text + tok.trail;
+  const parts: string[] = [written(tokens[0])];
   for (let i = 1; i < tokens.length; i++) {
     const tok = tokens[i];
     if (tok.maqafToPrev) {
       // Adjacent maqaf parts are contiguous by construction — restore the
       // maqaf and never insert a discontinuity joiner between them.
-      parts.push(HEBREW_MAQAF, tok.text);
+      parts.push(HEBREW_MAQAF, written(tok));
       continue;
     }
     // 0 when either word isn't in the verse: nothing to measure.
@@ -185,7 +194,7 @@ export function normalizeHebrewQuote(rawQuote: string, words: string[]): Normali
     // The caller's own " & " goes only from a quote that needs fixing anyway,
     // where the verse has nothing between the two words.
     const gap = keepGaps ? tok.gapBefore : step > 1 || (tok.gapBefore && step !== 1);
-    parts.push(gap ? ' & ' : ' ', tok.text);
+    parts.push(gap ? ' & ' : ' ', written(tok));
   }
 
   const normalized = parts.join('').normalize('NFC');

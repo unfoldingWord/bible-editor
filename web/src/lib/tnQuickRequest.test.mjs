@@ -726,7 +726,7 @@ console.log("\n[Case] single verse unchanged (#968)");
 // order. The words are ZEC 1:15.
 {
   console.log("\n[Case] the note's own quote is saved when nothing in it was fixed (#1595)");
-  const eq = (got, want, label) => assert(got === want, `${label} (got ${JSON.stringify(got)})`);
+  const eq = (got, want, label) => assert(got === want, got === want ? label : `${label} (got ${JSON.stringify(got)})`);
   // The UHB puts the dagesh (U+05BC) before the vowel; NFC puts it after.
   const zec = ["אֲנִ֣י", "קֹצֵ֔ף", "עַל", "הַ⁠גּוֹיִ֖ם", "הַ⁠שַּֽׁאֲנַנִּ֑ים"]
     .map((w) => nfc(w).replace(/([\u05B0-\u05BB])(\u05BC)/g, "$2$1"));
