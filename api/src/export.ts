@@ -2182,6 +2182,9 @@ function tnPayloadCells(json: string | null): { cells: Record<string, unknown>; 
       else explained = false;
     }
   }
+  // A write that raised a review flag is no evidence even when it states every
+  // cell: it must not start the proof either.
+  if (stated.some(([key, value]) => key === "review_kind" && value != null)) return null;
   const cells: Record<string, unknown> = {};
   for (const [key, value] of stated) {
     const cell = TN_ROW_KEYS.get(key);

@@ -303,6 +303,8 @@ console.log("\n[tn: the row as folded from its edit_log history (#1608)]");
   // Unchanged: a latest full payload is the whole evidence, whatever came before.
   await is("quiet", [created, { ...full(), prev: 9, next: 10 }], "a full payload does not depend on earlier versions");
   await is("quiet", [full()], "a full update with no create");
+  await is("loud", [created, full(flag)], "a full payload that raised a review flag is no evidence");
+  await is("loud", [created, full(flag), syncQuote("Q2")], "a flagged full payload does not start the proof for later writes");
   // tq keeps the latest-payload rule (its history is swept). Its columns are
   // Reference, ID, Tags, Quote, Occurrence, Question, Response.
   const tqMaster = { ref: "1:9", sr: "q", quote: "1", occ: "Q?", note: "R" };
