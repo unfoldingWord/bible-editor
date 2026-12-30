@@ -207,13 +207,15 @@ function parsedRow(id, verse, note) {
     note,
   };
 }
+// Versions run on from the row's previous entry, as every real writer logs them.
 function logEdit(t, { id, action = "update", source = null, payload, at }) {
+  const last = t.sqlite.prepare(`SELECT MAX(new_version) AS v FROM edit_log WHERE kind = 'tn' AND row_key = ?`).get(id).v;
   t.sqlite
     .prepare(
       `INSERT INTO edit_log (kind, row_key, book, user_id, prev_version, new_version, action, payload_json, source, created_at)
-       VALUES ('tn', ?, ?, NULL, 1, 2, ?, ?, ?, ?)`,
+       VALUES ('tn', ?, ?, NULL, ?, ?, ?, ?, ?, ?)`,
     )
-    .run(id, BOOK, action, JSON.stringify(payload), source, at);
+    .run(id, BOOK, last, (last ?? 0) + 1, action, JSON.stringify(payload), source, at);
 }
 const NOW = Math.floor(Date.now() / 1000);
 const IMPORT_WRITE_AT = NOW - 500;
@@ -355,6 +357,34 @@ console.log("\n[5. the 2CH shape, then a person commits to master again after th
   ok(d.writes.length === 0, "nothing is pushed over the newer master commit");
   ok(t.live(`revert_probably_ours:${BOOK}:tn`).length === 0, "no quiet probably-ours record");
   ok(!t.reverts().some((r) => r.probably_ours === 1), "no row labelled probably ours");
+}
+
+console.log("\n[6. #1608: the import adopted only some fields of bb22, then an in-app edit → quiet record only]");
+for (const kept of [false, true]) {
+  const d = door43();
+  const t = freshEnv(ROWS);
+  await confirmedNight1(t, d);
+  // A person changes bb22's note on master.
+  d.master = editNote(d.master, "bb22", "Human fix on Door43.");
+  const { refRaw, ...row } = parsedRow("bb22", 2, "Second note.");
+  logEdit(t, { id: "bb22", action: "create", source: "ai_pipeline", payload: { ...row, ref_raw: refRaw, quote: "old q" }, at: IMPORT_WRITE_AT - 200 });
+  logEdit(t, { id: "bb22", source: "dcs_reimport", payload: { quote: "q", occurrence: 1 }, at: IMPORT_WRITE_AT - 100 });
+  // The import logs only the field it adopted (tsvMerge writeFields), or, in
+  // the `kept` run, nothing because it kept D1's note.
+  if (!kept) {
+    t.sqlite.prepare(`UPDATE tn_rows SET note = 'Human fix on Door43.' WHERE id = 'bb22'`).run();
+    logEdit(t, { id: "bb22", source: "dcs_reimport", payload: { note: "Human fix on Door43." }, at: IMPORT_WRITE_AT });
+  }
+  stampImport(t);
+  appEdit(t, "bb22", "Translator edit after the import.");
+
+  await t.exportOne("export-night-2");
+  const row12 = t.reverts().find((r) => r.ref === "1:2");
+  const loud = t.live(`export_revert:${BOOK}:tn`).length;
+  const quiet = t.live(`revert_probably_ours:${BOOK}:tn`).length;
+  const got = `probably_ours=${row12?.probably_ours}, export_revert=${loud}, revert_probably_ours=${quiet}`;
+  if (kept) ok(row12?.probably_ours === 0 && loud === 1 && quiet === 0, `kept D1's note: stays loud (${got})`);
+  else ok(row12?.probably_ours === 1 && loud === 0 && quiet === 1, `adopted master's note: only the quiet record (${got})`);
 }
 
 if (failed > 0) {
