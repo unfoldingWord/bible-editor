@@ -7,6 +7,7 @@
 // Run from api/:
 //   node --experimental-strip-types --no-warnings src/exportRevertImportedHead.test.mjs
 import {
+  foldPreImportTnRow,
   importedHeadUnusableReason,
   partitionTsvRevertEntriesByImport,
   planRevertReportAlerts,
@@ -109,6 +110,24 @@ const refs = (l) => l.map((e) => e.ref);
   eq(refs(ok.probablyOurs), ["1:2"], "control: the matching payload is probably ours");
   const bad = partitionTsvRevertEntriesByImport(entries, "tn", "garbage", new Map([["aa11", parsed("1:2", "master text")]]));
   eq(refs(bad.attention), ["1:2"], "attention: master does not parse");
+}
+
+// 3b. #1608: a tn row whose import logged only the fields it wrote. The full
+//     set of histories, through the real loader, is in
+//     revertImportPayloadShape.test.mjs.
+{
+  const master = tn([["1:9", "aa11", "new note", "Q2"]]);
+  const entries = tsvRevertReport(tn([["1:9", "aa11", "app text", "Q2"]]), master, "tn", null).entries;
+  const log = (action, prev_version, payload) => ({ action, prev_version, new_version: (prev_version ?? 0) + 1, book: "MIC", created_at: 1, payload_json: JSON.stringify(payload) });
+  const create = log("create", null, { ref_raw: "1:9", support_reference: SR, quote: "Q1", occurrence: 1, note: "old note", tags: null });
+  const verdict = (history) => {
+    const out = partitionTsvRevertEntriesByImport(entries, "tn", master, new Map([["aa11", foldPreImportTnRow(history, 2)]]));
+    return [refs(out.attention), refs(out.probablyOurs)];
+  };
+  const quote = (q) => log("update", 2, { quote: q, occurrence: 1 });
+  eq(verdict([create, log("update", 1, { note: "new note" }), quote("Q2")]), [[], ["1:9"]], "create + {note} + {quote, occurrence} adding up to master -> probably ours");
+  eq(verdict([create, log("update", 1, { note: "new note" }), quote("Q3")]), [["1:9"], []], "attention: one folded field differs from master");
+  eq(verdict([log("update", 1, { note: "new note" })]), [["1:9"], []], "attention: nothing but a note in the history");
 }
 
 // 4. Per Reference: export_reverts keeps one row per ref, so one loud row

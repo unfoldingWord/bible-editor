@@ -30,7 +30,7 @@ registerHooks({
 
 const { applyTsvRows, parseTsvRowForTest } = await import("./bookReimport.ts");
 const { parseTsv } = await import("./importParsers.ts");
-const { loadPreImportTsvRows, parseTsvRowsById, preImportRowMatchesMaster } = await import("./export.ts");
+const { loadPreImportTsvRows, parseTsvRowsById, partitionTsvRevertEntriesByImport, preImportRowMatchesMaster } = await import("./export.ts");
 const { EDIT_LOG_RETENTION_SECONDS } = await import("./editLogSweep.ts");
 
 let failed = 0;
@@ -158,6 +158,159 @@ console.log("\n[tn: a pristine row the reimport UPDATES to master's text matches
   ok(log?.action === "update", `the reimport logged an update (got ${log?.action})`);
   const pre = await loadPreImportTsvRows(env.DB, "tn", BOOK, ["ab02"], Math.floor(Date.now() / 1000) + 5);
   ok(preImportRowMatchesMaster(parseTsvRowsById(master).get("ab02"), pre.get("ab02"), "tn"), "the logged update payload matches master's row");
+}
+
+// #1608: a tn row is judged on its whole current-life history up to synced_at,
+// not on its latest payload alone. Payload shapes are the ones prod holds.
+console.log("\n[tn: the row as folded from its edit_log history (#1608)]");
+{
+  const SR = "rc://*/ta/man/translate/figs-metaphor";
+  const T = 1_796_000_000; // synced_at
+  const HEADER = "Reference\tID\tTags\tSupportReference\tQuote\tOccurrence\tNote\n";
+  const M = { ref: "1:9", sr: SR, quote: "Q2", occ: "1", note: "Micah says, new wording." };
+  // Entries get versions 1, 2, 3... unless one sets prev / next itself.
+  const verdict = async (entries, master = M, kind = "tn") => {
+    const { sqlite, env } = freshEnv();
+    let version = null;
+    entries.forEach((e, i) => {
+      const flip = e.flip === true; // version-neutral writer (version, version)
+      const prev = "prev" in e ? e.prev : e.action === "create" && version == null ? null : version;
+      const next = "next" in e ? e.next : flip ? version : (version ?? 0) + 1;
+      sqlite
+        .prepare(
+          `INSERT INTO edit_log (kind, row_key, book, user_id, prev_version, new_version, action, payload_json, source, created_at)
+           VALUES (?, 'qmpq', ?, NULL, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          kind, "book" in e ? e.book : "MIC", prev, next, e.action ?? "update",
+          e.raw !== undefined ? e.raw : JSON.stringify(e.p), e.source ?? null, e.at ?? T - 1000 + i,
+        );
+      if (next != null && next > 0) version = next;
+    });
+    const tsv = `${HEADER}${master.ref}\tqmpq\t\t${master.sr}\t${master.quote}\t${master.occ}\t${master.note}\n`;
+    const pre = await loadPreImportTsvRows(env.DB, kind, "MIC", ["qmpq"], T, T);
+    const out = partitionTsvRevertEntriesByImport([{ ref: master.ref, id: "qmpq" }], kind, tsv, pre);
+    return out.probablyOurs.length === 1 ? "quiet" : "loud";
+  };
+  const is = async (want, entries, msg, master) => {
+    const got = await verdict(entries, master);
+    ok(got === want, `${want}: ${msg}${got === want ? "" : ` (got ${got})`}`);
+  };
+
+  const created = {
+    action: "create",
+    source: "ai_pipeline",
+    p: { id: "qmpq", book: "MIC", chapter: 1, verse: 9, ref_raw: "1:9", tags: null, support_reference: SR, quote: "Q1", occurrence: 1, note: "Here Micah says." },
+  };
+  const appNote = { p: { note: "Micah says." } };
+  const syncQuote = (quote) => ({ source: "dcs_reimport", p: { quote, occurrence: 1 } });
+  const syncNote = { source: "dcs_reimport", p: { note: M.note } };
+  const real = [created, appNote, syncQuote("Q1b"), syncNote, syncQuote("Q2")];
+  const full = (extra = {}) => ({
+    source: "dcs_reimport",
+    p: { id: "qmpq", refRaw: "1:9", chapter: 1, verse: 9, occurrence: 1, tags: null, support_reference: SR, quote: "Q2", note: M.note, ...extra },
+  });
+
+  await is("quiet", real, "MIC 1:9: create + {note} + {quote, occurrence} + {note} + {quote, occurrence}");
+  await is("quiet", [...real, { p: { note: "App edit after the import." }, at: T + 50 }], "MIC 1:9 with the app edit after synced_at");
+  await is("loud", [...real, { p: { note: "App edit before the import finished." }, at: T }], "an app edit up to synced_at is part of the row");
+
+  // Any one folded field different from master.
+  for (const [label, master] of [
+    ["Note", { ...M, note: "A Door43 person's note." }],
+    ["Quote", { ...M, quote: "Q3" }],
+    ["SupportReference", { ...M, sr: "" }],
+    ["Occurrence", { ...M, occ: "2" }],
+    ["Reference", { ...M, ref: "1:10" }],
+  ]) await is("loud", real, `the same history, master's ${label} differs`, master);
+
+  // Hazard 1: occurrence is folded and compared.
+  await is("quiet", [created, syncNote, { p: { occurrence: 2 } }, syncQuote("Q2")], "a later occurrence replaces an earlier one");
+  await is("loud", [created, syncNote, syncQuote("Q2"), { p: { occurrence: 2 } }], "the folded occurrence differs from master");
+  {
+    const { occurrence, ...noOcc } = created.p;
+    await is("loud", [{ ...created, p: noOcc }, syncNote, { p: { quote: "Q2" } }], "no entry ever recorded the occurrence");
+  }
+
+  // Hazard 2: values keep their type.
+  await is("loud", [created, syncQuote("Q2"), { p: { note: 42 } }], "a non-string note, even when master's cell reads 42", { ...M, note: "42" });
+  await is("loud", [created, syncQuote("Q2"), syncNote, { p: { ref_raw: 19 } }], "a non-string Reference");
+
+  // Hazard 3: writes whose effect on the row the log does not state.
+  await is("loud", [...real, { action: "delete", raw: null }], "the latest entry is a delete");
+  await is("loud", [...real, { action: "delete", raw: null, flip: true, source: "nightly_finalize" }], "the nightly trash finalize (a delete that keeps the version)");
+  await is("loud", [...real.slice(0, 2), { action: "delete", raw: null }, ...real.slice(2)], "a delete inside the range");
+  await is("loud", [...real, { action: "normalize_whitespace", raw: null, source: "normalize_whitespace" }], "a content repair that logs no payload");
+  await is("loud", [...real.slice(0, 4), { ...syncQuote("Q2"), raw: "{not json" }, real[4]], "an unparseable payload inside the range");
+  await is("loud", [...real, { action: "restore", raw: null, source: "rollback_job" }], "a restore that logs no payload");
+  await is("loud", [...real, { source: "data_repair", p: { incident: "i", field: "note", action: "stripped prefix" } }], "an update that names a field without its value");
+  await is("quiet", [created, syncQuote("Q1b"), { raw: "{not json" }, full()], "a full payload after an unparseable one stands on its own");
+  for (const action of ["trash", "untrash", "preserve", "unpreserve", "hint", "unhint"]) {
+    await is("quiet", [...real, { action, raw: null, flip: true }], `${action} leaves the content alone`);
+  }
+  await is("quiet", [...real, { action: "dismiss_review", flip: true, p: { review_kind: "merge_conflict", review_reason: "r" } }], "dismiss_review leaves the content alone");
+  await is("quiet", [...real.slice(0, 4), { action: "sync_clear_review", prev: null, next: 0, p: { review_kind: "merge_no_base" } }, real[4]], "sync_clear_review (logged as version NULL -> 0) leaves the content alone");
+  await is("quiet", [...real, { p: { sort_order: 200, tags: null, verse: 9 } }], "an update of columns the report does not compare");
+
+  // Hazard 4: a reclaimed id. The current life decides.
+  const reclaim = (p) => ({ ...full(p), action: "create" });
+  await is("loud", [...real, { action: "delete", raw: null }, reclaim({ note: "The new row's note." })], "reclaimed id: only the old life matches master");
+  await is("quiet", [created, { action: "delete", raw: null }, reclaim()], "reclaimed id: the current life matches master");
+  {
+    const { note, ...noNote } = created.p;
+    await is("loud", [...real, { action: "delete", raw: null }, { ...created, p: { ...noNote, quote: "Q2" } }], "reclaimed id: the old life does not fill a field the new life never logged");
+  }
+
+  // Hazard 5: an entry with no book might be this row's.
+  await is("loud", [...real, { book: null, p: { note: "Whose is this?" } }], "a NULL-book entry after the last one");
+  await is("loud", [...real.slice(0, 2), { book: null, p: { repair: "x", field: "quote" }, prev: 7, next: 8 }, { ...real[2], prev: 2, next: 3 }, ...real.slice(3)], "a NULL-book entry inside the range");
+  await is("quiet", [{ book: null, p: { note: "older" } }, ...real], "a NULL-book entry before the current life's create");
+  await is("loud", real.map((e) => ({ ...e, book: null })), "a history with no book at all");
+
+  // Hazard 6: a version the log does not explain.
+  await is("loud", [created, syncNote, { ...syncQuote("Q2"), prev: 3, next: 4 }], "a version gap (an unlogged write)");
+  await is("loud", [created, syncNote, { ...syncQuote("Q2"), prev: null, next: null }], "an update logged without versions");
+  await is("loud", [...real, { action: "trash", raw: null, prev: 6, next: 6 }], "a version-neutral entry past the version reached");
+
+  await is("loud", [...real, { p: { note: "App edit." }, prev: 6, next: 7, at: T + 50 }], "the first entry after synced_at skips a version (an unlogged write the import may have seen)");
+  await is("quiet", [...real, { action: "trash", raw: null, flip: true, at: T + 40 }, { p: { note: "App edit." }, at: T + 50 }], "entries after synced_at that follow on");
+  // scripts/backfill-edit-log.mjs logged the original row's create after later edits.
+  await is("loud", [{ prev: 1, next: 2, p: { note: "An edit the original row never had." } }, { ...created, p: { ...created.p, quote: "Q2", note: M.note }, prev: null, next: 1 }], "a create backfilled after an edit is not a new life");
+
+  // Hazard 7: payload spellings, and nulls.
+  await is("quiet", [created, syncNote, syncQuote("Q2"), { source: "hint_expansion", p: { ref_raw: null, tags: null, support_reference: SR, quote: "Q2", occurrence: 1, note: M.note } }], "an explicit null ref_raw means unchanged");
+  await is("loud", [{ ...created, p: { ...created.p, ref_raw: null } }, syncNote, syncQuote("Q2")], "a Reference no entry ever stated");
+  await is("quiet", [created, syncNote, syncQuote("Q2"), { p: { ref_raw: "1:8" } }, { p: { refRaw: "1:9" } }], "ref_raw and refRaw are one column");
+  await is("loud", [created, syncNote, syncQuote("Q2"), { p: { ref_raw: "1:8" } }], "a later move to another Reference");
+  await is("quiet", [{ ...created, p: { ...created.p, support_reference: "old" } }, syncNote, syncQuote("Q2"), { p: { supportReference: SR } }], "camelCase supportReference");
+  await is("quiet", [created, syncNote, syncQuote("Q2"), { p: { support_reference: null } }], "an explicit null content field is a blank cell", { ...M, sr: "" });
+  await is("loud", [created, syncNote, syncQuote("Q2"), { p: { support_reference: null } }], "an explicit null content field is not 'unchanged'");
+  const repair = (fields) => ({ source: "data_repair", p: { incident: "i", why: "w", targetSha: "s", fields } });
+  await is("quiet", [created, syncQuote("Q2"), repair([{ field: "note", from: "Here Micah says.", to: M.note }])], "a data repair's {field, from, to} list");
+  await is("quiet", [created, syncQuote("Q2"), { ...repair([{ field: "note", from: "x", to: M.note }]), action: "restore_maintainer_cleanup" }], "restore_maintainer_cleanup");
+  await is("loud", [...real, repair([{ field: "note", from: "x", to: "Repaired." }])], "a data repair to other text");
+  await is("loud", [...real, repair([{ field: "note", from: "x" }])], "a data repair entry without the value it wrote");
+  await is("loud", [...real, { source: "data_repair", p: { note: "Repaired.", fields: [{ field: "quote", from: "x", to: "Q2" }] } }], "a data repair with a column logged beside its list");
+
+  // Hazard 8: the merge kept D1's side.
+  await is("loud", [created, appNote, syncQuote("Q2")], "the import adopted the quote but kept D1's note");
+  const flag = { review_kind: "merge_conflict", review_reason: "r", review_master_json: "{}" };
+  await is("loud", [created, appNote, syncQuote("Q2"), { source: "dcs_reimport", p: flag }], "a flag-only write over D1's kept note");
+  await is("loud", [created, appNote, syncQuote("Q2"), { source: "dcs_reimport", p: { note: M.note, ...flag } }], "master's note overwrote an app edit (flagged conflict), as ULT/UST do");
+  await is("loud", [appNote], "only a partial app payload, no create");
+  await is("loud", [syncQuote("Q2"), syncNote], "partial payloads that match, no create to start from");
+
+  // Unchanged: a latest full payload is the whole evidence, whatever came before.
+  await is("quiet", [created, { ...full(), prev: 9, next: 10 }], "a full payload does not depend on earlier versions");
+  await is("quiet", [full()], "a full update with no create");
+  await is("loud", [created, full(flag)], "a full payload that raised a review flag is no evidence");
+  await is("loud", [created, full(flag), syncQuote("Q2")], "a flagged full payload does not start the proof for later writes");
+  // tq keeps the latest-payload rule (its history is swept). Its columns are
+  // Reference, ID, Tags, Quote, Occurrence, Question, Response.
+  const tqMaster = { ref: "1:9", sr: "q", quote: "1", occ: "Q?", note: "R" };
+  const tqRow = { refRaw: "1:9", quote: "q", occurrence: 1, question: "Q?", response: "R" };
+  ok((await verdict([{ action: "create", p: tqRow }], tqMaster, "tq")) === "quiet", "tq control: a full payload equal to master is quiet");
+  ok((await verdict([{ action: "create", p: { ...tqRow, question: "Old?" } }, { p: { question: "Q?" } }], tqMaster, "tq")) === "loud", "tq: a history that only adds up to master stays loud");
 }
 
 if (failed > 0) {

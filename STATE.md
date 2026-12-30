@@ -1048,13 +1048,16 @@ Highlights that bite repeatedly:
   2026-11-19.
 - **The TSV revert report's quiet path reads the reimport's edit_log payload shape (#1419).** When
   `book_resource_syncs` says origin `reimport` with `source_sha` equal to the master commit the export diffs
-  against, a tn/tq/twl row is labelled probably ours if its latest edit_log write at or before `synced_at` is a
-  full `ParsedTsvRow` payload (`refRaw` plus every content field) equal to master's row
-  (`partitionTsvRevertEntriesByImport`). `revertImportPayloadShape.test.mjs` drives the real parser and
-  `applyTsvRows` to pin that shape: a reimport writer that stops logging `refRaw` or a content field silently
-  sends every row back to the loud export_revert alert. Partial payloads (3-way adoptions log only
-  `merge.writeFields`, review-flag writes) and tq/twl entries older than the edit_log retention window (the
-  sweep keeps the `create`, deletes later updates) are deliberately no evidence. This is a "has master moved
+  against, a tn/tq/twl row is labelled probably ours if D1's row at `synced_at`, read from edit_log, equals
+  master's row (`partitionTsvRevertEntriesByImport`). For tq/twl that is the latest write alone, which must be a
+  full `ParsedTsvRow` payload (`refRaw` plus every content field) inside the edit_log retention window (the sweep
+  keeps the `create`, deletes later updates). For tn, never swept, it is the current life's history added up
+  (`foldPreImportTnRow`, #1608), because 3-way adoptions log only `merge.writeFields`. That fold needs every
+  entry to say what it wrote: an unknown key in a partial payload, an unknown action, a NULL book, a version gap or a review flag is no
+  evidence, so a new tn writer or payload key must be added to its lists or its rows go loud.
+  `revertImportPayloadShape.test.mjs` drives the real parser and `applyTsvRows` to pin the payload shape: a
+  reimport writer that stops logging `refRaw` or a content field silently
+  sends every row back to the loud export_revert alert. This is a "has master moved
   since the import" question, so `source_sha` is the right bound here, unlike the "since the ancestor" walks
   above. ULT/UST follow since #1439 (`revertImportVerses.ts`), with three differences. (1) A verse is matched
   exactly against master's file run through `extractVersesForRange`, never against `verseTextByRef(master)`: the
