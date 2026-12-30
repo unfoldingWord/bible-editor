@@ -17,6 +17,7 @@ import { verseCompareKey } from "./verseMerge.ts";
 import type { LockedPush } from "./verseMergeEditorAlerts.ts";
 import { masterMayHoldHumanEditForVerse, parseTsvRefColumn, type MasterLineageSummary } from "./masterLineage.ts";
 import { EDIT_LOG_RETENTION_SECONDS } from "./editLogSweep.ts";
+import { TSV_ANCESTOR_ACTIONS } from "./tsvMerge.ts";
 
 export type Resource = "tn" | "tq" | "twl" | "ult" | "ust";
 
@@ -2031,19 +2032,19 @@ export function planRevertReportAlerts(p: {
 //      withheld one stamps a sentinel sha that never matches. So master has
 //      not moved since the import read it.
 //   2. Row level (partitionTsvRevertEntriesByImport): D1's own row as of the
-//      import (the latest edit_log write at or before synced_at,
-//      loadPreImportTsvRows) equals master's row now on Reference and every
-//      content field. A full ParsedTsvRow payload (what the reimport logs when
-//      it creates, updates or restores from master) is the only shape that
-//      can match.
+//      import (loadPreImportTsvRows) equals master's row now on Reference and
+//      every content field. tq/twl read it from the latest edit_log write at
+//      or before synced_at, so only a full ParsedTsvRow payload can match. tn
+//      adds up the row's history to that point (foldPreImportTnRow, #1608),
+//      because a merge adoption logs only the fields it wrote.
 // Together: D1 held master's exact row after the import and master has not
 // moved since, so whatever the render now changes was edited in Bible Editor
 // after the import. That row is labelled probably ours (nothing is dropped,
 // #1231 option B).
 //
-// A row the import did NOT take from master stays in attention, because its
-// latest pre-import write is D1's own text, a partial review-flag write
-// (merge_conflict / merge_no_base / ref_moved), or nothing at all: protected
+// A row the import did NOT take from master stays in attention, because D1's
+// own text differs from master's, a review-flag write (merge_conflict /
+// merge_no_base / ref_moved) stands, or nothing was logged at all: protected
 // rows (preserve / hint) the reimport skips, conflicts it kept D1's side of,
 // rows seeded without an edit_log entry. A live review_kind is NOT the test:
 // any content PATCH clears it (contentPatchClauses.ts), and the rows this
@@ -2057,8 +2058,9 @@ export function planRevertReportAlerts(p: {
 // keeps every row at that ref loud.
 //
 // Known limit: an unlogged content write to a row (a script, a manual SQL fix)
-// is invisible here, so the latest logged payload can disagree with what D1
-// actually held. Every edit_log reader shares that hazard.
+// is invisible here unless a later entry's version shows the gap (tn), so the
+// logged row can disagree with what D1 actually held. Every edit_log reader
+// shares that hazard.
 export interface ImportedHeadSync {
   sourceSha: string | null;
   origin: string | null;
@@ -2130,11 +2132,124 @@ export function partitionTsvRevertEntriesByImport<E extends { ref: string; id?: 
   return { attention, probablyOurs };
 }
 
-// D1's own row as of the import: per ID, the payload of the latest edit_log
-// write at or before `syncedAt`, or null when that write is not a create /
-// update / restore with a parseable object payload. IDs with no such write are
-// absent. Read only for the reported rows, in chunks under D1's 100-parameter
-// limit.
+export interface TnHistoryEntry {
+  action: string;
+  payload_json: string | null;
+  book: string | null;
+  prev_version: number | null;
+  new_version: number | null;
+  created_at: number;
+}
+
+const TN_CONTENT_ACTIONS: ReadonlySet<string> = new Set(TSV_ANCESTOR_ACTIONS);
+// Actions that never change a compared cell. Any other action is treated as one
+// that may: "same version" is no guide, the nightly trash finalize logs a
+// 'delete' without a version bump.
+const TN_HARMLESS_ACTIONS: ReadonlySet<string> = new Set([
+  "trash", "untrash", "preserve", "unpreserve", "hint", "unhint", "dismiss_review", "sync_clear_review",
+]);
+const TN_ROW_KEYS: ReadonlyMap<string, string> = new Map([
+  ["refRaw", "refRaw"], ["ref_raw", "refRaw"],
+  ["support_reference", "support_reference"], ["supportReference", "support_reference"],
+  ["quote", "quote"], ["occurrence", "occurrence"], ["note", "note"],
+]);
+const TN_UNCOMPARED_KEYS: ReadonlySet<string> = new Set(["chapter", "verse", "tags", "sort_order"]);
+
+// The compared cells one tn payload states, under preImportRowMatchesMaster's
+// names with values as logged; null when it cannot be read. `explained` is
+// false when the payload holds anything else, because the write may then have
+// changed a cell without stating its value: prod has {repair, field: "quote"}
+// and {field: "note", action: "stripped ..."}. That also keeps a review-flagged
+// merge write (review_kind) loud, as ULT/UST do (revertImportVerses.ts).
+function tnPayloadCells(json: string | null): { cells: Record<string, unknown>; explained: boolean } | null {
+  let p: unknown;
+  try {
+    p = JSON.parse(json ?? "null");
+  } catch {
+    return null;
+  }
+  if (!p || typeof p !== "object" || Array.isArray(p)) return null;
+  let explained = true;
+  let stated = Object.entries(p);
+  // A data repair logs its writes as fields: [{field, from, to}] beside notes.
+  const { fields } = p as { fields?: unknown };
+  if (Array.isArray(fields)) {
+    // A compared column logged directly beside the list has no known meaning.
+    if (stated.some(([key]) => TN_ROW_KEYS.has(key))) explained = false;
+    stated = [];
+    for (const f of fields as Array<{ field?: unknown; to?: unknown } | null>) {
+      if (f && typeof f.field === "string" && "to" in f) stated.push([f.field, f.to]);
+      else explained = false;
+    }
+  }
+  const cells: Record<string, unknown> = {};
+  for (const [key, value] of stated) {
+    const cell = TN_ROW_KEYS.get(key);
+    if (cell === undefined) {
+      if (!TN_UNCOMPARED_KEYS.has(key)) explained = false;
+    } else if (cell !== "refRaw" || typeof value === "string") {
+      cells[cell] = value;
+    } else if (value !== null) {
+      explained = false;
+    }
+    // A null Reference means "unchanged": the hint expansion writes
+    // COALESCE(?, ref_raw). Every other column is written as logged.
+  }
+  return { cells, explained };
+}
+
+// #1608: one tn row as its edit_log entries (oldest first) left it at
+// `syncedAt`, or null when they do not prove it. The row starts at a `create` (a reclaimed ID logs
+// a new one) or at a payload stating every compared cell, and each later write
+// is laid over it. Unlike tsvMerge.ts's ancestor folds, which skip an entry
+// they cannot read, any such entry here ends the proof until the next start:
+// an unreadable payload, a NULL book (maybe another book's row), a delete or
+// unknown action, or a prev_version that is not the version reached (checked
+// on the first entry after syncedAt too, which shows an unlogged last write).
+// Cells no entry stated are left out, which preImportRowMatchesMaster fails.
+//
+// A `create` logged as version NULL -> 1 on top of version 2 or later, with no
+// delete between, is no start either: scripts/backfill-edit-log.mjs logged
+// original rows' creates after their edits (36 tn rows in prod, 2026-12-30).
+export function foldPreImportTnRow(
+  entries: ReadonlyArray<TnHistoryEntry>,
+  syncedAt: number,
+): Record<string, unknown> | null {
+  let row: Record<string, unknown> | null = null;
+  let version: number | null = null;
+  let deleted = false;
+  for (const e of entries) {
+    const follows = typeof e.prev_version === "number" && e.prev_version === version;
+    if (e.created_at > syncedAt) {
+      if (e.prev_version == null) continue;
+      return follows ? row : null;
+    }
+    if (TN_HARMLESS_ACTIONS.has(e.action)) {
+      if (e.prev_version != null && !follows) row = null;
+      continue;
+    }
+    const write = TN_CONTENT_ACTIONS.has(e.action) && e.book != null ? tnPayloadCells(e.payload_json) : null;
+    const lateCreate = e.action === "create" && e.prev_version == null && !deleted && version != null && version > 1;
+    if (lateCreate) {
+      row = null;
+    } else if (write && (e.action === "create" || [...TN_ROW_KEYS.values()].every((k) => k in write.cells))) {
+      row = write.cells;
+    } else if (row && write?.explained && follows) {
+      Object.assign(row, write.cells);
+    } else {
+      row = null;
+    }
+    version = e.new_version;
+    deleted = e.action === "delete" || e.action === "tombstone_swept";
+  }
+  return row;
+}
+
+// D1's own row as of the import, per ID. tn: foldPreImportTnRow over the row's
+// history. tq/twl: the payload of the latest entry at or before `syncedAt`, or
+// null when it is not a create / update / restore with a parseable object
+// payload. IDs with no entry by then are absent. Read only for the reported rows,
+// in chunks under D1's 100-parameter limit, one read per chunk.
 //
 // The hourly edit_log sweep (editLogSweep.ts) deletes tq/twl entries older
 // than EDIT_LOG_RETENTION_SECONDS but keeps each live row's 'create' forever,
@@ -2142,7 +2257,7 @@ export function partitionTsvRevertEntriesByImport<E extends { ref: string; id?: 
 // "latest surviving" is then not "latest". A tq/twl entry within a day of the
 // retention cutoff, or older, is no evidence: the day of slack covers the
 // sweep's own clock, so anything the sweep may already have reached counts
-// as aged. tn history is never swept.
+// as aged. tn history is never swept, which is why only tn is folded.
 const PRE_IMPORT_ID_CHUNK = 90;
 export async function loadPreImportTsvRows(
   db: D1Database,
@@ -2152,11 +2267,29 @@ export async function loadPreImportTsvRows(
   syncedAt: number,
   nowS: number = Math.floor(Date.now() / 1000),
 ): Promise<Map<string, Record<string, unknown> | null>> {
-  const sweepFloor = kind === "tn" ? null : nowS - EDIT_LOG_RETENTION_SECONDS + 86400;
+  const sweepFloor = nowS - EDIT_LOG_RETENTION_SECONDS + 86400;
   const out = new Map<string, Record<string, unknown> | null>();
   const unique = [...new Set(ids)];
   for (let i = 0; i < unique.length; i += PRE_IMPORT_ID_CHUNK) {
     const chunk = unique.slice(i, i + PRE_IMPORT_ID_CHUNK);
+    if (kind === "tn") {
+      const marks = chunk.map((_, j) => `?${j + 3}`).join(", ");
+      const { results } = await db
+        .prepare(
+          `SELECT row_key, action, payload_json, book, prev_version, new_version, created_at
+             FROM edit_log
+            WHERE kind = ?1 AND (book = ?2 OR book IS NULL) AND row_key IN (${marks})
+            ORDER BY id ASC`,
+        )
+        .bind(kind, book, ...chunk)
+        .all<TnHistoryEntry & { row_key: string }>();
+      const byId = new Map<string, TnHistoryEntry[]>();
+      for (const r of results ?? []) byId.set(r.row_key, [...(byId.get(r.row_key) ?? []), r]);
+      for (const [id, entries] of byId) {
+        if (entries.some((e) => e.created_at <= syncedAt)) out.set(id, foldPreImportTnRow(entries, syncedAt));
+      }
+      continue;
+    }
     const marks = chunk.map((_, j) => `?${j + 4}`).join(", ");
     const { results } = await db
       .prepare(
@@ -2170,7 +2303,7 @@ export async function loadPreImportTsvRows(
       .all<{ row_key: string; action: string; payload_json: string | null; created_at: number }>();
     for (const r of results ?? []) {
       let payload: Record<string, unknown> | null = null;
-      const aged = sweepFloor != null && !(Number(r.created_at) >= sweepFloor);
+      const aged = !(Number(r.created_at) >= sweepFloor);
       if (!aged && (r.action === "create" || r.action === "update" || r.action === "restore") && r.payload_json != null) {
         try {
           const p = JSON.parse(r.payload_json);

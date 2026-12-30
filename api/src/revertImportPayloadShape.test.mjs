@@ -272,6 +272,11 @@ console.log("\n[tn: the row as folded from its edit_log history (#1608)]");
   await is("loud", [created, syncNote, { ...syncQuote("Q2"), prev: null, next: null }], "an update logged without versions");
   await is("loud", [...real, { action: "trash", raw: null, prev: 6, next: 6 }], "a version-neutral entry past the version reached");
 
+  await is("loud", [...real, { p: { note: "App edit." }, prev: 6, next: 7, at: T + 50 }], "the first entry after synced_at skips a version (an unlogged write the import may have seen)");
+  await is("quiet", [...real, { action: "trash", raw: null, flip: true, at: T + 40 }, { p: { note: "App edit." }, at: T + 50 }], "entries after synced_at that follow on");
+  // scripts/backfill-edit-log.mjs logged the original row's create after later edits.
+  await is("loud", [{ prev: 1, next: 2, p: { note: "An edit the original row never had." } }, { ...created, p: { ...created.p, quote: "Q2", note: M.note }, prev: null, next: 1 }], "a create backfilled after an edit is not a new life");
+
   // Hazard 7: payload spellings, and nulls.
   await is("quiet", [created, syncNote, syncQuote("Q2"), { source: "hint_expansion", p: { ref_raw: null, tags: null, support_reference: SR, quote: "Q2", occurrence: 1, note: M.note } }], "an explicit null ref_raw means unchanged");
   await is("loud", [{ ...created, p: { ...created.p, ref_raw: null } }, syncNote, syncQuote("Q2")], "a Reference no entry ever stated");
@@ -285,6 +290,7 @@ console.log("\n[tn: the row as folded from its edit_log history (#1608)]");
   await is("quiet", [created, syncQuote("Q2"), { ...repair([{ field: "note", from: "x", to: M.note }]), action: "restore_maintainer_cleanup" }], "restore_maintainer_cleanup");
   await is("loud", [...real, repair([{ field: "note", from: "x", to: "Repaired." }])], "a data repair to other text");
   await is("loud", [...real, repair([{ field: "note", from: "x" }])], "a data repair entry without the value it wrote");
+  await is("loud", [...real, { source: "data_repair", p: { note: "Repaired.", fields: [{ field: "quote", from: "x", to: "Q2" }] } }], "a data repair with a column logged beside its list");
 
   // Hazard 8: the merge kept D1's side.
   await is("loud", [created, appNote, syncQuote("Q2")], "the import adopted the quote but kept D1's note");
