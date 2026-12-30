@@ -1053,7 +1053,7 @@ Highlights that bite repeatedly:
   full `ParsedTsvRow` payload (`refRaw` plus every content field) inside the edit_log retention window (the sweep
   keeps the `create`, deletes later updates). For tn, never swept, it is the current life's history added up
   (`foldPreImportTnRow`, #1608), because 3-way adoptions log only `merge.writeFields`. That fold needs every
-  entry to say what it wrote: an unknown payload key or action, a NULL book, a version gap or a review flag is no
+  entry to say what it wrote: an unknown key in a partial payload, an unknown action, a NULL book, a version gap or a review flag is no
   evidence, so a new tn writer or payload key must be added to its lists or its rows go loud.
   `revertImportPayloadShape.test.mjs` drives the real parser and `applyTsvRows` to pin the payload shape: a
   reimport writer that stops logging `refRaw` or a content field silently
