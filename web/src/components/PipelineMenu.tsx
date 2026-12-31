@@ -36,6 +36,7 @@ import type {
 } from "../sync/api";
 import { getSessionKey, pipelineStore, type PipelineJob } from "../sync/pipelineStore";
 import { currentPipelineUserId } from "../sync/pipelineSession";
+import { AI_RUNS_ENABLED, AI_RUNS_OFF_TEXT } from "../lib/aiActions";
 import { parsePipelineRange } from "../lib/refParser";
 import { defaultNotesInput, jobScopeLabel, notesStartBlock } from "../lib/pipelineScope";
 
@@ -411,11 +412,11 @@ export function PipelineMenu({ book, chapter, onMessage, onImported }: Props) {
           const running = runningType(opt.type);
           // Notes: a run on this chapter doesn't close the item; the dialog
           // blocks only the same scope (see notesBlock).
-          const blocks = Boolean(running) && opt.type !== "notes";
+          const blocks = Boolean(running) && (opt.type !== "notes" || !AI_RUNS_ENABLED);
           return (
             <MenuItem
               key={opt.key}
-              disabled={blocks}
+              disabled={blocks || !AI_RUNS_ENABLED}
               onClick={() => {
                 close();
                 setConfirm(opt);
@@ -434,7 +435,9 @@ export function PipelineMenu({ book, chapter, onMessage, onImported }: Props) {
                               ? "A different scope can queue behind it."
                               : "Other verses can queue behind it."
                         }`
-                    : `${opt.description} ${opt.approxDuration}`
+                    : AI_RUNS_ENABLED
+                      ? `${opt.description} ${opt.approxDuration}`
+                      : `${opt.description} ${AI_RUNS_OFF_TEXT}`
                 }
               />
             </MenuItem>
