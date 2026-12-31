@@ -1,5 +1,5 @@
 import { expect, test, request as apiRequest } from "@playwright/test";
-import { gotoVerse, mintToken, newUserContext, noteReadView, openNoteEditor } from "./helpers";
+import { gotoVerse, mintToken, newUserContext, noteReadView, noteTextarea, openNoteEditor } from "./helpers";
 
 const BASE = process.env.BE_BASE_URL ?? "http://localhost:5173";
 
@@ -45,6 +45,10 @@ for (const otherOpen of [false, true]) {
       await expect(card(ids[2]).getByText(/This could mean/).first()).toBeVisible({ timeout: 5_000 });
       await expect(toolbar(ids[2])).toBeVisible();
       await expect(toolbar(ids[1])).toHaveCount(0);
+
+      // Undo after that first click goes back to the saved note.
+      await card(ids[2]).locator('button:has([data-testid="UndoIcon"])').click();
+      await expect(noteTextarea(page, ids[2])).toHaveValue(/^s41 note 3/);
     } finally {
       await context.close();
       for (const id of ids) await ctx.delete(`/api/rows/tn/${id}?book=ZEC`, { headers: { ...headers, "If-Match": "1" } });

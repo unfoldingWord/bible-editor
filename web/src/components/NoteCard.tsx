@@ -2491,9 +2491,13 @@ function NoteCardInner({
           e.preventDefault();
           e.stopPropagation();
         }}
-        // Focusing the chip activates the card through Paper's onFocus.
         onClick={(e: React.MouseEvent) => {
-          if (!active) footerChipOf(e.target)?.focus();
+          const chip = active ? null : footerChipOf(e.target);
+          if (!chip) return;
+          chip.focus();
+          // Not left to the focus event: a chip that already holds focus
+          // fires none.
+          onFocus?.();
         }}
         sx={{
           px: 1.5,
