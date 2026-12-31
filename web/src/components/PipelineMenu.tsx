@@ -412,7 +412,7 @@ export function PipelineMenu({ book, chapter, onMessage, onImported }: Props) {
           const running = runningType(opt.type);
           // Notes: a run on this chapter doesn't close the item; the dialog
           // blocks only the same scope (see notesBlock).
-          const blocks = Boolean(running) && (opt.type !== "notes" || !AI_RUNS_ENABLED);
+          const blocks = Boolean(running) && opt.type !== "notes";
           return (
             <MenuItem
               key={opt.key}
@@ -425,7 +425,11 @@ export function PipelineMenu({ book, chapter, onMessage, onImported }: Props) {
               <ListItemText
                 primary={opt.label}
                 secondary={
-                  running
+                  !AI_RUNS_ENABLED
+                    ? running
+                      ? `Running for ${jobScopeLabel(running)} (${running.state}). ${AI_RUNS_OFF_TEXT}`
+                      : `${opt.description} ${AI_RUNS_OFF_TEXT}`
+                    : running
                     ? blocks
                       ? `Already running (${running.state})`
                       : `Running for ${jobScopeLabel(running)} (${running.state}). ${
@@ -435,9 +439,7 @@ export function PipelineMenu({ book, chapter, onMessage, onImported }: Props) {
                               ? "A different scope can queue behind it."
                               : "Other verses can queue behind it."
                         }`
-                    : AI_RUNS_ENABLED
-                      ? `${opt.description} ${opt.approxDuration}`
-                      : `${opt.description} ${AI_RUNS_OFF_TEXT}`
+                    : `${opt.description} ${opt.approxDuration}`
                 }
               />
             </MenuItem>

@@ -2509,8 +2509,8 @@ function NoteCardInner({
               AI_RUNS_ENABLED
                 ? "Send this stub to the next AI pipeline run as a hint. The AI will expand it in place; the row survives the sweep."
                 : isHint
-                  ? `AI hints: ${AI_RUNS_OFF_TEXT} Click to clear this hint.`
-                  : `AI hints: ${AI_RUNS_OFF_TEXT}`
+                  ? `${AI_RUNS_OFF_TEXT} Click to clear this hint.`
+                  : AI_RUNS_OFF_TEXT
             }
           >
             <span>
