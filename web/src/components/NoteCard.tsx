@@ -53,6 +53,7 @@ import { isReadOnly } from "../sync/api";
 import { useCatalogs } from "../hooks/useCatalogs";
 import { useNoteTemplates } from "../hooks/useNoteTemplates";
 import { CatalogPicker } from "./CatalogPicker";
+import { AI_RUNS_ENABLED, AI_RUNS_OFF_TEXT } from "../lib/aiActions";
 import { shortSupport } from "../lib/supportReference";
 import { TCM, SH } from "../lib/noteTemplates";
 import {
@@ -2503,20 +2504,32 @@ function NoteCardInner({
           </Tooltip>
         )}
         {onSetHint && !readOnly && (
-          <Tooltip title="Send this stub to the next AI pipeline run as a hint. The AI will expand it in place; the row survives the sweep.">
-            <Chip
-              size="small"
-              icon={<LightbulbOutlinedIcon style={{ fontSize: 12 }} />}
-              label="Hint"
-              variant={isHint ? "filled" : "outlined"}
-              color={isHint ? "warning" : "default"}
-              onClick={() => {
-                const next = !isHint;
-                onSetHint(next);
-                if (next && isPreserved) onSetPreserve?.(false);
-              }}
-              sx={{ fontSize: 11, height: 24, cursor: "pointer" }}
-            />
+          <Tooltip
+            title={
+              AI_RUNS_ENABLED
+                ? "Send this stub to the next AI pipeline run as a hint. The AI will expand it in place; the row survives the sweep."
+                : isHint
+                  ? `${AI_RUNS_OFF_TEXT} Click to clear this hint.`
+                  : AI_RUNS_OFF_TEXT
+            }
+          >
+            <span>
+              <Chip
+                size="small"
+                icon={<LightbulbOutlinedIcon style={{ fontSize: 12 }} />}
+                label="Hint"
+                // A hint already set can still be cleared.
+                disabled={!AI_RUNS_ENABLED && !isHint}
+                variant={isHint ? "filled" : "outlined"}
+                color={isHint ? "warning" : "default"}
+                onClick={() => {
+                  const next = !isHint;
+                  onSetHint(next);
+                  if (next && isPreserved) onSetPreserve?.(false);
+                }}
+                sx={{ fontSize: 11, height: 24, cursor: "pointer" }}
+              />
+            </span>
           </Tooltip>
         )}
 

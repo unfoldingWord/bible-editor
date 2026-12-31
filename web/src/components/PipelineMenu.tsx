@@ -36,6 +36,7 @@ import type {
 } from "../sync/api";
 import { getSessionKey, pipelineStore, type PipelineJob } from "../sync/pipelineStore";
 import { currentPipelineUserId } from "../sync/pipelineSession";
+import { AI_RUNS_ENABLED, AI_RUNS_OFF_TEXT } from "../lib/aiActions";
 import { parsePipelineRange } from "../lib/refParser";
 import { defaultNotesInput, jobScopeLabel, notesStartBlock } from "../lib/pipelineScope";
 
@@ -415,7 +416,7 @@ export function PipelineMenu({ book, chapter, onMessage, onImported }: Props) {
           return (
             <MenuItem
               key={opt.key}
-              disabled={blocks}
+              disabled={blocks || !AI_RUNS_ENABLED}
               onClick={() => {
                 close();
                 setConfirm(opt);
@@ -424,7 +425,11 @@ export function PipelineMenu({ book, chapter, onMessage, onImported }: Props) {
               <ListItemText
                 primary={opt.label}
                 secondary={
-                  running
+                  !AI_RUNS_ENABLED
+                    ? running
+                      ? `Running for ${jobScopeLabel(running)} (${running.state}). ${AI_RUNS_OFF_TEXT}`
+                      : `${opt.description} ${AI_RUNS_OFF_TEXT}`
+                    : running
                     ? blocks
                       ? `Already running (${running.state})`
                       : `Running for ${jobScopeLabel(running)} (${running.state}). ${

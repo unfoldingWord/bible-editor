@@ -33,6 +33,7 @@ import PauseCircleOutlineIcon from "@mui/icons-material/PauseCircleOutline";
 import HourglassEmptyIcon from "@mui/icons-material/HourglassEmpty";
 import BlockIcon from "@mui/icons-material/Block";
 import type { PipelineJobRow, PipelineState } from "../sync/api";
+import { AI_RUNS_ENABLED, AI_RUNS_OFF_TEXT } from "../lib/aiActions";
 import { pipelineStore } from "../sync/pipelineStore";
 import { currentPipelineUserId } from "../sync/pipelineSession";
 import { jobScopeLabel } from "../lib/pipelineScope";
@@ -584,7 +585,7 @@ export function PipelineStatusBar({ toast, onToastClear }: Props = {}) {
                           size="small"
                           color="warning"
                           onClick={() => void resume(job, true)}
-                          disabled={resuming === job.job_id}
+                          disabled={!AI_RUNS_ENABLED || resuming === job.job_id}
                           startIcon={
                             resuming === job.job_id ? <CircularProgress size={12} /> : undefined
                           }
@@ -600,7 +601,9 @@ export function PipelineStatusBar({ toast, onToastClear }: Props = {}) {
                   {isPaused && !isForeign(job) && (
                     <Tooltip
                       title={
-                        job.state === "paused_for_usage_limit"
+                        !AI_RUNS_ENABLED
+                          ? AI_RUNS_OFF_TEXT
+                          : job.state === "paused_for_usage_limit"
                           ? "Ask the bot to pick this run back up (the daily AI budget must have reset)"
                           : "Ask the bot to pick this run back up from where the outage stopped it. If the pause is old you'll be asked to confirm first, because resuming republishes the text it had already generated."
                       }
@@ -610,7 +613,7 @@ export function PipelineStatusBar({ toast, onToastClear }: Props = {}) {
                           size="small"
                           color="inherit"
                           onClick={() => void resume(job)}
-                          disabled={resuming === job.job_id || cancelling === job.job_id}
+                          disabled={!AI_RUNS_ENABLED || resuming === job.job_id || cancelling === job.job_id}
                           startIcon={resuming === job.job_id ? <CircularProgress size={12} /> : undefined}
                         >
                           Resume
