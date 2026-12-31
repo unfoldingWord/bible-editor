@@ -616,6 +616,12 @@ function NoteBodyMarkdownView({
   );
 }
 
+// The clickable footer chip under an event target. MUI renders those as
+// role="button" divs; the row-id chip has no role, so its text stays selectable.
+function footerChipOf(target: EventTarget): HTMLElement | null {
+  return target instanceof Element ? target.closest<HTMLElement>('[role="button"]') : null;
+}
+
 function NoteCardInner({
   row,
   active,
@@ -2474,6 +2480,25 @@ function NoteCardInner({
       <Stack
         direction="row"
         alignItems="center"
+        // Activating the card re-lays-out the notes (the formatting toolbar
+        // appears, the card open before shrinks). Done on mousedown, that moves
+        // a chip out from under the pointer before mouseup and the browser
+        // sends it no click (#1610). So a press on a chip of an inactive card
+        // waits for the click: hold back both the mousedown and the focus it
+        // causes, since Paper activates on either.
+        onMouseDown={(e: React.MouseEvent) => {
+          if (active || !footerChipOf(e.target)) return;
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+        onClick={(e: React.MouseEvent) => {
+          const chip = active ? null : footerChipOf(e.target);
+          if (!chip) return;
+          chip.focus();
+          // Not left to the focus event: a chip that already holds focus
+          // fires none.
+          onFocus?.();
+        }}
         sx={{
           px: 1.5,
           pt: 0.75,
