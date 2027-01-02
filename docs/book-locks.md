@@ -64,16 +64,17 @@ the constant. **The detector never influences the gate.** A new release becomes 
 reviewed human event, which is right: the night a new release lands, a dozen more
 books go quiet, and a cron should not decide that by itself.
 
-### Evidence behind the current constant (measured 2026-12-09)
+### Evidence behind the current constant (measured 2027-01-02)
 
-- Latest release in `en_ult`, `en_ust`, `en_tn`, `en_tq`, `en_twl` is **v93**,
-  target branch `release_v93`, published 2026-12-08.
-- Listing each repo at `?ref=v93` returns **62 books, and the set is identical
+- Latest release in `en_ult`, `en_ust`, `en_tn`, `en_tq`, `en_twl` is **v94**,
+  target branch `release_v94`, published 2027-01-01.
+- Listing each repo at `?ref=v94` returns **63 books, and the set is identical
   across all five repos**. `master` has 66.
-- The 4 unpublished books: `1CH ISA JER EZK`. (v90 added HOS and
-  MIC; v91 added AMO, DAN and ZEC; v92 added NUM and ECC; v93 added 2CH.)
+- The 3 unpublished books: `ISA JER EZK`. (v90 added HOS and
+  MIC; v91 added AMO, DAN and ZEC; v92 added NUM and ECC; v93 added 2CH;
+  v94 added 1CH.)
 - Release cadence is roughly 3 per year (v84 2024-08 → v89 2026-06 → v90
-  2026-08 → v91 2026-09 → v92 2026-11 → v93 2026-12).
+  2026-08 → v91 2026-09 → v92 2026-11 → v93 2026-12 → v94 2027-01).
 
 Two traps the code guards against, both found while measuring:
 

@@ -29,13 +29,13 @@ function assert(cond, msg) {
 }
 
 // --- PUBLISHED_BOOKS composition ---
-const UNPUBLISHED = ["1CH", "ISA", "JER", "EZK"];
+const UNPUBLISHED = ["ISA", "JER", "EZK"];
 
-assert(PUBLISHED_BOOKS.size === 62, `PUBLISHED_BOOKS has 62 books (got ${PUBLISHED_BOOKS.size})`);
+assert(PUBLISHED_BOOKS.size === 63, `PUBLISHED_BOOKS has 63 books (got ${PUBLISHED_BOOKS.size})`);
 for (const book of UNPUBLISHED) {
   assert(!PUBLISHED_BOOKS.has(book), `${book} is absent from PUBLISHED_BOOKS (unpublished)`);
 }
-assert(PUBLISHED_BOOKS.size + UNPUBLISHED.length === 66, "62 published + 4 unpublished === 66");
+assert(PUBLISHED_BOOKS.size + UNPUBLISHED.length === 66, "63 published + 3 unpublished === 66");
 
 // --- isPublishedBook ---
 assert(isPublishedBook("gen"), "isPublishedBook is case-insensitive (lowercase)");
@@ -45,6 +45,7 @@ assert(!isPublishedBook("EZK"), "isPublishedBook false for unpublished EZK");
 assert(isPublishedBook("ZEC"), "isPublishedBook true for ZEC (added at v91)");
 assert(isPublishedBook("NUM") && isPublishedBook("ECC"), "isPublishedBook true for NUM and ECC (added at v92)");
 assert(isPublishedBook("2CH"), "isPublishedBook true for 2CH (added at v93)");
+assert(isPublishedBook("1CH"), "isPublishedBook true for 1CH (added at v94)");
 assert(!isPublishedBook("XYZ"), "isPublishedBook false for unknown code");
 
 // --- pickLatestStableRelease ---
@@ -192,7 +193,7 @@ assert(
     drift.noLongerPublished.length === 1 && drift.noLongerPublished[0] === "EXO",
     "reports the no-longer-published book",
   );
-  assert(PUBLISHED_RELEASE_TAG === "v93" && drift.message.includes("v93"), "message names the release tag");
+  assert(PUBLISHED_RELEASE_TAG === "v94" && drift.message.includes("v94"), "message names the release tag");
   assert(drift.message.includes("ISA") && drift.message.includes("EXO"), "message names the differing books");
 }
 
