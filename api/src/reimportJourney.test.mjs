@@ -246,6 +246,9 @@ function freshEnv() {
   for (const f of readdirSync(dir).filter((f) => f.endsWith(".sql")).sort()) {
     sqlite.exec(readFileSync(join(dir, f), "utf8"));
   }
+  // These cases are about an unlocked book. BOOK is published since v94, and a
+  // published book with no lock row counts as locked, so say "unlocked" here.
+  sqlite.prepare(`INSERT INTO book_locks (book, locked) VALUES (?, 0)`).run(BOOK);
   return { sqlite, env: { DB: makeDb(sqlite) } };
 }
 
@@ -5993,7 +5996,7 @@ console.log("\n[#1090: locked book, Door43 edits a field on two nights]");
          VALUES ('tq', 'lk01', ?, 'create', ?, 100)`,
       )
       .run(BOOK, JSON.stringify({ chapter: 1, verse: 2, ref_raw: "1:2", question: "the question", response: "v0" }));
-    if (locked) sqlite.prepare(`INSERT INTO book_locks (book, locked, reason) VALUES (?, 1, 'test lock')`).run(BOOK);
+    if (locked) sqlite.prepare(`INSERT OR REPLACE INTO book_locks (book, locked, reason) VALUES (?, 1, 'test lock')`).run(BOOK);
     return Number(e.lastInsertRowid);
   };
   const master = (response) => ({
@@ -6275,7 +6278,7 @@ for (const locked of [true, false]) {
        VALUES ('tq', 'c2r1', ?, 'update', ?, 'dcs_reimport', 250)`,
     )
     .run(BOOK, JSON.stringify({ response: "v1" }));
-  if (locked) sqlite.prepare(`INSERT INTO book_locks (book, locked, reason) VALUES (?, 1, 'test lock')`).run(BOOK);
+  if (locked) sqlite.prepare(`INSERT OR REPLACE INTO book_locks (book, locked, reason) VALUES (?, 1, 'test lock')`).run(BOOK);
   const counts = await applyTsvRows(
     env, BOOK, "tq",
     [{ id: "c2r1", idCoerced: false, refRaw: "1:2", chapter: 1, verse: 2, occurrence: null, tags: null, quote: null,
